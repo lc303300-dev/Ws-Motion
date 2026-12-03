@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "motionforge"
+version = "0.1.0"
+description = "Local spec-driven 2D motion graphics and compositing"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "av==18.1.1",
+    "fastapi==0.165.1",
+    "fonttools==4.69.1",
+    "numpy==2.4.6",
+    "pillow==13.0.0",
+    "pydantic==2.14.4",
+    "skia-python==144.1",
+    "uharfbuzz==0.57.0",
+    "uvicorn[standard]==0.55.0",
+    "websockets==17.4",
+]
+
+[tool.setuptools.packages.find]
+include = ["motionforge*"]
