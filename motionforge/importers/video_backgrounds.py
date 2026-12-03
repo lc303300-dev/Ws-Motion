@@ -1,0 +1,371 @@
+"""Optional Dreamina video background adapter with a local transform fallback."""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import re
+import shutil
+import subprocess
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from urllib.parse import urlsplit
+from urllib.request import ProxyHandler, build_opener
+from uuid import NAMESPACE_URL, uuid4, uuid5
+
+from motionforge.io import atomic_json
+from motionforge.schema import Project
+
+MODEL = "seedance_2.0_fast_vip"
+RATIOS = {"21:9", "16:9", "4:3", "1:1", "3:4", "9:16"}
+MAX_BYTES = 500_000_000
+VIDEO_URL_FIELDS = ("downloadUrl", "videoUrl", "playUrl", "mediaUrl", "fileUrl", "accessUrl", "url")
+
+
+class BackgroundError(Exception):
+    pass
+
+
+def read_json(path):
+    return json.loads(Path(path).read_text(encoding="utf-8-sig"))
+
+
+def save_json(path, data):
+    atomic_json(path, data)
+
+
+def read_approval(path):
+    plan = read_json(path)
+    if not isinstance(plan, dict) or plan.get("confirmed") is not True:
+        raise ValueError("需要记录用户已确认的开工问答")
+    if type(plan.get("videoBackground")) is not bool:
+        raise ValueError("开工问答须明确是否制作视频底图")
+    duration = plan.get("duration")
+    if type(duration) not in (int, float) or not math.isfinite(duration) or duration <= 0:
+        raise ValueError("开工问答须记录有效的成片时长")
+    ratio = plan.get("ratio")
+    if not isinstance(ratio, str) or not re.fullmatch(r"[1-9]\d*:[1-9]\d*", ratio):
+        raise ValueError("开工问答须记录有效的画幅比例")
+    audio = plan.get("audio")
+    if not isinstance(audio, dict) or any(
+        type(audio.get(field)) is not bool
+        for field in ("musicProvided", "generateMusic", "generateSoundEffects")
+    ):
+        raise ValueError("开工问答须分别确认是否提供音乐、是否生成音乐以及是否生成音效")
+    shots = plan.get("shots", {})
+    if not isinstance(shots, dict):
+        raise ValueError("shots 须按 Illustrator 画板编号记录")
+    for page, shot in shots.items():
+        if (not re.fullmatch(r"p\d{2,}", page) or not isinstance(shot, dict)
+                or shot.get("mode") not in ("static", "camera", "generate")):
+            raise ValueError(f"{page} 须指定 static、camera 或 generate")
+        if shot["mode"] == "generate":
+            prompt = shot.get("prompt")
+            if not plan["videoBackground"] or not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 3400:
+                raise ValueError(f"{page} 的生成需要用户授权和有效镜头提示词")
+        if "start" in shot and (type(shot["start"]) not in (int, float)
+                                or not math.isfinite(shot["start"]) or shot["start"] < 0):
+            raise ValueError(f"{page} 的运镜入点须为非负秒数")
+        zoom = shot.get("zoom", 1.016)
+        if type(zoom) not in (int, float) or not 1 <= zoom <= 1.3:
+            raise ValueError(f"{page} 的运镜缩放须在 1 到 1.3 之间")
+        for axis in ("xPercent", "yPercent"):
+            offset = shot.get(axis, 0)
+            if type(offset) not in (int, float) or not abs(offset) <= (zoom - 1) * 50 + 1e-6:
+                raise ValueError(f"{page} 的 {axis} 超过缩放可覆盖的范围")
+    return plan
+
+
+def validate_timeline(plan, pages, duration, fps):
+    if not pages or fps <= 0 or not math.isfinite(duration) or duration <= 0:
+        raise ValueError("无法从源文件确定有效的画板与时间轴")
+    if set(plan.get("shots", {})) - pages.keys():
+        raise ValueError("开工问答中的镜头包含未选中的画板")
+    if not math.isclose(len(pages) * round(duration, 2), plan["duration"], abs_tol=1 / fps):
+        raise ValueError("画板数乘以每页时长与已确认的成片时长不一致")
+    for page, shot in plan.get("shots", {}).items():
+        if shot.get("start", 0) >= duration * 0.9:
+            raise ValueError(f"{page} 的运镜入点须早于镜头时长的 90%")
+    rw, rh = map(int, plan["ratio"].split(":"))
+    for page, (width, height) in pages.items():
+        if abs(height - width * rh / rw) > 1:
+            raise ValueError(f"{page} 的画板比例与已确认比例不一致")
+
+
+def run_json(args, deadline):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise BackgroundError("底图生成等待已到时限")
+    try:
+        process = subprocess.run(args, capture_output=True, text=True, encoding="utf-8",
+                                 errors="replace", timeout=remaining)
+    except subprocess.TimeoutExpired:
+        raise BackgroundError("命令等待已到时限") from None
+    try:
+        response = json.loads(process.stdout)
+    except ValueError:
+        raise BackgroundError(f"{Path(args[0]).name} 未返回 JSON（退出码 {process.returncode}）") from None
+    if not isinstance(response, dict):
+        raise BackgroundError(f"{Path(args[0]).name} 返回了无法识别的响应结构")
+    if process.returncode or response.get("ok") is False:
+        # Report codes only. Provider messages can contain signed asset URLs.
+        error = response.get("error") or {}
+        code = error.get("code", "") if isinstance(error, dict) else ""
+        code = code if re.fullmatch(r"[\w.-]+", code) else str(process.returncode)
+        raise BackgroundError(code)
+    return response.get("data", response)
+
+
+def records(value):
+    if isinstance(value, dict):
+        yield value
+        for child in value.values():
+            yield from records(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from records(child)
+
+
+def video_resource(data):
+    for item in records(data):
+        state = str(item.get("status") or item.get("state") or "").lower()
+        if state in {"failed", "canceled", "cancelled"}:
+            raise BackgroundError(f"即梦任务 {state}")
+        resource = item.get("mainResourceId") or item.get("outputResourceId") or item.get("resourceId")
+        if isinstance(resource, str) and resource:
+            return resource
+    raise BackgroundError("即梦操作未返回视频资源")
+
+
+def node_id(key):
+    alphabet = "0123456789abcdefghjkmnpqrstvwxyz"
+    bits = uuid5(NAMESPACE_URL, key).int
+    return "node_" + "".join(alphabet[(bits >> shift) & 31] for shift in range(45, -1, -5))
+
+
+def download_video(cli, project, resource, target, deadline):
+    partial = target.with_suffix(".download")
+    try:
+        try:
+            cli("resource", "download", resource, "--project-id", project, "--output", str(partial))
+            if not partial.is_file():
+                raise BackgroundError("CLI 未保存视频文件")
+        except BackgroundError:
+            data = cli("resource", "get", resource, "--project-id", project)
+            url = next((value for key in VIDEO_URL_FIELDS
+                        for item in records(data) if (value := item.get(key))
+                        and isinstance(value, str) and urlsplit(value).scheme == "https"), None)
+            if not url:
+                raise BackgroundError("即梦未提供可下载的视频地址")
+            proxy = "http://127.0.0.1:7897"
+            opener = build_opener(ProxyHandler({"https": proxy, "http": proxy}))
+            timeout = min(15, deadline - time.monotonic())
+            if timeout <= 0:
+                raise BackgroundError("视频下载等待已到时限")
+            with opener.open(url, timeout=timeout) as response, partial.open("wb") as output:
+                for chunk in iter(lambda: response.read(128 * 1024), b""):
+                    if time.monotonic() >= deadline or output.tell() + len(chunk) > MAX_BYTES:
+                        raise BackgroundError("视频下载超时或超过素材大小限制")
+                    output.write(chunk)
+        if partial.stat().st_size > MAX_BYTES:
+            raise BackgroundError("视频超过素材大小限制")
+        partial.replace(target)
+    finally:
+        partial.unlink(missing_ok=True)
+
+
+def check_video(path, ratio, duration, fps, deadline):
+    data = run_json(["ffprobe", "-v", "error", "-select_streams", "v:0",
+                     "-show_entries", "stream=width,height,duration,pix_fmt,codec_name:format=duration",
+                     "-of", "json", str(path)], deadline)
+    streams = data.get("streams", [])
+    if not streams:
+        raise BackgroundError("素材没有可解码的视频流")
+    stream = streams[0]
+    seconds = float(stream.get("duration") or data.get("format", {}).get("duration") or 0)
+    if seconds < duration - 0.5 / fps:
+        raise BackgroundError("生成素材比镜头短")
+    width, height = map(int, ratio.split(":"))
+    if abs(stream["width"] * height / width - stream["height"]) > 2:
+        raise BackgroundError("视频底图画幅不匹配")
+    if stream.get("codec_name") != "h264" or stream.get("pix_fmt") != "yuv420p":
+        raise BackgroundError("视频底图需要 H.264 和 yuv420p 以便 Studio 预览")
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise BackgroundError("视频验证已到时限")
+    subprocess.run(["ffmpeg", "-v", "error", "-xerror", "-i", str(path), "-t", str(duration),
+                    "-map", "0:v:0", "-an", "-f", "null", "-"],
+                   check=True, capture_output=True, timeout=remaining, encoding="utf-8", errors="replace")
+
+
+def generate(plan, gfx_dir, work_dir, title, duration, fps, budget, *, project_assets=None):
+    """Return per-page results. The caller can build packaging motion in parallel."""
+    gfx_dir, root = Path(gfx_dir), Path(work_dir) / "video-backgrounds"
+    root.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + budget
+    shots = plan.get("shots", {})
+    pages = [page for page, shot in shots.items() if shot["mode"] == "generate"]
+    ratio = plan["ratio"]
+    project = str(uuid5(NAMESPACE_URL, root.resolve().as_uri()))
+    canvas = {}
+
+    def cli(*args):
+        return run_json(["dreamina-canvas", "--non-interactive", *args], deadline)
+
+    def result(page, status, **data):
+        return {"page": page, "status": status, **data}
+
+    def prepare(page):
+        try:
+            folder = gfx_dir / page
+            meta = read_json(folder / "gfx.json")
+            source = folder / "bg_pure.png"
+            if not source.is_file() or meta.get("mode") == "single_layer_fallback":
+                return result(page, "fallback", reason="没有可安全分离的独立底图")
+        except (ValueError, OSError):
+            return result(page, "fallback", reason="无法读取画板底图")
+        return None
+
+    def one(page):
+        status = prepare(page)
+        if status:
+            return status
+        source = gfx_dir / page / "bg_pure.png"
+        target = Path(project_assets) / page / "assets" / "bg-video.mp4" if project_assets else root / f"{page}.mp4"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        state_path = root / f"{page}.json"
+        shot = shots[page]
+        state = {"projectId": project, "submitId": str(uuid5(NAMESPACE_URL, f"{project}/{page}/run"))}
+        try:
+            with source.open("rb") as image_file:
+                digest = hashlib.file_digest(image_file, "sha256")
+            digest.update(json.dumps([MODEL, ratio, duration, shot["prompt"]], ensure_ascii=False).encode("utf-8"))
+            fingerprint = digest.hexdigest()
+            if state_path.exists():
+                state = read_json(state_path)
+                if not isinstance(state, dict):
+                    return result(page, "fallback", reason="提交记录无法识别")
+                if state.get("input") != fingerprint:
+                    raise BackgroundError("已提交的镜头参数发生变化，保留原提交并使用本地运镜")
+            if not target.exists():
+                if not state.get("submissionStarted"):
+                    def key(kind):
+                        return str(uuid5(NAMESPACE_URL, f"{project}/{page}/{kind}"))
+
+                    image = node_id(key("image"))
+                    video = node_id(key("video"))
+                    resource = key("source")
+                    cli("resource", "upload", "--project-id", project, "--resource-id", resource,
+                        "--file", str(source), "--type", "image")
+                    cli("node", "create", "image", "--project-id", project, "--node-id", image,
+                        "--update-id", key("image-update"), "--submit-id", key("image-import"),
+                        "--resource-id", resource, "--import-kind", "local_upload", "--title", f"{page} 底图")
+                    state.update({"imageNodeId": image, "videoNodeId": video, "input": fingerprint,
+                                  "submissionStarted": True})
+                    save_json(state_path, state)
+                    try:
+                        cli("node", "create", "video", "--project-id", project, "--node-id", video,
+                            "--update-id", key("video-update"), "--submit-id", state["submitId"],
+                            "--title", f"{page} 视频底图", "--model", MODEL, "--mode", "first_last_frame",
+                            "--ref", f"node:{image}", "--ratio", ratio, "--duration", str(max(4, math.ceil(duration))),
+                            "--resolution", "720p", "--count", "1",
+                            "--prompt", f"以 {{{{node:{image}}}}} 为首帧。{shot['prompt']}", "--run", "--yes")
+                    except BackgroundError as exc:
+                        state["submitError"] = str(exc)
+                        save_json(state_path, state)
+
+                if not state.get("resourceId"):
+                    error = state.get("submitError", "")
+                    if any(term in error for term in ("credit", "confirmation_required", "not_quotable",
+                                                      "invalid_command", "invalid_generation_input",
+                                                      "auth_unavailable")):
+                        raise BackgroundError(error)
+                    remaining = deadline - time.monotonic()
+                    if remaining < 2:
+                        raise BackgroundError(state.get("submitError") or "等待视频已到时限")
+                    try:
+                        output = cli("operation", "wait", state["submitId"], "--project-id", project,
+                                     "--timeout", f"{max(1, int(remaining - 1))}s")
+                        state["resourceId"] = video_resource(output)
+                        save_json(state_path, state)
+                    except BackgroundError:
+                        if state.get("submitError"):
+                            raise BackgroundError(state["submitError"]) from None
+                        raise
+                download_video(cli, project, state["resourceId"], target, deadline)
+            check_video(target, ratio, duration, fps, deadline)
+            return result(page, "generated", file=str(target), submitId=state["submitId"])
+        except (BackgroundError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+            reason = str(exc) if isinstance(exc, BackgroundError) else type(exc).__name__
+            return result(page, "fallback", reason=reason, submitId=state.get("submitId"))
+
+    eligible = [page for page in pages if prepare(page) is None]
+    if pages and (ratio not in RATIOS or duration > 15):
+        generated = [result(page, "fallback", reason="画幅或单镜头时长超出默认模型规格") for page in pages]
+    else:
+        try:
+            if eligible:
+                canvas_path = root / "canvas.json"
+                if canvas_path.exists():
+                    canvas = read_json(canvas_path)
+                else:
+                    payload = cli("canvas", "create", title, "--project-id", project)
+                    canvas = next((item for item in records(payload) if item.get("projectId") == project), {})
+                    canvas = {"projectId": project, "webUrl": canvas.get("webUrl")}
+                    save_json(canvas_path, canvas)
+                if canvas.get("webUrl"):
+                    print(f"DREAMINA_CANVAS_URL: {canvas['webUrl']}", flush=True)
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                generated = list(pool.map(one, pages))
+        except (BackgroundError, OSError, ValueError, subprocess.SubprocessError) as exc:
+            reason = str(exc) if isinstance(exc, BackgroundError) else type(exc).__name__
+            generated = [result(page, "fallback", reason=reason) for page in pages]
+    return {"canvas": canvas, "shots": {item["page"]: item for item in generated}}
+
+
+def apply_backgrounds(plan, results, motion_dir, duration):
+    """Replace a project's background asset or add local motion through spec transforms."""
+    for page, shot in plan.get("shots", {}).items():
+        folder = Path(motion_dir) / page
+        path = folder / "spec.json"
+        spec = read_json(path)
+        composition = spec["compositions"]["main"]
+        candidates = [layer for layer in composition["layers"] if layer["type"] in {"image", "video"}
+                      and layer["id"] in {"background", "bg", "plate"}]
+        if not candidates:
+            raise ValueError(f"{page} 找不到可替换的视频底图图层")
+        layer = candidates[0]
+        mode = shot["mode"]
+        entry = results.setdefault("shots", {}).get(page, {})
+        footage = entry.get("file") if entry.get("status") == "generated" else None
+        if footage:
+            src = Path(footage).resolve(strict=True)
+            target = (folder / "assets/bg-video.mp4").resolve()
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if src != target:
+                partial = target.with_name(f".{uuid4().hex}.tmp.mp4")
+                try:
+                    shutil.copyfile(src, partial)
+                    partial.replace(target)
+                finally:
+                    partial.unlink(missing_ok=True)
+            asset_id = "seedance-background"
+            spec["assets"][asset_id] = {"type": "video", "src": "assets/bg-video.mp4"}
+            layer.update(type="video", assetId=asset_id, fit="cover")
+        elif mode != "static":
+            start = shot.get("start", 0)
+            end = max(start + .01, duration * .9)
+            w, h = composition["width"], composition["height"]
+            zoom = shot.get("zoom", 1.016) * 100
+
+            def curve(a, b):
+                return {"k": [{"t": start, "v": a, "ease": "ease-in-out"}, {"t": end, "v": b}]}
+
+            layer["transform"] = {"anchor": [w / 2, h / 2], "scale": curve([100, 100], [zoom, zoom]),
+                                  "x": curve(w / 2, w * (.5 + shot.get("xPercent", 0) / 100)),
+                                  "y": curve(h / 2, h * (.5 + shot.get("yPercent", 0) / 100))}
+        Project.model_validate(spec)
+        atomic_json(path, spec)
+        results["shots"][page] = {**entry, "applied": "video" if footage else
+                                  ("static" if mode == "static" else "camera")}

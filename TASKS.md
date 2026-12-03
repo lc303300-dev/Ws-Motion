@@ -1,0 +1,6 @@
+# MotionForge 任务台账
+
+| 状态 | 任务 | 工作目录 | 下一步 |
+| --- | --- | --- | --- |
+| 验收基线 | 黄金综合片 | [tasks/golden](tasks/golden) | 核心、Alpha、AE、Studio 的回归入口 |
+| 已验收 | 无上下文跨 Agent 接力 | [20261204-0745-handoff](tasks/20261204-0745-handoff/00-brief.md) | MP4、AEP 和对帧报告已落盘 |

@@ -1,0 +1,346 @@
+"""CPU raster frames from a single validated project document."""
+
+import math
+from contextlib import contextmanager
+from pathlib import Path
+
+import skia
+
+from motionforge.core.font_registry import FontRegistry
+from motionforge.core.media_video import VideoClip
+from motionforge.core.paths import skia_path
+from motionforge.core.text_shaper import TextShaper
+from motionforge.core.timeline import evaluate
+from motionforge.renderer.fx import color, image_filter, overlay
+from motionforge.renderer.hit_test import hit_box
+from motionforge.renderer.layer_drawers import draw_media, draw_shape, draw_text
+from motionforge.schema.project import Keys, Project, resolve_asset
+
+
+RGBA = skia.kRGBA_8888_ColorType
+PREMUL = skia.kPremul_AlphaType
+STRAIGHT = skia.kUnpremul_AlphaType
+
+
+def matrix_to_skia(matrix):
+    a, b, c, d, e, f = matrix
+    return skia.Matrix.MakeAll(a, c, e, b, d, f, 0, 0, 1)
+
+
+@contextmanager
+def saved(canvas):
+    canvas.save()
+    try:
+        yield
+    finally:
+        canvas.restore()
+
+
+class Renderer:
+    def __init__(self, project: Project, root: Path, *, proxy_paths=None, preview=False):
+        self.project = project
+        self.root = root
+        self.registry = FontRegistry(project, root)
+        self.shaper = TextShaper(self.registry)
+        self.proxy_paths = proxy_paths or {}
+        self.preview = preview
+        self.videos = {}
+        self.images = {}
+        self.filtered_images = {}
+        self.filters = {}
+        self.buffers = {}
+        self.static_prefix = {}
+        self.tail_start = self._still_tail()
+        self.tail_frames = {}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+    def close(self):
+        for clip in self.videos.values():
+            clip.close()
+        self.videos.clear()
+
+    def replace_project(self, project):
+        if self.project is project:
+            return
+        if self.project.assets != project.assets:
+            self.close()
+            self.images.clear()
+            self.filtered_images.clear()
+        self.project = project
+        self.registry = FontRegistry(project, self.root)
+        self.shaper = TextShaper(self.registry)
+        self.filters.clear()
+        self.static_prefix.clear()
+        self.tail_start = self._still_tail()
+        self.tail_frames.clear()
+
+    def size(self, scale=1.0):
+        size = self.project.meta.renderCanvas
+        return max(1, round(size.width * scale)), max(1, round(size.height * scale))
+
+    def surface(self, scale, alpha):
+        width, height = self.size(scale)
+        key = width, height, alpha
+        if key not in self.buffers:
+            row_bytes = width * 4
+            pixels = bytearray(row_bytes * height)
+            info = skia.ImageInfo.Make(width, height, RGBA, PREMUL if alpha else skia.kOpaque_AlphaType)
+            surface = skia.Surface.MakeRaster(info) if alpha else skia.Surface.MakeRasterDirect(info, pixels, row_bytes)
+            output_info = skia.ImageInfo.Make(width, height, RGBA, STRAIGHT)
+            if surface is None:
+                raise ValueError(f"could not allocate {width}×{height} raster surface")
+            self.buffers[key] = surface, pixels, output_info
+        return self.buffers[key]
+
+    def render(self, t, *, scale=1.0, alpha=None, collect_boxes=False, composition="main"):
+        if alpha is None:
+            alpha = self.project.meta.transparent
+        comp = self.project.compositions[composition]
+        surface, _, _ = self.surface(scale, alpha)
+        width, height = surface.width(), surface.height()
+        canvas = surface.getCanvas()
+        boxes = [] if collect_boxes else None
+        factor = min(width / comp.width, height / comp.height)
+        skip = 0
+        clear = skia.ColorTRANSPARENT if alpha else color(self.project.meta.backgroundColor[:7])
+        if not self.preview and not alpha and boxes is None and t < comp.duration:
+            key = composition, width, height
+            prefix, pixels = self.static_prefix.get(key, (None, None))
+            direct = self.surface(scale, alpha)[1]
+            if prefix is None:
+                prefix = self._static_layers(comp)
+                if prefix >= 2:
+                    canvas.clear(clear)
+                    with saved(canvas):
+                        canvas.translate((width - comp.width * factor) / 2, (height - comp.height * factor) / 2)
+                        canvas.scale(factor, factor)
+                        prefix_comp = comp.model_copy(update={"layers": comp.layers[:prefix]})
+                        self._composition(canvas, composition, prefix_comp, 0, None, (composition,))
+                    pixels = bytes(direct)
+                self.static_prefix[key] = prefix, pixels
+            if pixels is not None:
+                surface.notifyContentWillChange(skia.Surface.kDiscard_ContentChangeMode)
+                direct[:] = pixels
+                skip = prefix
+        if not skip:
+            canvas.clear(clear)
+        if skip == len(comp.layers):
+            return surface, boxes
+        # Keep design units undistorted when an output uses a different aspect ratio.
+        with saved(canvas):
+            canvas.translate((width - comp.width * factor) / 2, (height - comp.height * factor) / 2)
+            canvas.scale(factor, factor)
+            self._composition(canvas, composition, comp, t, boxes, (composition,), skip=skip)
+        return surface, boxes
+
+    @staticmethod
+    def _static_layers(comp):
+        parents = set()
+        for index, layer in enumerate(comp.layers):
+            xf = layer.transform
+            if (layer.type in {"video", "precomp"} or layer.textAnimator is not None or layer.shimmer is not None
+                    or layer.trim is not None or layer.start != 0 or (layer.out or comp.duration) < comp.duration
+                    or layer.parent is not None and layer.parent not in parents
+                    or any(isinstance(k, Keys) for k in (xf.x, xf.y, xf.scale, xf.rotation, xf.opacity, xf.skew))):
+                return index
+            parents.add(layer.id)
+        return len(comp.layers)
+
+    def rgba(self, t, *, alpha=False, scale=1.0):
+        if alpha and self.opaque_plate_covers(t, scale):
+            # Premultiplied and straight RGBA coincide when the bottom layer covers every pixel opaquely.
+            alpha = False
+        tail = self.tail_start is not None and self.tail_start <= t < self.project.compositions["main"].duration
+        key = scale, alpha
+        if tail and key in self.tail_frames:
+            return self.tail_frames[key]
+        surface, _ = self.render(t, scale=scale, alpha=alpha)
+        _, pixels, output_info = self.surface(scale, alpha)
+        if alpha and not surface.readPixels(output_info, pixels, surface.width() * 4):
+            raise RuntimeError("failed to read straight RGBA from Skia")
+        if tail:
+            self.tail_frames[key] = bytes(pixels)
+        return pixels
+
+    def _still_tail(self):
+        comp = self.project.compositions["main"]
+        if self.preview:
+            return None
+        time = 0.0
+        for layer in comp.layers:
+            if layer.type in {"video", "precomp"} or layer.textAnimator or layer.shimmer or layer.trim:
+                return None
+            if layer.out is not None and layer.out < comp.duration:
+                time = max(time, layer.out)
+            xf = layer.transform
+            time = max(time, layer.start)
+            for field in (xf.x, xf.y, xf.scale, xf.rotation, xf.opacity, xf.skew):
+                if isinstance(field, Keys):
+                    if field.loop:
+                        return None
+                    time = max(time, field.k[-1].t)
+        return time
+
+    def opaque_plate_covers(self, t, scale):
+        comp = self.project.compositions["main"]
+        width, height = self.size(scale)
+        if width * comp.height != height * comp.width:
+            return False
+        state = next((state for state in evaluate(comp, t) if state.layer.type != "null"), None)
+        if state is None or state.opacity != 1 or state.matrix != (1, 0, 0, 1, 0, 0):
+            return False
+        layer = state.layer
+        if (layer.type == "video" and layer.fit in {None, "cover", "stretch"}
+                and (layer.width is None or layer.width == comp.width)
+                and (layer.height is None or layer.height == comp.height)
+                and not layer.masks and not layer.effects):
+            return self.clip(layer, ("main", layer.id)).opaque
+        return False
+
+    def image(self, asset_id):
+        if asset_id not in self.images:
+            path = resolve_asset(self.root, self.project.assets[asset_id].src)
+            image = skia.Image.MakeFromEncoded(skia.Data.MakeWithCopy(path.read_bytes()))
+            if image is None:
+                raise ValueError(f"cannot decode image asset: {path}")
+            self.images[asset_id] = image.makeRasterImage()
+        return self.images[asset_id]
+
+    def clip(self, layer, layer_path):
+        if layer_path not in self.videos:
+            source = self.proxy_paths.get(layer.assetId) or resolve_asset(self.root, self.project.assets[layer.assetId].src)
+            is_proxy = layer.assetId in self.proxy_paths
+            self.videos[layer_path] = VideoClip(source, random_access=is_proxy,
+                                                cache_size=120 if is_proxy else (8 if self.preview else 0))
+        return self.videos[layer_path]
+
+    def _composition(self, canvas, cid, comp, t, boxes, instance, *, skip=0):
+        skipped = {layer.id for layer in comp.layers[:skip]}
+        for state in evaluate(comp, t):
+            layer = state.layer
+            if layer.type == "null" or layer.id in skipped:
+                continue
+            bounds, content = self._content(layer, comp, t, (*instance, layer.id))
+            if boxes is not None:
+                boxes.append(hit_box(state, bounds, cid))
+            if state.opacity <= 0:
+                continue
+            with saved(canvas):
+                canvas.concat(matrix_to_skia(state.matrix))
+                for mask in layer.masks:
+                    operation = skia.ClipOp.kDifference if mask.inverted else skia.ClipOp.kIntersect
+                    canvas.clipPath(skia_path(mask.path), operation, True)
+                effects = layer.effects
+                has_fill = any(effect.type in {"tint", "ramp"} for effect in effects)
+                if id(layer) not in self.filters:
+                    self.filters[id(layer)] = image_filter(effects)
+                image_effect = self.filters[id(layer)]
+                if layer.type == "image" and image_effect is not None and not layer.masks:
+                    canvas.drawImage(*self._filtered_image(layer, bounds, content, image_effect),
+                                     paint=skia.Paint(Alphaf=state.opacity))
+                    continue
+                layered = state.opacity < 0.999999 or image_effect is not None or has_fill
+                layer_bounds = None if layer.collapse else skia.Rect.MakeLTRB(*bounds)
+                if layer.type == "text" and layer.textAnimator:
+                    offset = layer.textAnimator.initial
+                    layer_bounds.outset(abs(offset.x) * layer.glyphScale[0] + 2,
+                                        abs(offset.y) * layer.glyphScale[1] + 2)
+                if layered:
+                    paint = skia.Paint(Alphaf=state.opacity)
+                    if image_effect is not None:
+                        paint.setImageFilter(image_effect)
+                    canvas.saveLayer(layer_bounds, paint)
+                if has_fill and image_effect is not None:
+                    canvas.saveLayer(layer_bounds, None)
+                content(canvas)
+                if has_fill:
+                    for effect in effects:
+                        overlay(canvas, effect)
+                    if image_effect is not None:
+                        canvas.restore()
+                if layered:
+                    canvas.restore()
+
+    def _filtered_image(self, layer, bounds, content, image_effect):
+        """Reuse the layer-local filtered image as its outer transform animates."""
+        key = (layer.assetId, bounds, layer.fit, tuple(effect.model_dump_json() for effect in layer.effects))
+        if key not in self.filtered_images:
+            margin = 2 + math.ceil(sum(2 * (effect.radius if effect.radius is not None else effect.blur)
+                                       + abs(effect.distance) for effect in layer.effects))
+            l, t, r, b = bounds
+            left, top = math.floor(l - margin), math.floor(t - margin)
+            surface = skia.Surface(math.ceil(r + margin) - left, math.ceil(b + margin) - top)
+            canvas = surface.getCanvas()
+            canvas.clear(skia.ColorTRANSPARENT)
+            canvas.translate(-left, -top)
+            paint = skia.Paint()
+            paint.setImageFilter(image_effect)
+            canvas.saveLayer(skia.Rect.MakeLTRB(*bounds), paint)
+            content(canvas)
+            for effect in layer.effects:
+                overlay(canvas, effect)
+            canvas.restore()
+            self.filtered_images[key] = surface.makeImageSnapshot(), left, top
+        return self.filtered_images[key]
+
+    def _content(self, layer, comp, t, layer_path):
+        kind = layer.type
+        if kind == "solid":
+            width, height = layer.width or comp.width, layer.height or comp.height
+            paint = skia.Paint(Color=color(layer.fill or "#FFFFFF"))
+            return (0, 0, width, height), lambda canvas: canvas.drawRect(skia.Rect.MakeWH(width, height), paint)
+        if kind in {"image", "video"}:
+            fit = layer.fit or ("cover" if kind == "video" else "native")
+            if kind == "image":
+                image = self.image(layer.assetId)
+                original = image.width(), image.height()
+            else:
+                clip = self.clip(layer, layer_path)
+                local_time = max(0, layer.mediaStart + (t - layer.start) * layer.playbackRate)
+                if clip.duration:
+                    if layer.loop:
+                        local_time %= clip.duration
+                    else:
+                        local_time = min(local_time, max(0, clip.duration - 1 / clip.rate))
+                image = clip.at(local_time)
+                original = ((self.project.meta.designCanvas.width, self.project.meta.designCanvas.height)
+                            if layer.assetId in self.proxy_paths else (image.width(), image.height()))
+            width = layer.width or (original[0] if fit == "native" else comp.width)
+            height = layer.height or (original[1] if fit == "native" else comp.height)
+            return (0, 0, width, height), lambda canvas: draw_media(canvas, image, width, height, fit)
+        if kind == "shape":
+            rect = skia_path(layer.path, layer.fillRule).computeTightBounds()
+            spread = layer.stroke.width / 2 if layer.stroke else 0
+            bounds = rect.left() - spread, rect.top() - spread, rect.right() + spread, rect.bottom() + spread
+            return bounds, lambda canvas: draw_shape(canvas, layer, t)
+        if kind == "text":
+            if layer.sourceInk and layer.source_positions and not layer.textAnimator and not layer.shimmer:
+                ink = layer.sourceInk
+                image = self.image(ink.assetId)
+
+                def draw_ink(canvas):
+                    canvas.translate(ink.x, ink.y)
+                    draw_media(canvas, image, ink.width, ink.height, "native")
+
+                return (ink.x, ink.y, ink.x + ink.width, ink.y + ink.height), draw_ink
+            layout = self.shaper.layout(layer)
+            sx, sy = layer.glyphScale
+            l, top, r, bottom = layout.bounds
+            return (l * sx, top * sy, r * sx, bottom * sy), lambda canvas: draw_text(canvas, layer, layout, t)
+        sub = self.project.compositions[layer.compId]
+        local_time = max(0, layer.mediaStart + (t - layer.start) * layer.playbackRate)
+        if layer.loop:
+            local_time %= sub.duration
+
+        def draw(canvas):
+            if not layer.collapse:
+                canvas.clipRect(skia.Rect.MakeWH(sub.width, sub.height), True)
+            if local_time < sub.duration:
+                self._composition(canvas, layer.compId, sub, local_time, None, layer_path)
+
+        return (0, 0, sub.width, sub.height), draw

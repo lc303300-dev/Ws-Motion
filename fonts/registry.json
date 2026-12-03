@@ -1,1 +1,9 @@
-{}
+{
+  "Noto Sans SC": {"systemFile": "NotoSansSC-VF.ttf", "aePostScriptName": "NotoSansSC-Regular"},
+  "NotoSansSC-Regular": {"systemFile": "NotoSansSC-VF.ttf", "aePostScriptName": "NotoSansSC-Regular"},
+  "Noto Serif SC": {"systemFile": "NotoSerifSC-VF.ttf", "aePostScriptName": "NotoSerifSC-Regular"},
+  "Microsoft YaHei": {"systemFile": "msyh.ttc", "aePostScriptName": "MicrosoftYaHei"},
+  "Microsoft YaHei Bold": {"systemFile": "msyhbd.ttc", "aePostScriptName": "MicrosoftYaHei-Bold"},
+  "SimSun": {"systemFile": "simsun.ttc", "aePostScriptName": "SimSun"},
+  "Arial": {"systemFile": "arial.ttf", "aePostScriptName": "ArialMT"}
+}

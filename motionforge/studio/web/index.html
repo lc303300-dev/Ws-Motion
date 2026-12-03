@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>MotionForge Studio</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="toolbar">
+    <div class="brand"><span class="brandmark" aria-hidden="true"></span><span>MotionForge</span></div>
+    <span class="toolbar-divider" aria-hidden="true"></span>
+    <span id="project-name" class="project-name"></span>
+    <span id="save-status" class="save-status" role="status">正在读取工程</span>
+    <div class="spacer"></div>
+    <button id="undo" class="quiet" type="button" title="撤销 Ctrl+Z" disabled>撤销</button>
+    <button id="redo" class="quiet" type="button" title="重做 Ctrl+Shift+Z" disabled>重做</button>
+    <label class="sr-only" for="resolution">输出分辨率</label>
+    <select id="resolution" title="输出分辨率"><option value="native">原始分辨率</option><option value="1080">1080p</option><option value="1440">2K</option><option value="2160">4K</option></select>
+    <label class="sr-only" for="format">导出格式</label>
+    <select id="format"><option value="mp4">H.264 MP4</option><option value="mov">ProRes 4444</option><option value="webm">VP9 Alpha</option><option value="ae">After Effects</option></select>
+    <button id="export" class="primary" type="button">导出</button>
+  </header>
+
+  <main class="workspace">
+    <section class="viewer" aria-label="合成预览">
+      <div class="panel-head"><span>合成预览</span><span id="preview-info" class="number"></span></div>
+      <div class="stage-area">
+        <div id="stage" class="stage">
+          <canvas id="preview" aria-label="当前合成帧"></canvas>
+          <svg id="gizmo" class="gizmo" aria-label="图层编辑控件" preserveAspectRatio="xMidYMid meet"></svg>
+        </div>
+      </div>
+      <div class="transport">
+        <button id="play" type="button" class="play" aria-label="播放 RAM 预览" title="播放或暂停 · 空格">▶</button>
+        <output id="time" class="number">00:00:00.000</output>
+        <span id="duration" class="duration number"></span>
+        <span class="spacer"></span>
+        <span id="ram-status" class="minor" role="status"></span>
+      </div>
+    </section>
+    <aside class="inspector" aria-label="属性检查器">
+      <div class="panel-head"><span>属性</span><span id="layer-type" class="minor"></span></div>
+      <div id="inspector-content" class="inspector-content"><p class="empty">选择图层查看属性。</p></div>
+      <div id="font-notice" class="font-notice" role="status" hidden></div>
+      <div id="export-status" class="export-status" role="status" hidden></div>
+    </aside>
+
+    <section class="sequence" aria-label="时间轴">
+      <div class="panel-head"><span>时间轴</span><span id="frame-rate" class="number minor"></span></div>
+      <div id="timeline" class="timeline"></div>
+    </section>
+  </main>
+  <script type="module" src="/static/js/app.js"></script>
+</body>
+</html>

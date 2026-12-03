@@ -1,0 +1,57 @@
+export class ViewportSocket {
+  constructor({ frame, reload, done, status }) {
+    this.handlers = { frame, reload, done, status };
+    this.id = 0;
+    this.pending = null;
+    this.queue = [];
+    this.connect();
+  }
+
+  connect() {
+    const protocol = location.protocol === "https:" ? "wss" : "ws";
+    this.socket = new WebSocket(`${protocol}://${location.host}/ws/viewport`);
+    this.socket.binaryType = "arraybuffer";
+    this.socket.addEventListener("open", () => {
+      for (const payload of this.queue) this.socket.send(payload);
+      this.queue = [];
+    });
+    this.socket.addEventListener("close", () => {
+      this.pending = null;
+      this.handlers.status("预览连接已断开，正在重连");
+      setTimeout(() => this.connect(), 450);
+    });
+    this.socket.addEventListener("message", ({ data }) => {
+      if (typeof data === "string") {
+        const message = JSON.parse(data);
+        if (message.type === "frame") this.pending = message;
+        else if (message.type === "reload") this.handlers.reload(message);
+        else if (message.type === "ram_done") this.handlers.done(message);
+        else if (message.type === "error") this.handlers.status(message.detail, message.requestId);
+      } else if (this.pending) {
+        const metadata = this.pending;
+        this.pending = null;
+        this.handlers.frame(metadata, new Blob([data], { type: metadata.mime }));
+      }
+    });
+  }
+
+  send(data) {
+    const requestId = ++this.id;
+    const message = JSON.stringify({ ...data, requestId });
+    if (this.socket.readyState === WebSocket.OPEN) this.socket.send(message);
+    else {
+      if (data.cmd === "seek") this.queue = [];
+      this.queue.push(message);
+    }
+    return requestId;
+  }
+}
+
+export async function api(path, data) {
+  const response = await fetch(`/api/${path}`, data === undefined ? { cache: "no-store" } : {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data),
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : JSON.stringify(result.detail));
+  return result;
+}

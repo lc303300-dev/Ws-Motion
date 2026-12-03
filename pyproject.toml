@@ -9,11 +9,14 @@ description = "Local spec-driven 2D motion graphics and compositing"
 requires-python = ">=3.11,<3.12"
 dependencies = [
     "av==18.1.1",
+    "brotli==1.2.1",
     "fastapi==0.165.1",
     "fonttools==4.69.1",
     "numpy==2.4.6",
+    "opencv-python-headless==5.1.0.95",
     "pillow==13.0.0",
     "pydantic==2.14.4",
+    "PyMuPDF==1.28.2",
     "skia-python==144.1",
     "uharfbuzz==0.57.0",
     "uvicorn[standard]==0.55.0",
@@ -22,3 +25,7 @@ dependencies = [
 
 [tool.setuptools.packages.find]
 include = ["motionforge*"]
+
+[tool.setuptools.package-data]
+"motionforge.ae" = ["jsx/*.jsx"]
+"motionforge.studio" = ["web/*.html", "web/*.css", "web/js/*.js"]

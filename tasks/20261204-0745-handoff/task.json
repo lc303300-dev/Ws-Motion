@@ -1,0 +1,12 @@
+{
+  "id": "20261204-0745-handoff",
+  "title": "无上下文跨 Agent 接力",
+  "status": "verified",
+  "history": [
+    {"date": "2026-12-04", "actor": "Agent A", "action": "建立可编辑初稿并收集资产"},
+    {"date": "2026-12-04", "actor": "Agent B", "action": "三步接手，调整相纸镜头、改标题并完成协议校验"},
+    {"date": "2026-12-04", "actor": "Studio", "action": "浏览器微调 X 20 px 与路径关键帧 0.2 秒，导出并质检"}
+  ],
+  "exports": [{"path": "04-deliver/studio.mp4", "verify": "04-deliver/studio.verify.json", "frames": 180}],
+  "ae_exports": [{"path": "04-deliver/after-effects/project.aep", "verify": "04-deliver/after-effects/verify/compare.json", "meanSSIM": 0.988931}]
+}

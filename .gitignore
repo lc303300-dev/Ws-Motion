@@ -1,6 +1,10 @@
 /.venv/
 /probes/phase0/results/
 /tasks/_cache/
+/tasks/golden/project/assets/
+/tasks/20261204-0745-handoff/project/assets/
+/tasks/*/04-deliver/
+.cache/
 __pycache__/
 *.py[cod]
 *.egg-info/

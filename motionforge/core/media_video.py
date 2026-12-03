@@ -1,0 +1,98 @@
+"""Per-layer sequential video decode and file-backed low-latency proxies."""
+
+import hashlib
+import os
+import subprocess
+import uuid
+from collections import OrderedDict
+from pathlib import Path
+
+import av
+import skia
+
+
+class VideoClip:
+    def __init__(self, path: Path, *, random_access=False, cache_size=0):
+        self.container = av.open(str(path))
+        self.stream = self.container.streams.video[0]
+        self.stream.thread_type = "SLICE" if random_access else "AUTO"
+        self.stream.codec_context.thread_count = 4
+        self.origin = (self.stream.start_time or 0) * float(self.stream.time_base)
+        self.duration = ((self.stream.duration * float(self.stream.time_base)) if self.stream.duration
+                         else (self.container.duration or 0) / 1_000_000)
+        self.decoder = iter(self.container.decode(self.stream))
+        self.current = None
+        self.next = next(self.decoder, None)
+        name = self.next.format.name if self.next is not None else ""
+        alpha_formats = ("yuva", "gbrap", "rgba", "bgra", "argb", "abgr", "ya", "ayuv")
+        self.opaque = not name.startswith(alpha_formats) and self.stream.metadata.get("alpha_mode") != "1"
+        self.previous_time = None
+        self.cached_frame = None
+        self.cached_image = None
+        self.cache = OrderedDict()
+        self.cache_size = cache_size
+        self.rate = float(self.stream.average_rate or 30)
+        self.random_access = random_access
+
+    def close(self):
+        self.decoder.close()
+        self.container.close()
+
+    def time(self, frame):
+        return float(frame.pts * frame.time_base) - self.origin if frame.pts is not None else 0.0
+
+    def at(self, seconds):
+        seconds = max(0, seconds)
+        key = round(seconds, 6)
+        if key in self.cache:
+            self.cache.move_to_end(key)
+            return self.cache[key]
+        # Exact frame selection keeps variable-rate sources aligned with their proxy.
+        if self.previous_time is not None and (seconds < self.previous_time - 1e-7
+                                               or seconds - self.previous_time > .45):
+            self.decoder.close()
+            self.container.seek(int((seconds + self.origin) / self.stream.time_base), stream=self.stream,
+                                backward=True, any_frame=False)
+            self.decoder = iter(self.container.decode(self.stream))
+            self.current = None
+            self.next = next(self.decoder, None)
+        if self.previous_time is None and self.random_access and seconds > .45:
+            self.previous_time = 0
+            return self.at(seconds)
+        while self.next is not None and (self.current is None or self.time(self.next) <= seconds + 1e-7):
+            self.current, self.next = self.next, next(self.decoder, None)
+        self.previous_time = seconds
+        if self.current is None:
+            raise ValueError("video contains no decodable frame")
+        if self.current is not self.cached_frame:
+            pixels = self.current.to_ndarray(format="rgba")
+            self.cached_image = skia.Image.fromarray(pixels, colorType=skia.kRGBA_8888_ColorType,
+                                                     alphaType=skia.kOpaque_AlphaType if self.opaque
+                                                     else skia.kUnpremul_AlphaType)
+            self.cached_frame = self.current
+        if self.cache_size:
+            self.cache[key] = self.cached_image
+            if len(self.cache) > self.cache_size:
+                self.cache.popitem(last=False)
+        return self.cached_image
+
+
+def generate_proxy(source: Path, directory: Path):
+    """Resize the long edge to at most 960 px and preserve the input timeline."""
+    stat = source.stat()
+    digest = hashlib.sha256(f"{source.resolve()}:{stat.st_size}:{stat.st_mtime_ns}".encode("utf-8")).hexdigest()[:24]
+    path = directory / (digest + ".mp4")
+    if path.is_file():
+        return path
+    directory.mkdir(parents=True, exist_ok=True)
+    temporary = directory / f"{digest}.{uuid.uuid4().hex}.tmp.mp4"
+    scale = "scale=w='if(gte(iw,ih),min(iw,960),-2)':h='if(gte(iw,ih),-2,min(ih,960))',scale=trunc(iw/2)*2:trunc(ih/2)*2"
+    args = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(source), "-map", "0:v:0", "-an",
+            "-vf", scale, "-fps_mode", "passthrough", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "1",
+            "-crf", "20", "-preset", "fast", "-threads", "3", str(temporary)]
+    try:
+        subprocess.run(args, check=True, capture_output=True, encoding="utf-8", errors="replace")
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return path
