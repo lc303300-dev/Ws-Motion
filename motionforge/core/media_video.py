@@ -8,6 +8,7 @@ from collections import OrderedDict
 from pathlib import Path
 
 import av
+import numpy as np
 import skia
 
 
@@ -65,7 +66,8 @@ class VideoClip:
         if self.current is None:
             raise ValueError("video contains no decodable frame")
         if self.current is not self.cached_frame:
-            pixels = self.current.to_ndarray(format="rgba")
+            # Some decoded widths retain FFmpeg's padded row stride.
+            pixels = np.ascontiguousarray(self.current.to_ndarray(format="rgba"))
             self.cached_image = skia.Image.fromarray(pixels, colorType=skia.kRGBA_8888_ColorType,
                                                      alphaType=skia.kOpaque_AlphaType if self.opaque
                                                      else skia.kUnpremul_AlphaType)
