@@ -320,6 +320,7 @@ function hydrate(data, message) {
   fitStage();
   refreshInspector();
   status(data.externalError ?? message, !!data.externalError);
+  renderExportList(data.exports ?? []);
   setTime(time);
   renderFull();
 }
@@ -379,6 +380,64 @@ $("resolution").addEventListener("change", event => {
   const even = n => Math.max(2, Math.round(n * factor / 2) * 2);
   void commit([{ op: "replace", path: "/meta/renderCanvas", value: { width: even(base.width), height: even(base.height) } }]);
 });
+function renderExportList(items) {
+  const list = $("export-list");
+  if (!items || items.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "empty";
+    empty.textContent = "暂无导出文件。";
+    list.replaceChildren(empty);
+    return;
+  }
+  const nodes = items.map(item => {
+    const row = document.createElement("div");
+    row.className = "export-item";
+    const badge = document.createElement("span");
+    badge.className = "export-badge";
+    badge.textContent = item.format;
+    const name = document.createElement("span");
+    name.className = "export-name";
+    name.textContent = item.name;
+    name.title = item.path;
+    const actions = document.createElement("div");
+    actions.className = "export-actions";
+    const openFile = document.createElement("button");
+    openFile.type = "button";
+    openFile.className = "export-action export-open-file";
+    openFile.title = "打开文件";
+    openFile.setAttribute("aria-label", "打开文件");
+    openFile.innerHTML = `<svg viewBox="0 0 20 20" width="13" height="13" aria-hidden="true"><path d="M11.5 3.5h5v5M16 4l-7 7M14.5 11.5v3.5A1.5 1.5 0 0 1 13 16.5H5A1.5 1.5 0 0 1 3.5 15V7A1.5 1.5 0 0 1 5 5.5h3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    openFile.addEventListener("click", async () => {
+      openFile.disabled = true;
+      try {
+        const res = await api("exports/open", { relPath: item.relPath, action: "file" });
+        if (res.isolatedDesktop) status("当前服务运行在沙箱会话中，请在本机终端启动 Studio 后调起系统播放器", true);
+      }
+      catch (error) { status(error.message, true); }
+      finally { openFile.disabled = false; }
+    });
+    const openFolder = document.createElement("button");
+    openFolder.type = "button";
+    openFolder.className = "export-action export-open-folder";
+    openFolder.title = "打开所在文件夹";
+    openFolder.setAttribute("aria-label", "打开所在文件夹");
+    openFolder.innerHTML = `<svg viewBox="0 0 20 20" width="13" height="13" aria-hidden="true"><path d="M2.5 5.5A1.5 1.5 0 0 1 4 4h4l1.5 2H16a1.5 1.5 0 0 1 1.5 1.5v7A1.5 1.5 0 0 1 16 16H4a1.5 1.5 0 0 1-1.5-1.5v-9Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>`;
+    openFolder.addEventListener("click", async () => {
+      openFolder.disabled = true;
+      try {
+        const res = await api("exports/open", { relPath: item.relPath, action: "folder" });
+        if (res.isolatedDesktop) status("当前服务运行在沙箱会话中，请在本机终端启动 Studio 后打开资源管理器", true);
+      }
+      catch (error) { status(error.message, true); }
+      finally { openFolder.disabled = false; }
+    });
+    actions.append(openFile, openFolder);
+    row.append(badge, name, actions);
+    return row;
+  });
+  list.replaceChildren(...nodes);
+}
+
 $("export").addEventListener("click", async () => {
   if (!project || !$("format").reportValidity()) return;
   const button = $("export"), target = $("export-status");
@@ -396,6 +455,10 @@ $("export").addEventListener("click", async () => {
           target.dataset.error = info.status === "failed";
           target.textContent = info.error || (info.status === "done" ? "质检通过 · " : "质检发现差异 · ")
             + (info.render?.aep || info.render?.output || "查看导出报告");
+          try {
+            const { exports } = await api("exports");
+            renderExportList(exports);
+          } catch {}
           return;
         }
         const progress = document.createElement("progress");
@@ -433,16 +496,56 @@ function setProjectsCollapsed(collapsed) {
   projectsList.hidden = collapsed;
 }
 
+function confirmDeleteProject(item, active) {
+  const dialog = $("confirm-dialog");
+  const message = $("confirm-message");
+  const errorBox = $("confirm-error");
+  const cancel = $("confirm-cancel");
+  const confirm = $("confirm-ok");
+  message.textContent = `确定要删除项目「${item.title}」（${item.folder}）吗？此操作将永久移除该任务目录及其工程与素材文件，无法恢复。`;
+  errorBox.hidden = true;
+  errorBox.textContent = "";
+  confirm.disabled = false;
+  confirm.textContent = "确认删除";
+  const close = () => { if (dialog.open) dialog.close(); };
+  cancel.onclick = close;
+  dialog.onclick = event => { if (event.target === dialog) close(); };
+  confirm.onclick = async () => {
+    confirm.disabled = true;
+    confirm.textContent = "正在删除…";
+    errorBox.hidden = true;
+    try {
+      const result = await api("projects/delete", { projectId: item.id });
+      close();
+      if (item.id === active) {
+        location.assign(result.nextProjectId ? `/?${new URLSearchParams({ project: result.nextProjectId })}` : "/");
+        return;
+      }
+      status("已删除项目");
+      await loadProjects();
+    } catch (error) {
+      errorBox.textContent = error.message;
+      errorBox.hidden = false;
+      status(error.message, true);
+      confirm.disabled = false;
+      confirm.textContent = "确认删除";
+    }
+  };
+  dialog.showModal();
+}
+
 async function loadProjects() {
   try {
     const { initial, projects } = await api("projects");
     const active = projectId ?? initial;
     projectsList.replaceChildren(...projects.map(item => {
+      const row = document.createElement("div");
+      row.className = "project-item";
+      if (item.id === active) row.setAttribute("aria-current", "page");
       const link = document.createElement("a");
       link.className = "project-link";
       link.href = `/?${new URLSearchParams({ project: item.id })}`;
       link.title = `${item.title} · ${item.folder}`;
-      if (item.id === active) link.setAttribute("aria-current", "page");
       const label = document.createElement("span"), folder = document.createElement("span");
       label.textContent = item.title;
       folder.className = "minor";
@@ -456,7 +559,19 @@ async function loadProjects() {
         await chain;
         location.assign(link.href);
       });
-      return link;
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "project-delete";
+      del.title = "删除项目";
+      del.setAttribute("aria-label", `删除项目 ${item.title}`);
+      del.innerHTML = `<svg viewBox="0 0 20 20" width="13" height="13" aria-hidden="true"><path d="M4.5 6h11M8 6V4.5a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1V6m-5.5 0 .7 9a1 1 0 0 0 1 .9h3.6a1 1 0 0 0 1-.9l.7-9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+      del.addEventListener("click", event => {
+        event.preventDefault();
+        event.stopPropagation();
+        confirmDeleteProject(item, active);
+      });
+      row.append(link, del);
+      return row;
     }));
   } catch (error) {
     projectsList.querySelector(".empty").textContent = error.message;
@@ -469,6 +584,21 @@ projectsToggle.addEventListener("click", () => {
   const collapsed = projectsToggle.getAttribute("aria-expanded") === "true";
   setProjectsCollapsed(collapsed);
   localStorage.setItem(projectsPreference, String(collapsed));
+});
+const exportsToggle = $("toggle-exports"), exportsBody = $("exports-body");
+function setExportsCollapsed(collapsed) {
+  exportsToggle.setAttribute("aria-expanded", String(!collapsed));
+  const label = collapsed ? "展开导出列表" : "折叠导出列表";
+  exportsToggle.setAttribute("aria-label", label);
+  exportsToggle.title = label;
+  exportsBody.hidden = collapsed;
+}
+const exportsPreference = "motionforge.exportsCollapsed";
+setExportsCollapsed(localStorage.getItem(exportsPreference) === "true");
+exportsToggle.addEventListener("click", () => {
+  const collapsed = exportsToggle.getAttribute("aria-expanded") === "true";
+  setExportsCollapsed(collapsed);
+  localStorage.setItem(exportsPreference, String(collapsed));
 });
 void loadProjects();
 void load();

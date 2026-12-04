@@ -1,10 +1,14 @@
 """Loopback Studio Lite service and the binary Skia viewport protocol."""
 
 import asyncio
+import gc
 import hashlib
 import json
 import math
 import os
+import shutil
+import subprocess
+import sys
 import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
@@ -52,6 +56,105 @@ class Export(Revision):
     format: str
 
 
+class OpenExport(BaseModel):
+    relPath: str
+    action: str = "folder"
+
+
+class DeleteProject(BaseModel):
+    projectId: str
+
+
+def list_exports(project_root: Path):
+    deliver = project_delivery_directory(project_root).resolve()
+    if not deliver.is_dir():
+        return []
+    entries = []
+    for file in deliver.iterdir():
+        if not file.is_file() or file.name.startswith((".", "_")):
+            continue
+        suffix = file.suffix.lower()
+        if suffix not in {".mp4", ".mov", ".webm"}:
+            continue
+        stat = file.stat()
+        entries.append({
+            "relPath": file.relative_to(deliver).as_posix(),
+            "path": str(file),
+            "name": file.name,
+            "format": suffix.lstrip("."),
+            "mtime": stat.st_mtime,
+            "size": stat.st_size,
+        })
+    ae_dir = deliver / "after-effects"
+    if ae_dir.is_dir():
+        for file in ae_dir.iterdir():
+            if not file.is_file() or file.name.startswith((".", "_")) or file.suffix.lower() != ".aep":
+                continue
+            stat = file.stat()
+            entries.append({
+                "relPath": file.relative_to(deliver).as_posix(),
+                "path": str(file),
+                "name": file.name,
+                "format": "ae",
+                "mtime": stat.st_mtime,
+                "size": stat.st_size,
+            })
+    entries.sort(key=lambda item: item["mtime"], reverse=True)
+    return entries
+
+
+def is_isolated_desktop():
+    if sys.platform != "win32":
+        return False
+    import ctypes
+
+    class _StartupInfo(ctypes.Structure):
+        _fields_ = [
+            ("cb", ctypes.c_uint32), ("lpReserved", ctypes.c_wchar_p),
+            ("lpDesktop", ctypes.c_wchar_p), ("lpTitle", ctypes.c_wchar_p),
+            ("dwX", ctypes.c_uint32), ("dwY", ctypes.c_uint32),
+            ("dwXSize", ctypes.c_uint32), ("dwYSize", ctypes.c_uint32),
+            ("dwXCountChars", ctypes.c_uint32), ("dwYCountChars", ctypes.c_uint32),
+            ("dwFillAttribute", ctypes.c_uint32), ("dwFlags", ctypes.c_uint32),
+            ("wShowWindow", ctypes.c_uint16), ("cbReserved2", ctypes.c_uint16),
+            ("lpReserved2", ctypes.c_void_p), ("hStdInput", ctypes.c_void_p),
+            ("hStdOutput", ctypes.c_void_p), ("hStdError", ctypes.c_void_p),
+        ]
+
+    info = _StartupInfo()
+    info.cb = ctypes.sizeof(info)
+    ctypes.windll.kernel32.GetStartupInfoW(ctypes.byref(info))
+    return bool(info.lpDesktop and info.lpDesktop.lower().startswith("exebox-"))
+
+
+def open_local_target(target: Path, action: str):
+    if action not in {"file", "folder"}:
+        raise ValueError("Unsupported open action")
+    if action == "folder":
+        folder = target.parent if target.is_file() or not target.exists() else target
+        if not folder.is_dir():
+            raise FileNotFoundError("Export folder does not exist")
+        if sys.platform == "win32":
+            if target.is_file():
+                subprocess.Popen(f'explorer.exe /select,"{target}"')
+            else:
+                os.startfile(str(folder))
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", "-R", str(target)] if target.is_file() else ["open", str(folder)])
+        else:
+            subprocess.Popen(["xdg-open", str(folder)])
+        return str(folder)
+    if not target.is_file():
+        raise FileNotFoundError("Export file does not exist")
+    if sys.platform == "win32":
+        os.startfile(str(target))
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(target)])
+    else:
+        subprocess.Popen(["xdg-open", str(target)])
+    return str(target)
+
+
 class StudioProject:
     def __init__(self, path):
         self.store = ProjectStore(path)
@@ -78,15 +181,21 @@ class Viewport:
     def __init__(self, root, proxies):
         self.root = root
         self.proxies = proxies
+        self.lock = Lock()
+        self.closed = False
         self.renderers = {}
         self.ram_identity = None
         self.ram_frames = OrderedDict()
         self.ram_bytes = 0
 
     def close(self):
-        for _, renderer in self.renderers.values():
-            renderer.close()
-        self.renderers.clear()
+        with self.lock:
+            self.closed = True
+            for _, renderer in self.renderers.values():
+                renderer.close()
+            self.renderers.clear()
+            self.ram_frames.clear()
+            self.ram_bytes = 0
 
     def ram_ranges(self):
         ranges = []
@@ -105,10 +214,17 @@ class Viewport:
         return self.frame(project, revision, t, scale, boxes=False, ram_index=index, ram_quality=quality)
 
     def frame(self, project, revision, t, scale, *, boxes=True, ram_index=None, ram_quality=None):
+        with self.lock:
+            if self.closed:
+                raise RuntimeError("Viewport closed")
+            return self._render_frame(project, revision, t, scale, boxes=boxes,
+                                      ram_index=ram_index, ram_quality=ram_quality)
+
+    def _render_frame(self, project, revision, t, scale, *, boxes=True, ram_index=None, ram_quality=None):
         start = time.perf_counter()
         proxy_paths = {} if scale == 1 or ram_quality == "sharp" else {
             name: self.proxies[asset.src] for name, asset in project.assets.items()
-            if asset.type == "video" and asset.src in self.proxies
+            if asset.type == "video" and self.proxies.get(asset.src)
         }
         identity = ram_quality, tuple(proxy_paths.items())
         if ram_index is not None:
@@ -169,12 +285,13 @@ def studio_signature():
     return digest.hexdigest()[:16]
 
 
-def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None):
+def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
     tasks = tasks.resolve()
     signature = studio_signature()
     initial = StudioProject(path)
     initial_id = next((key for key, value in task_projects(tasks).items() if value == initial.store.path), ".")
     opened = {initial_id: initial}
+    viewports = {}
     project_lock = Lock()
     jobs = {}
     job_lock = Lock()
@@ -217,7 +334,8 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None):
                             continue
                         item.attempted_proxies.add(fingerprint)
                         proxy = await asyncio.to_thread(generate_proxy, source, item.root / ".cache/proxy")
-                        item.proxies[asset.src] = proxy
+                        if proxy is not None:
+                            item.proxies[asset.src] = proxy
                     except (OSError, ValueError, RuntimeError):
                         continue
                     except Exception as error:
@@ -249,6 +367,7 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None):
         return {"path": str(store.path), "projectId": initial_id if key is None else key,
                 "spec": doc, "revision": revision, "canUndo": can_undo, "canRedo": can_redo,
                 "fontWarnings": FontRegistry(project, item.root).warnings(), "assets": metadata, "externalError": external_error,
+                "exports": list_exports(item.root),
                 "previewQualities": {mode: {"scale": ratio, "maxEdge": edge}
                                      for mode, (ratio, edge, _) in RAM_QUALITIES.items()}}
 
@@ -298,13 +417,20 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None):
     @app.get("/api/health")
     def health():
         return {"service": "motionforge-studio", "pid": os.getpid(), "signature": signature,
-                "tasksRoot": str(tasks)}
+                "tasksRoot": str(tasks), "isolatedDesktop": is_isolated_desktop(),
+                "canRestart": restart is not None}
 
     @app.post("/api/shutdown")
     def stop_server():
         if shutdown is not None:
             shutdown()
         return {"stopping": shutdown is not None, "pid": os.getpid()}
+
+    @app.post("/api/restart")
+    def restart_server():
+        if restart is not None:
+            restart()
+        return {"restarting": restart is not None, "pid": os.getpid()}
 
     @app.get("/references")
     def references_page():
@@ -353,7 +479,8 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None):
     @app.get("/api/projects")
     def list_projects():
         paths = task_projects(tasks)
-        paths.setdefault(initial_id, initial.store.path)
+        if initial.store.path.is_file():
+            paths.setdefault(initial_id, initial.store.path)
         entries = []
         ordered = sorted(paths, key=lambda key: (not key.startswith("_archive/"), Path(key).name[:8].isdigit(), key),
                          reverse=True)
@@ -367,6 +494,48 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None):
             entries.append({"id": key, "title": title or name, "folder": name,
                             "archived": key.startswith("_archive/")})
         return {"initial": initial_id, "projects": entries}
+
+    @app.post("/api/projects/delete")
+    def delete_project(body: DeleteProject):
+        nonlocal initial, initial_id
+        paths = task_projects(tasks)
+        target_spec = paths.get(body.projectId)
+        if target_spec is None:
+            raise HTTPException(404, "找不到要删除的项目")
+        task_dir = (target_spec.parent.parent if target_spec.parent.name == "project" else target_spec.parent).resolve()
+        if not task_dir.is_relative_to(tasks) or task_dir == tasks or task_dir.name.startswith("_"):
+            raise HTTPException(403, "不能删除系统或受保护目录")
+        with job_lock:
+            if any(job["projectId"] == body.projectId and job["status"] in {"queued", "rendering", "verifying"}
+                   for job in jobs.values()):
+                raise HTTPException(409, "该项目正在导出中，请等待导出完成后再删除")
+        with project_lock:
+            opened.pop(body.projectId, None)
+            active_viewports = list(viewports.pop(body.projectId, ()))
+        for viewport in active_viewports:
+            viewport.close()
+        gc.collect()
+        last_error = None
+        for _ in range(6):
+            try:
+                shutil.rmtree(task_dir)
+                last_error = None
+                break
+            except OSError as error:
+                last_error = error
+                time.sleep(0.1)
+                gc.collect()
+        if last_error is not None:
+            raise HTTPException(409, f"无法删除项目目录（文件可能被其他程序占用）：{last_error}") from last_error
+        remaining = task_projects(tasks)
+        if body.projectId == initial_id and remaining:
+            next_id = sorted(remaining, key=lambda key: (not key.startswith("_archive/"), Path(key).name[:8].isdigit(), key),
+                             reverse=True)[0]
+            initial_id = next_id
+            initial = StudioProject(remaining[next_id])
+            with project_lock:
+                opened[next_id] = initial
+        return {"deleted": body.projectId, "nextProjectId": initial_id if remaining else None}
 
     @app.get("/api/project")
     def get_project(project: str | None = None):
@@ -425,6 +594,41 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None):
                 raise HTTPException(404, "Export job not found")
             return dict(jobs[job_id])
 
+    @app.get("/api/exports")
+    def exports_list(project: str | None = None):
+        return {"exports": list_exports(workspace(project).root)}
+
+    @app.post("/api/exports/open")
+    def open_export_item(body: OpenExport, project: str | None = None):
+        deliver = project_delivery_directory(workspace(project).root).resolve()
+        target = (deliver / body.relPath).resolve()
+        if not target.is_relative_to(deliver):
+            raise HTTPException(403, "Invalid export path")
+        try:
+            opened_path = open_local_target(target, body.action)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
+        except FileNotFoundError as error:
+            raise HTTPException(404, str(error)) from error
+        return {"opened": opened_path, "isolatedDesktop": is_isolated_desktop()}
+
+    @app.post("/api/export/{job_id}/open-folder")
+    def open_export_folder(job_id: str, project: str | None = None):
+        key = initial_id if project is None else project
+        with job_lock:
+            job = jobs.get(job_id)
+            if job is None or job["projectId"] != key:
+                raise HTTPException(404, "Export job not found")
+            render = job.get("render") or {}
+        raw = render.get("aep") or render.get("output")
+        if not raw:
+            raise HTTPException(404, "Export output path not available")
+        try:
+            opened_path = open_local_target(Path(raw).resolve(), "folder")
+        except FileNotFoundError as error:
+            raise HTTPException(404, str(error)) from error
+        return {"opened": opened_path, "isolatedDesktop": is_isolated_desktop()}
+
     @app.get("/media/{asset_id:path}")
     def media(asset_id: str, project: str | None = None):
         item = workspace(project)
@@ -444,13 +648,17 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None):
             await ws.close(code=1008)
             return
         try:
-            item = workspace(ws.query_params.get("project"))
+            project_key = ws.query_params.get("project")
+            project_key = initial_id if project_key is None else project_key
+            item = workspace(project_key)
         except HTTPException:
             await ws.close(code=1008)
             return
         await ws.accept()
         store = item.store
         viewport = Viewport(item.root, item.proxies)
+        with project_lock:
+            viewports.setdefault(project_key, set()).add(viewport)
         _, observed_revision = store.snapshot()
 
         async def transmit(result, command, *, ram=False):
@@ -459,10 +667,12 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None):
             await ws.send_bytes(binary)
 
         try:
-            while True:
+            while not viewport.closed:
                 try:
                     command = await asyncio.wait_for(ws.receive_json(), timeout=.10)
                 except TimeoutError:
+                    if viewport.closed:
+                        break
                     _, revision = store.snapshot()
                     if revision != observed_revision:
                         await ws.send_json({"type": "reload", "revision": revision})
@@ -524,6 +734,12 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None):
         except (WebSocketDisconnect, json.JSONDecodeError):
             pass
         finally:
+            with project_lock:
+                peers = viewports.get(project_key)
+                if peers is not None:
+                    peers.discard(viewport)
+                    if not peers:
+                        viewports.pop(project_key, None)
             viewport.close()
 
     app.mount("/static", StaticFiles(directory=WEB), name="static")

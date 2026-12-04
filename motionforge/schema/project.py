@@ -217,6 +217,7 @@ class SourceInk(Model):
 class Layer(Model):
     id: str = Field(min_length=1)
     name: str = ""
+    group: str | None = None
     type: Literal["null", "solid", "image", "video", "shape", "text", "precomp"]
     start: Time = Field(alias="in", default=0)
     out: Positive | None = None

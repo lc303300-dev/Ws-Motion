@@ -105,7 +105,7 @@ def export_page(document, index, root, *, duration=6.0, fps=30.0, render_width=N
                       "glyphX": [item["x"] for item in characters], "glyphY": [item["y"] for item in characters]}
         if "subsetFile" in fonts[font_name] and all(item["gid"] >= 0 for item in characters):
             positioned["glyphIds"] = [item["gid"] for item in characters]
-        layer = {"id": key, "type": "text", "name": line[:42], "text": line, "fontId": font_name,
+        layer = {"id": key, "type": "text", "name": line[:42], "group": "文案", "text": line, "fontId": font_name,
                  "fontSize": run["size"], "fill": color_value, "positionedText": [positioned]}
         # PDF font matrices, painted outlines, transparency and overprint are retained on the original text.
         art = assets_dir / f"{key}-ink.png"

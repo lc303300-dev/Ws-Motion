@@ -48,8 +48,10 @@
     var HOLD = KeyframeInterpolationType.HOLD, LINEAR = KeyframeInterpolationType.LINEAR, BEZIER = KeyframeInterpolationType.BEZIER;
     function folder(name, parent) { var f = proj.items.addFolder(name); if (parent) f.parentFolder = parent; return f; }
     var projName = M.project.replace(/\\/g, "/").split("/").pop();
-    var fRoot = folder(projName), fComps = folder("Compositions", fRoot), fFoot = folder("Footage", fRoot),
-      fSeq = folder("Sequences", fRoot), fAudio = folder("Audio", fRoot), fSolids = folder("Solids", fRoot);
+    var fRoot = folder(projName), fMaster = folder("01_Master", fRoot), fScenes = folder("02_Scenes", fRoot),
+      fComps = folder("03_Components", fRoot), fAssets = folder("04_Assets", fRoot),
+      fImages = folder("Images", fAssets), fVideo = folder("Video", fAssets), fSeq = folder("Sequences", fAssets),
+      fAudio = folder("Audio", fAssets), fSolids = folder("Solids", fAssets), fFoot = fImages;
 
     // ------------------------------------------------------------ helpers
     function cssRGB(s) { var m = String(s).match(/[\d.]+/g); if (!m) return null; return { c: [m[0] / 255, m[1] / 255, m[2] / 255], a: m.length > 3 ? +m[3] : 1 }; }
@@ -347,6 +349,7 @@
       if (opts && opts.seq) { io.sequence = true; io.forceAlphabetical = true; }
       var it = proj.importFile(io);
       it.parentFolder = opts && opts.folder ? opts.folder : fFoot;
+      if (opts && opts.name) try { it.name = opts.name; } catch (eNm) {}
       if (opts && opts.seq && opts.fps) it.mainSource.conformFrameRate = opts.fps;
       footage[key] = it; return it;
     }
@@ -767,7 +770,7 @@
     for (var ci = 0; ci < M.comps.length; ci++) {
       var mc = M.comps[ci];
       var cc = proj.items.addComp(mc.parent ? mc.label : rootName, mc.w || M.width, mc.h || M.height, 1, Math.max(1, mc.frames) / FPS, FPS);
-      cc.parentFolder = mc.parent ? fComps : fRoot;
+      cc.parentFolder = (!mc.parent || mc.folder === "master") ? fMaster : (mc.folder === "scenes" ? fScenes : fComps);
       var bg = cssRGB(mc.bg);
       cc.bgColor = bg && bg.a > 0.01 ? bg.c : [0, 0, 0];
       COMP[mc.cid] = cc; META[mc.cid] = mc;
@@ -780,6 +783,7 @@
       if (bgc && bgc.a > 0.01) {
         var solid = comp.layers.addSolid(bgc.c, meta.label + " background", comp.width, comp.height, 1, dur);
         solid.source.parentFolder = fSolids; solid.name = "Background"; solid.locked = true;
+        try { solid.label = 12; } catch (eLb) {}
         if (bgc.a < 0.999) solid.property("ADBE Transform Group").property("ADBE Opacity").setValue(bgc.a * 100);
       }
       var made = {}, order = [], nl = C.layers.length, failed = 0;
@@ -807,10 +811,10 @@
           }
           else if (L.t === "vsvg") outL = [{ l: vsvgLayer(comp, L) }];
           else if (L.t === "text") outL = textLayers(comp, L, dur);
-          else if (L.t === "still") { var ly = comp.layers.add(importFile(L.src)); var m = L.scaleMul; transform(ly, L, [m, m], [-L.offset[0] / m, -L.offset[1] / m]); effects(ly, L); outL = [{ l: ly }]; }
-          else if (L.t === "image") outL = [{ l: footageLayer(comp, L, importFile(L.src)) }];
+          else if (L.t === "still") { var ly = comp.layers.add(importFile(L.src, { folder: fImages, name: L.assetName })); var m = L.scaleMul; transform(ly, L, [m, m], [-L.offset[0] / m, -L.offset[1] / m]); effects(ly, L); outL = [{ l: ly }]; }
+          else if (L.t === "image") outL = [{ l: footageLayer(comp, L, importFile(L.src, { folder: fImages, name: L.assetName })) }];
           else if (L.t === "video") {
-            var vl = footageLayer(comp, L, importFile(L.src));
+            var vl = footageLayer(comp, L, importFile(L.src, { folder: fVideo, name: L.assetName }));
             remapTime(vl, L, L.sourceDuration || vl.source.duration, L.sourceFps);
             if (vl.hasAudio) {
               if (L.muted || !L.audio) vl.audioEnabled = false;
@@ -849,6 +853,8 @@
               motionEffects(lay, L);
             }
             if (L.enabled === false) lay.enabled = false;
+            if (L.shy) lay.shy = true;
+            if (L.labelColor) try { lay.label = L.labelColor; } catch (eLb) {}
           }
           made[L.k] = { layers: outL, clip: L.clip, parent: L.parent }; order.push(L.k);
         }
@@ -881,6 +887,9 @@
         vec.addProperty("ADBE Vector Graphic - Fill").property("ADBE Vector Fill Color").setValue([1, 1, 1]);
         transform(ml, c);
         ml.enabled = false;
+        ml.shy = true;
+        ml.locked = true;
+        try { ml.label = 6; } catch (eLb) {}
         ml.outPoint = dur;
         mattes[key] = ml; nm++;
         if (c.clip) { var outer = matteFor(c.clip); if (outer) try { ml.setTrackMatte(outer, TrackMatteType.ALPHA); } catch (eM) {} }
@@ -908,6 +917,8 @@
         transform(nl0, N);
         if (N.shearPart) shearTransform(nl0, N);
         nl0.comment = "moves its children: " + N.k.replace(/^node:/, "");
+        if (N.shy) nl0.shy = true;
+        if (N.labelColor) try { nl0.label = N.labelColor; } catch (eLb) {}
         nullL[N.k] = nl0;
       }
       var layerFor = function (ref) { if (!ref) return null; if (nullL[ref]) return nullL[ref]; if (made[ref]) return made[ref].layers[0].l; return null; };
@@ -933,13 +944,15 @@
             ac.parentFolder = fComps;
             var apl = comp.layers.add(ac);
             apl.name = A.precomp;
+            try { apl.label = 9; } catch (eLb) {}
             apl.moveToEnd();
             audioPrecomps[A.precomp] = ac;
           }
           targetComp = audioPrecomps[A.precomp];
         }
-        var al = targetComp.layers.add(importFile(A.file, { folder: fAudio }));
+        var al = targetComp.layers.add(importFile(A.file, { folder: fAudio, name: A.assetName }));
         al.name = A.label || A.id || "audio";
+        try { al.label = A.labelColor || 9; } catch (eLb) {}
         al.startTime = (A.start || 0) - (A.mediaStart || 0);
         al.inPoint = Math.max(0, A.start || 0);
         if (A.dur > 0) al.outPoint = Math.min(targetComp.duration, (A.start || 0) + A.dur);
@@ -954,6 +967,7 @@
         if (A.enabled === false) { al.audioEnabled = false; al.enabled = false; }
         al.moveToEnd();
       }
+      if (meta.hideShy !== false) try { comp.hideShyLayers = true; } catch (eHy) {}
       totals.layers += order.length; totals.failed += failed;
       log(meta.cid + ": " + order.length + " elements, " + nm + " mattes, " + NODES.length + " nulls, " + npar + " parented" + (failed ? ", " + failed + " FAILED" : ""));
       proj.save();
@@ -987,7 +1001,7 @@
     }
     rootComp.openInViewer();
     proj.save();
-    var audit = [], counts = { trim: 0, text: 0, shimmer: 0, animators: 0, audio: 0, precomp: 0, keyframes: [] };
+    var audit = [], counts = { trim: 0, text: 0, shimmer: 0, animators: 0, audio: 0, precomp: 0, shy: 0, comps: 0, keyframes: [] };
     function walk(group) {
       if (group.matchName === "ADBE Vector Filter - Trim") counts.trim++;
       if (group.matchName === "ADBE Text Animator") counts.animators++;
@@ -998,19 +1012,21 @@
     for (var ci2 = 1; ci2 <= proj.numItems; ci2++) {
       var co = proj.item(ci2);
       if (!(co instanceof CompItem)) continue;
+      counts.comps++;
       for (var li = 1; li <= co.numLayers; li++) {
         var lr = co.layer(li);
         if (lr.name.indexOf("ShimmerSweep") === 0 && lr.hasTrackMatte) counts.shimmer++;
         if (lr instanceof AVLayer && lr.source instanceof CompItem) counts.precomp++;
         if (lr.hasAudio) counts.audio++;
-        audit.push(co.name + " / " + lr.name);
+        if (lr.shy) counts.shy++;
+        audit.push(co.name + " / " + lr.name + (lr.shy ? " [shy]" : ""));
         walk(lr);
       }
     }
     counts.keyframes.sort(function (a, b) { return a-b; });
-    writeFile(OUT + "native_audit.txt", "Trim Paths=" + counts.trim + "\nText layers=" + counts.text +
+    writeFile(OUT + "native_audit.txt", "Compositions=" + counts.comps + "\nTrim Paths=" + counts.trim + "\nText layers=" + counts.text +
       "\nText animators=" + counts.animators + "\nShimmer alpha mattes=" + counts.shimmer + "\nAudio layers=" + counts.audio +
-      "\nPrecomp layers=" + counts.precomp + "\nKeyframe counts=" + counts.keyframes.join(",") + "\n" + audit.join("\n"));
+      "\nPrecomp layers=" + counts.precomp + "\nShy layers=" + counts.shy + "\nKeyframe counts=" + counts.keyframes.join(",") + "\n" + audit.join("\n"));
     log("saved " + aepFile.fsName + ": " + M.comps.length + " compositions, " + totals.layers + " elements, " + totals.failed + " FAILED");
     if (totals.failed) throw new Error(totals.failed + " native layers failed");
   }

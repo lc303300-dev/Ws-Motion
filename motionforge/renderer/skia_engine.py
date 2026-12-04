@@ -9,7 +9,7 @@ from pathlib import Path
 import skia
 
 from motionforge.core.font_registry import FontRegistry
-from motionforge.core.media_video import VideoClip
+from motionforge.core.media_video import VideoClip, probe_video_size
 from motionforge.core.paths import skia_path
 from motionforge.core.text_shaper import TextShaper
 from motionforge.core.timeline import evaluate
@@ -50,6 +50,7 @@ class Renderer:
         self.playback = playback_edge is not None
         self.playback_edge = playback_edge
         self.videos = {}
+        self.source_video_sizes = {}
         self.images = {}
         self.filtered_images = {}
         self.filters = {}
@@ -359,8 +360,11 @@ class Renderer:
                 image = clip.at(local_time)
                 original = (image.width(), image.height())
                 if layer.assetId in self.proxy_paths:
-                    design = self.project.meta.designCanvas
-                    original = (design.width, design.height)
+                    if layer.assetId not in self.source_video_sizes:
+                        source_path = resolve_asset(self.root, self.project.assets[layer.assetId].src)
+                        design = self.project.meta.designCanvas
+                        self.source_video_sizes[layer.assetId] = probe_video_size(source_path) or (design.width, design.height)
+                    original = self.source_video_sizes[layer.assetId]
                 elif self.playback:
                     original = clip.frame_size
             width = layer.width or (original[0] if fit == "native" else comp.width)

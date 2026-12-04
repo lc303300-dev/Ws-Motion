@@ -56,7 +56,7 @@ $demo = 'tasks/20261204-0900-studio-demo'
 & $py -m motionforge export-ae "$demo/project" --verify
 ```
 
-AE 脚本模式在空闲的独立本机 After Effects 进程中启动。默认优先 AE 2025，可用 `MOTIONFORGE_AE_SUPPORT` 指向该安装的 `Support Files`。导出保留源工程的原生预合成，扁平工程的画面图层放入可编辑的「主画面」预合成。导出包在任务的 `04-deliver/after-effects/`，内含 AEP、同目录素材、原生图层审计及可选八点实拍报告。
+AE 脚本模式在空闲的独立本机 After Effects 进程中启动。默认优先 AE 2025，可用 `MOTIONFORGE_AE_SUPPORT` 指向该安装的 `Support Files`。导出保留源工程的原生预合成，并按图层的 `group` 分层路径（或扁平多幕工程的命名与 Z-order 连续区间）自动拆分为局部时间轴的分镜与组件预合成，同步整理 Project 文件夹、`Shy` 隐藏辅助控制层与语义色标（极简扁平工程仍兜底放入「主画面」预合成）。导出包在任务的 `04-deliver/after-effects/`，内含 AEP、同目录素材、原生图层审计及可选八点实拍报告。
 
 ## 资料迁移和片级批导
 

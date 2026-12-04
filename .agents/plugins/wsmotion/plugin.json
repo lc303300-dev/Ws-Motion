@@ -1,0 +1,11 @@
+{
+  "name": "wsmotion",
+  "displayName": "Ws-Motion",
+  "description": "MotionForge Studio Lite 无窗口后台服务与工作区工具：支持 Agent 直接启动、复用或热重启 Studio Lite，无需前台终端。",
+  "version": "1.0.0",
+  "suggestedPrompts": [
+    "启动 Studio Lite 并打开当前工程",
+    "热重启 Studio Lite 使最新代码生效",
+    "查看 Studio Lite 运行状态与任务列表"
+  ]
+}

@@ -12,6 +12,28 @@ import numpy as np
 import skia
 
 
+ALPHA_FORMATS = ("yuva", "gbrap", "rgba", "bgra", "argb", "abgr", "ya", "ayuv")
+
+
+def _stream_has_alpha(pix_fmt: str | None, metadata: dict) -> bool:
+    return bool(pix_fmt and pix_fmt.startswith(ALPHA_FORMATS)) or metadata.get("alpha_mode") == "1"
+
+
+def probe_video_size(source: Path) -> tuple[int, int] | None:
+    """Return the native (width, height) of the first video stream, if available."""
+    with av.open(str(source)) as container:
+        stream = container.streams.video[0]
+        width = stream.codec_context.width or stream.width
+        height = stream.codec_context.height or stream.height
+    return (width, height) if width > 0 and height > 0 else None
+
+
+def _has_alpha(source: Path) -> bool:
+    with av.open(str(source)) as container:
+        stream = container.streams.video[0]
+        return _stream_has_alpha(stream.pix_fmt, stream.metadata)
+
+
 class VideoClip:
     def __init__(self, path: Path, *, random_access=False, cache_size=0, max_edge=None):
         self.container = av.open(str(path))
@@ -25,8 +47,7 @@ class VideoClip:
         self.current = None
         self.next = next(self.decoder, None)
         name = self.next.format.name if self.next is not None else ""
-        alpha_formats = ("yuva", "gbrap", "rgba", "bgra", "argb", "abgr", "ya", "ayuv")
-        self.opaque = not name.startswith(alpha_formats) and self.stream.metadata.get("alpha_mode") != "1"
+        self.opaque = not _stream_has_alpha(name, self.stream.metadata)
         self.previous_time = None
         self.cached_frame = None
         self.cached_image = None
@@ -90,7 +111,12 @@ class VideoClip:
 
 
 def generate_proxy(source: Path, directory: Path):
-    """Resize the long edge to at most 960 px and preserve the input timeline."""
+    """Resize the long edge to at most 960 px and preserve the input timeline.
+
+    Alpha-channel sources skip H.264 proxy generation because yuv420p drops alpha.
+    """
+    if _has_alpha(source):
+        return None
     stat = source.stat()
     digest = hashlib.sha256(f"{source.resolve()}:{stat.st_size}:{stat.st_mtime_ns}".encode("utf-8")).hexdigest()[:24]
     path = directory / (digest + ".mp4")

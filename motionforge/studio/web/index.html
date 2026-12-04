@@ -64,10 +64,22 @@
       </div>
     </section>
     <aside class="inspector" aria-label="属性检查器">
+      <section class="exports-panel" aria-label="导出列表">
+        <div class="panel-head exports-head">
+          <span id="exports-heading">导出列表</span>
+          <button id="toggle-exports" class="quiet exports-toggle" type="button" aria-expanded="true"
+            aria-controls="exports-body" aria-label="折叠导出列表" title="折叠导出列表">
+            <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="M5 7.5 10 12.5l5-5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+        </div>
+        <div id="exports-body" class="exports-body">
+          <div id="export-status" class="export-status" role="status" hidden></div>
+          <div id="export-list" class="export-list"></div>
+        </div>
+      </section>
       <div class="panel-head"><span>属性</span><span id="layer-type" class="minor"></span></div>
       <div id="inspector-content" class="inspector-content"><p class="empty">选择图层查看属性。</p></div>
       <div id="font-notice" class="font-notice" role="status" hidden></div>
-      <div id="export-status" class="export-status" role="status" hidden></div>
     </aside>
 
     <section class="sequence" aria-label="时间轴">
@@ -75,6 +87,15 @@
       <div id="timeline" class="timeline"></div>
     </section>
   </main>
+  <dialog id="confirm-dialog" class="confirm-dialog" aria-labelledby="confirm-title">
+    <h2 id="confirm-title" class="confirm-title">确认删除项目</h2>
+    <p id="confirm-message" class="confirm-message"></p>
+    <p id="confirm-error" class="confirm-error" role="alert" hidden></p>
+    <div class="confirm-actions">
+      <button id="confirm-cancel" class="quiet" type="button">取消</button>
+      <button id="confirm-ok" class="danger-btn" type="button">确认删除</button>
+    </div>
+  </dialog>
   <script type="module" src="/static/js/app.js?v=2"></script>
 </body>
 </html>

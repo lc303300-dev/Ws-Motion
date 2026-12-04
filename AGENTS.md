@@ -36,8 +36,8 @@
 
 ## 默认交付
 
-- 制作完成后先验证当前任务在 Studio Lite 中可预览、播放和编辑，再向用户提供打开该任务的 Studio Lite 链接。服务未运行时用 `python -m motionforge studio <任务目录>/project` 启动。服务已运行时使用项目链接 `http://127.0.0.1:8765/?project=<任务目录名>`。
-- 只有用户明确要求 MP4 或 AE 时，才输出其指定格式。Studio Lite 的预览和交付无需渲染 MP4 或启动 After Effects。AE 交付须包含原生预合成，保留源工程中的分镜层级。扁平工程导出时使用「主画面」预合成，合成内保留可编辑图层。
+- 每次修改（包括修改工程或修复影响预览/渲染的管线代码）或制作完成后，必须先确认当前任务在 Studio Lite 中可预览、播放和编辑，并在最终回复中直接提供打开该任务的 Studio Lite Web 链接（`http://127.0.0.1:8765/?project=<任务目录名>`）。优先调用 `wsmotion` MCP 工具 `wsmotion_studio_start` / `wsmotion_studio_restart`，或执行 `.venv\Scripts\python.exe -m motionforge studio <任务目录>/project --detach` 在无窗口后台启动、复用或热重启现有实例（当宿主机进程已运行时，所有 Agent 共用该实例且不覆盖为沙箱进程）。
+- 只有用户明确要求 MP4 或 AE 时，才输出其指定格式。Studio Lite 的预览和交付无需渲染 MP4 或启动 After Effects。制作多镜头或复杂组件时，应为图层标注 `group` 分层路径（如 `"04_爱马仕"`、`"05_府系进化/主文案文字组"`，逐字切片与实景序列必须成组），既保持 Studio Lite 单层可点选编辑，又让 AE 导出按连续区间安全拆分为局部时间轴的原生分镜与组件预合成，并将辅助空对象/遮罩自动 Shy 隐藏、按文件夹与色标整理。未标注 `group` 的多幕工程由编译器按前缀与 Z-order 区间兜底拆分；仅极简扁平工程保留「主画面」预合成。
 
 ## 制作文件落盘
 

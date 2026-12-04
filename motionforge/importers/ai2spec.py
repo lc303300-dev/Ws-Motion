@@ -71,7 +71,7 @@ def graphics(directory, root, canvas, assets):
             size = (max(1, round(item["w"])), max(1, round(item["h"])))
             image.convert("RGBA").resize(size, Image.Resampling.LANCZOS).save(target)
         assets[key] = {"type": "image", "src": target.relative_to(root).as_posix()}
-        layers.append({"id": key, "name": item["id"], "type": "image", "assetId": key,
+        layers.append({"id": key, "name": item["id"], "group": "装饰图形", "type": "image", "assetId": key,
                        "width": item["w"], "height": item["h"], "fit": "stretch",
                        "transform": {"x": item["x"], "y": item["y"]}})
     return underlay, layers
@@ -123,7 +123,7 @@ def import_page(page, source, directory, gfx_dir, output, *, duration, fps, anim
                 positioned["glyphX"] = [item["x"] / sx for item in glyphs]
             key = f"text-{block_index + 1:02d}-{line_index + 1:02d}"
             fill = (block.get("fill") or {}).get("rgb") or [255, 255, 255]
-            layer = {"id": key, "type": "text", "name": text[:42], "text": text, "fontId": family,
+            layer = {"id": key, "type": "text", "name": text[:42], "group": "文案", "text": text, "fontId": family,
                      "fontSize": font_size, "fontWeight": block.get("weight", 400), "fill": color(fill),
                      "glyphScale": [sx, sy], "positionedText": [positioned]}
             bounds = bounds_for(block, line, len(lines))

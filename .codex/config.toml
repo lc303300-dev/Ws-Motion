@@ -1,0 +1,6 @@
+[mcp_servers.wsmotion]
+command = 'F:\LiuCan\AI\CK\Ws-Motion\.venv\Scripts\python.exe'
+args = ["-m", "motionforge.studio.mcp_server"]
+
+[mcp_servers.wsmotion.env]
+PYTHONPATH = 'F:\LiuCan\AI\CK\Ws-Motion'

@@ -3,6 +3,7 @@
 import hashlib
 import math
 import os
+import re
 import shutil
 import uuid
 from pathlib import Path
@@ -12,6 +13,7 @@ import numpy as np
 import skia
 from PIL import Image
 
+from motionforge.ae.precomp import restructure_for_ae
 from motionforge.core.easing import ease_parts
 from motionforge.core.font_registry import FontRegistry, font_info, installed_fonts
 from motionforge.core.paths import contours
@@ -98,13 +100,14 @@ def basis(matrix):
 
 class Compiler:
     def __init__(self, project: Project, root: Path, output: Path):
-        self.project = project
+        self.source_project = project
+        self.project, self.comp_meta, self.start_offsets, restructure_notes = restructure_for_ae(project)
         self.root = root
         self.output = output
-        self.fps = project.meta.fps
-        self.registry = FontRegistry(project, root)
+        self.fps = self.project.meta.fps
+        self.registry = FontRegistry(self.project, root)
         self.shaper = TextShaper(self.registry)
-        self.notes = list(project.aeOnlyHints)
+        self.notes = [*self.project.aeOnlyHints, *restructure_notes]
         self.fonts = {}
         self.media = {}
 
@@ -123,7 +126,7 @@ class Compiler:
                 os.replace(tmp, dest)
             finally:
                 tmp.unlink(missing_ok=True)
-        info = {"src": dest.relative_to(self.output).as_posix()}
+        info = {"src": dest.relative_to(self.output).as_posix(), "assetName": src.name, "assetKind": asset.type}
         if asset.type == "image":
             with Image.open(src) as photo:
                 info.update(nw=photo.width, nh=photo.height)
@@ -197,7 +200,28 @@ class Compiler:
                                  "cx": mapped(progress, horizontal), "cy": mapped(progress, vertical)}
         return result
 
-    def layer(self, layer, comp, nodes):
+    def _label_color(self, layer: Layer) -> int:
+        if layer.type == "precomp":
+            info = self.comp_meta.get(layer.compId)
+            return 15 if info and info.kind == "scene" else 5
+        if layer.type == "video":
+            return 8
+        if layer.type == "text":
+            return 1
+        if layer.type == "shape":
+            return 2
+        if layer.type == "solid":
+            return 12
+        if layer.type == "image":
+            name = (layer.name or "").lower()
+            if "拖影" in name or layer.id.endswith("-blur") or layer.id.endswith("-motion"):
+                return 4
+            if "暗衬" in name or "渐层" in name or "scrim" in layer.id:
+                return 12
+            return 3
+        return 0
+
+    def layer(self, layer, comp, comp_cid, nodes):
         if layer.aeFallback == "bake_png":
             return self.bake(layer, comp)
         xf = layer.transform
@@ -206,6 +230,7 @@ class Compiler:
         if layer.baseMatrix is not None or skew != 0:
             lead = layer.id + "::transform"
             nodes.append({"k": lead, "label": f"{layer.name or layer.id} motion", "parent": parent,
+                          "shy": True, "labelColor": 6,
                           **transform_fields(xf.model_copy(update={"skew": 0, "opacity": 100}), self.fps)})
             parent, tail = lead, Transform()
             if skew != 0:
@@ -214,31 +239,33 @@ class Compiler:
                 shear_left, shear_right = layer.id + "::shear-left", layer.id + "::shear-right"
                 nodes.extend([
                     {"k": shear_left, "label": "Skew", "parent": parent, "shear": track(skew, self.fps),
-                     "shearPart": "left", **transform_fields(Transform(), self.fps)},
+                     "shearPart": "left", "shy": True, "labelColor": 6, **transform_fields(Transform(), self.fps)},
                     {"k": shear_right, "label": "Skew basis", "parent": shear_left, "shearParent": shear_left,
-                     "shearPart": "right", **transform_fields(Transform(), self.fps)},
+                     "shearPart": "right", "shy": True, "labelColor": 6, **transform_fields(Transform(), self.fps)},
                 ])
                 scale_id = layer.id + "::scaling"
                 nodes.append({"k": scale_id, "label": "Scale and anchor", "parent": shear_right,
+                              "shy": True, "labelColor": 6,
                               **transform_fields(Transform(scale=xf.scale, anchor=xf.anchor), self.fps)})
                 parent = scale_id
             if layer.baseMatrix is not None:
                 first, tail = basis(layer.baseMatrix)
                 key = layer.id + "::basis"
                 nodes.append({"k": key, "label": f"{layer.name or layer.id} affine", "parent": parent,
-                              **transform_fields(first, self.fps)})
+                              "shy": True, "labelColor": 6, **transform_fields(first, self.fps)})
                 parent = key
             xf = tail.model_copy(update={"opacity": xf.opacity})
         if layer.type == "text" and layer.positionedText:
             first = layer.positionedText[0]
             key = layer.id + "::text-origin"
             nodes.append({"k": key, "label": f"{layer.name or layer.id} text transform", "parent": parent,
+                          "shy": True, "labelColor": 6,
                           **transform_fields(xf.model_copy(update={"opacity": 100}), self.fps)})
             xf = Transform(x=first.x * layer.glyphScale[0], y=first.baseline * layer.glyphScale[1], opacity=xf.opacity)
             parent = key
         common = {"k": layer.id, "label": layer.name or layer.id, "parent": parent,
                   "inF": layer.start * self.fps, "outF": (layer.out or comp.duration) * self.fps,
-                  "enabled": layer.enabled,
+                  "enabled": layer.enabled, "labelColor": self._label_color(layer),
                   **transform_fields(xf, self.fps, layer.glyphScale if layer.type == "text" else (1, 1))}
         if layer.type == "null":
             nodes.append(common)
@@ -298,8 +325,11 @@ class Compiler:
                 common.update(vstart=layer.start, mediaStart=layer.mediaStart, rate=layer.playbackRate, loop=layer.loop,
                               vdur=(layer.out or comp.duration) - layer.start, muted=True)
         elif layer.type == "precomp":
-            common.update(t="comp", cid=layer.compId, collapse=layer.collapse, startF=layer.start * self.fps,
-                          mediaStart=layer.mediaStart, rate=layer.playbackRate, loop=layer.loop)
+            shifted_start = self.start_offsets.get((comp_cid, layer.id))
+            start_time = shifted_start if shifted_start is not None else layer.start
+            media_start = 0 if shifted_start is not None else layer.mediaStart
+            common.update(t="comp", cid=layer.compId, collapse=layer.collapse, startF=start_time * self.fps,
+                          mediaStart=media_start, rate=layer.playbackRate, loop=layer.loop)
         elif layer.type == "text":
             common.update(t="text", **self.native_text(layer))
         return common
@@ -329,7 +359,8 @@ class Compiler:
                 image = surface.makeImageSnapshot().encodeToData(skia.kPNG)
                 (directory / f"f_{index:05d}.png").write_bytes(bytes(image))
         self.notes.append(f"{layer.id}: explicit PNG fallback, {count} frames in {directory.name}.")
-        return {"t": "seq", "k": layer.id, "dir": directory.relative_to(self.output).as_posix(),
+        return {"t": "seq", "k": layer.id, "label": layer.name or layer.id, "labelColor": 11,
+                "dir": directory.relative_to(self.output).as_posix(),
                 "pngs": count, "seqFps": self.fps, "inF": 0, "outF": count,
                 **transform_fields(Transform(), self.fps)}
 
@@ -349,30 +380,43 @@ class Compiler:
             root += "_"
         for cid, comp in self.project.compositions.items():
             nodes = []
-            layers = [record for layer in comp.layers if (record := self.layer(layer, comp, nodes)) is not None]
+            layers = [record for layer in comp.layers if (record := self.layer(layer, comp, cid, nodes)) is not None]
             filename = "comp/" + hashlib.sha256(cid.encode("utf-8")).hexdigest()[:20] + ".json"
             atomic_json(self.output / filename, {"layers": layers, "nodes": nodes, "clips": []}, ascii_only=True)
-            label = "主画面" if flat and cid == "main" else cid
-            comp_records.append({"cid": cid, "label": label, "parent": cid != root, "file": filename,
+            info = self.comp_meta.get(cid)
+            if cid == root:
+                label, folder = "Output" if wrapped else (self.project.meta.title or "Master"), "master"
+            elif flat and cid == "main":
+                label, folder = "主画面", "components"
+            elif info:
+                label, folder = info.label, info.folder
+            else:
+                label, folder = cid, "components"
+            comp_records.append({"cid": cid, "label": label, "folder": folder, "hideShy": True,
+                                 "parent": cid != root, "file": filename,
                                  "w": comp.width, "h": comp.height, "frames": frame_count(comp.duration, self.fps),
                                  "bg": bg if cid == root else "rgba(0,0,0,0)"})
         if wrapped:
             factor = min(target.width / main.width, target.height / main.height)
             fit = Transform(x=(target.width - main.width * factor) / 2, y=(target.height - main.height * factor) / 2,
                             scale=(factor * 100, factor * 100))
-            layer = {"t": "comp", "cid": "main", "k": "design", "label": "主画面" if flat else "Design canvas", "collapse": True,
+            layer = {"t": "comp", "cid": "main", "k": "design", "label": "主画面" if flat else "Design canvas",
+                     "collapse": True, "labelColor": 15,
                      "startF": 0, "inF": 0, "outF": frame_count(self.project.meta.duration, self.fps),
                      **transform_fields(fit, self.fps)}
             filename = "comp/output.json"
             atomic_json(self.output / filename, {"layers": [layer], "clips": []}, ascii_only=True)
-            comp_records.append({"cid": root, "label": "Output", "parent": False, "file": filename, "w": target.width,
+            comp_records.append({"cid": root, "label": "Output", "folder": "master", "hideShy": True,
+                                 "parent": False, "file": filename, "w": target.width,
                                  "h": target.height, "frames": frame_count(self.project.meta.duration, self.fps), "bg": bg})
         for entry in self.project.audio.tracks:
             if entry.start < self.project.meta.duration:
                 audio.append({"cid": root, "id": entry.id, "file": self.copied(entry.assetId)["src"],
-                              "label": entry.id, "precomp": "SFX" if entry.group == "SFX" else None,
+                              "assetName": self.copied(entry.assetId)["assetName"],
+                              "label": entry.id, "labelColor": 9, "precomp": "SFX" if entry.group == "SFX" else None,
                               **entry.model_dump(), "vol": 10 ** (entry.gainDb / 20)})
-        manifest = {"project": "MotionForge", "root": root, "fps": self.fps, "comps": comp_records,
+        project_title = re.sub(r"[\\/]+", " ", self.project.meta.title or "MotionForge").strip() or "MotionForge"
+        manifest = {"project": project_title, "root": root, "fps": self.fps, "comps": comp_records,
                     "duration": self.project.meta.duration, "fonts": list(self.fonts.values()), "audio": audio,
                     "width": target.width, "height": target.height}
         atomic_json(self.output / "manifest.json", manifest, ascii_only=True)
