@@ -17,10 +17,52 @@ import motionforge.studio.server as studio_server
 
 TOOLS = [
     {
+        "name": "wsmotion_project_validate",
+        "description": (
+            "Agent-first project check: validate spec.json schema, asset files, and FontRegistry coverage "
+            "and return project metadata without launching a browser."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project": {
+                    "type": "string",
+                    "description": "Task ID (e.g. 20261204-1421-shishan-jinmao) or project path; defaults to latest task.",
+                },
+            },
+        },
+    },
+    {
+        "name": "wsmotion_project_contact_sheet",
+        "description": (
+            "Agent-first visual review: render a labeled multi-timestamp Skia contact sheet image "
+            "into the project .cache directory so the Agent can inspect motion and layout directly with read_file "
+            "instead of opening Studio Lite in a browser."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project": {
+                    "type": "string",
+                    "description": "Task ID (e.g. 20261204-1421-shishan-jinmao) or project path; defaults to latest task.",
+                },
+                "times": {
+                    "type": "array",
+                    "items": {"type": "number"},
+                    "description": "Optional explicit timestamps in seconds.",
+                },
+                "count": {"type": "integer", "default": 8},
+                "columns": {"type": "integer", "default": 4},
+                "scale": {"type": "number", "default": 0.35},
+            },
+        },
+    },
+    {
         "name": "wsmotion_studio_start",
         "description": (
-            "Start or reuse the windowless background MotionForge Studio Lite server on 127.0.0.1 "
-            "(no visible terminal window; automatically restarts if code changed) and return its project URL."
+            "Start or reuse the background MotionForge Studio Lite server on 127.0.0.1 for human user preview/delivery, "
+            "verify target project loadability via API, and return the user delivery URL. "
+            "Do NOT open this URL in a browser unless modifying Studio Web UI code."
         ),
         "inputSchema": {
             "type": "object",
@@ -36,7 +78,7 @@ TOOLS = [
     },
     {
         "name": "wsmotion_studio_restart",
-        "description": "Restart the windowless background Studio Lite server with the latest code.",
+        "description": "Restart the background Studio Lite server with the latest code.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -47,7 +89,7 @@ TOOLS = [
     },
     {
         "name": "wsmotion_studio_status",
-        "description": "Check Studio Lite server health, desktop mode, signature, and available projects.",
+        "description": "Check Studio Lite server health, signature, and available task projects without opening a browser.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -72,13 +114,38 @@ def _call_tool(name: str, args: dict):
     importlib.reload(studio_server)
     importlib.reload(mf_main)
     port = int(args.get("port") or 8765)
+    if name == "wsmotion_project_validate":
+        target, project_id, _ = mf_main.resolve_studio_target(args.get("project"))
+        return {"projectId": project_id, **mf_main.validate_project(target)}
+    if name == "wsmotion_project_contact_sheet":
+        target, project_id, _ = mf_main.resolve_studio_target(args.get("project"))
+        result = mf_main.render_contact_sheet(
+            target,
+            times=args.get("times"),
+            count=int(args.get("count") or 8),
+            columns=int(args.get("columns") or 4),
+            scale=float(args.get("scale") or 0.35),
+        )
+        return {"projectId": project_id, **result}
     if name == "wsmotion_studio_start":
-        return mf_main.ensure_studio(
+        target, project_id, _ = mf_main.resolve_studio_target(args.get("project"))
+        validation = mf_main.validate_project(target)
+        studio = mf_main.ensure_studio(
             args.get("project"),
             port=port,
             replace=bool(args.get("replace", False)),
             detach=True,
         )
+        api_ready = False
+        try:
+            from urllib.parse import quote
+
+            query = "" if project_id == "." else f"?project={quote(project_id, safe='')}"
+            code, payload = mf_main._http_json(f"http://127.0.0.1:{port}/api/project{query}")
+            api_ready = code == 200 and isinstance(payload, dict) and "spec" in payload
+        except OSError:
+            pass
+        return {**studio, "apiReady": api_ready, "validation": validation}
     if name == "wsmotion_studio_restart":
         return mf_main.ensure_studio(args.get("project"), port=port, replace=True, detach=True)
     if name == "wsmotion_studio_status":

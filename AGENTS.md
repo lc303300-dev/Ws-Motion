@@ -26,17 +26,17 @@
 
 - 工具限制题数时，合并时长与画幅，并把配乐与音效作为一个声音选择，给出针对任务的完整组合，允许自由填写。工具不可用或用户看不到问答时，在聊天中一次给出同样的选项。
 - 异步问答提交后在本轮等待用户实际答复。等待期间可继续只读核对，收到完整答案后才开始制作、上传或发起生成。部分答复只补问缺项。建议选项、预选状态和等待超时都不算答复。审计已完成的任务不触发新片问答。
-- 开工后将确认结果写入任务的 `02-work/intake.json` 和 brief。记录 `confirmed`、`backgroundMode`（`provided`、`camera` 或 `dreamina`）、`videoBackground`（是否授权生成视频底图）、`duration`（秒）、`ratio`，以及 `audio.musicProvided`、`audio.generateMusic`、`audio.generateSoundEffects` 三个布尔值。选择生成时记录对应镜头和素材来源，执行前另按当前即梦 CLI 的实际模型、报价与积分批准规则处理。新片默认交付 Studio Lite，问答中的素材生成决定和成片导出分别遵循各自的用户授权。
+- 开工后将确认结果写入任务的 `02-work/intake.json` 和 brief。记录 `confirmed`、`backgroundMode`（`provided`、`camera` 或 `dreamina`）、`videoBackground`（是否授权生成视频底图）、`duration`（秒）、`ratio`，以及 `audio.musicProvided`、`audio.generateMusic`、`audio.generateSoundEffects` 三个布尔值。选择生成时记录对应镜头和素材来源，即梦生成动态底图默认使用 **2.0 Fast**（`dreamina-canvas` canonical model：`seedance_2.0_fast_vip`）和 **720p**（`--resolution 720p`），除非用户明确指定其他模型或分辨率；执行前另按当前即梦 CLI 的实际模型、报价与积分批准规则处理。新片默认交付 Studio Lite，问答中的素材生成决定和成片导出分别遵循各自的用户授权。
 
 ## 动态参考与执行路线
 
-- 核对素材时，从题材和镜头动作提炼三到五个关键词，用 Studio Lite 的「动态参考」或 `python -m motionforge inspire --dynamic` 查 OpenMotion 案例。以项目参考原片和案例原片判断气质、镜头运动和剪辑完成度。动作示意用于拆解构图与节奏。选择前实际播放并观察画面变化，记录参考片段及可借鉴点。
+- 核对素材时，从题材和镜头动作提炼三到五个关键词，用 `python -m motionforge inspire --dynamic --json` 检索 OpenMotion 案例并直接抽帧看关键画面（或通过 `av`/Pillow 对 `01-ref/` 参考片出多帧拼图），**不要专门开浏览器去 `/references` 网页点播视频**。以项目参考原片和案例原片判断气质、镜头运动和剪辑完成度，记录参考片段及可借鉴点。
 - 开工后把候选写入任务的 `02-work/动态参考候选.json`。在 brief 记录看过的案例、关键时间段，以及实际采用的构图、转场或节拍。没有合适案例时记下检索结果和选择依据。便于接手者用同一入口复查动态。
 - 用本地 MotionForge 负责工程、预览和交付。确有适合委派的批量工作时，用 `python -m motionforge dsh-check` 核验外部无头 DSH，并在 brief 记下实际执行路线。已有素材可直接进入本地合成。逐画板需要底图处理时，用 `python -m motionforge backgrounds` 读取已确认的方案、接入即梦或应用本地运镜。分镜提示词按视频导演提示词线路准备。遇到即梦要求积分批准时记录待确认状态，收到批准后复用原提交。
 
 ## 默认交付
 
-- 每次修改（包括修改工程或修复影响预览/渲染的管线代码）或制作完成后，必须先确认当前任务在 Studio Lite 中可预览、播放和编辑，并在最终回复中直接提供打开该任务的 Studio Lite Web 链接（`http://127.0.0.1:8765/?project=<任务目录名>`）。优先调用 `wsmotion` MCP 工具 `wsmotion_studio_start` / `wsmotion_studio_restart`，或执行 `.venv\Scripts\python.exe -m motionforge studio <任务目录>/project --detach` 在无窗口后台启动、复用或热重启现有实例（当宿主机进程已运行时，所有 Agent 共用该实例且不覆盖为沙箱进程）。
+- **Agent 主导校验与交付（禁止无意义打开浏览器）**：每次制作或修改工程/后端源码后，Agent 应通过 `wsmotion_project_validate`（或 `python -m motionforge validate`）核验 schema、素材与字体，通过 `wsmotion_project_contact_sheet`（或 `python -m motionforge contact-sheet` / `snapshot`）生成关键时间点 Skia 拼图并用 `read_file` 直接看图验帧，再调用 `wsmotion_studio_start` / `wsmotion_studio_restart`（或 `--detach` CLI）确认 Studio Lite 后台服务及 `/api/project` 可正常加载，并在最终回复中直接提供面向用户的 Studio Lite Web 链接（`http://127.0.0.1:8765/?project=<任务目录名>`）。**Studio Lite Web 端是给用户预览和手调的界面——普通视频制作、修改 `spec.json` 或导出/渲染代码变更时，严禁唤起浏览器子代理去打开或点击 Web 页面；只有直接修改 `motionforge/studio/web/` 前端 UI 代码或排查前端界面 Bug 时，才允许使用浏览器验证。**
 - 只有用户明确要求 MP4 或 AE 时，才输出其指定格式。Studio Lite 的预览和交付无需渲染 MP4 或启动 After Effects。制作多镜头或复杂组件时，应为图层标注 `group` 分层路径（如 `"04_爱马仕"`、`"05_府系进化/主文案文字组"`，逐字切片与实景序列必须成组），既保持 Studio Lite 单层可点选编辑，又让 AE 导出按连续区间安全拆分为局部时间轴的原生分镜与组件预合成，并将辅助空对象/遮罩自动 Shy 隐藏、按文件夹与色标整理。未标注 `group` 的多幕工程由编译器按前缀与 Z-order 区间兜底拆分；仅极简扁平工程保留「主画面」预合成。
 
 ## 制作文件落盘

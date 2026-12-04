@@ -16,6 +16,7 @@ from motionforge.io import atomic_json
 from motionforge.schema import Project
 
 MODEL = "seedance_2.0_fast_vip"
+RESOLUTION = "720p"
 RATIOS = {"21:9", "16:9", "4:3", "1:1", "3:4", "9:16"}
 MAX_BYTES = 500_000_000
 
@@ -258,7 +259,7 @@ def generate(plan, gfx_dir, work_dir, title, duration, fps, budget, *, project_a
                             "--update-id", key("video-update"), "--submit-id", state["submitId"],
                             "--title", f"{page} 视频底图", "--model", MODEL, "--mode", "first_last_frame",
                             "--ref", f"node:{image}", "--ratio", ratio, "--duration", str(max(4, math.ceil(duration))),
-                            "--resolution", "720p", "--count", "1",
+                            "--resolution", RESOLUTION, "--count", "1",
                             "--prompt", f"以 {{{{node:{image}}}}} 为首帧。{shot['prompt']}", "--run", *approval)
                     except BackgroundError as exc:
                         state["submitError"] = str(exc)

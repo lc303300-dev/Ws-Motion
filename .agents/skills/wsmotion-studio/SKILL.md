@@ -1,20 +1,29 @@
 ---
 name: wsmotion-studio
-description: Start, reuse, restart, or check MotionForge Studio Lite in windowless background mode via the wsmotion MCP tools (or --detach CLI) so Codex, Antigravity, and other Agents share one instance without leaving a terminal window open.
+description: Agent-first MotionForge workflow via wsmotion MCP tools (or CLI): validate spec.json, render Skia contact sheets for visual review without launching a browser, and keep Studio Lite running in the background solely for human delivery and editing.
 ---
 
-# Ws-Motion Studio Lite 后台服务
+# Ws-Motion Agent 主导工作流
 
-适用于 Codex、Antigravity、Claude Code 等任意 Agent：
+适用于 Codex、Antigravity、Claude Code 等任意 Agent。**核心原则：Agent 通过本地文件、MCP 与 Skia CLI 主导创作与验帧；Studio Lite Web 端是交付给人类用户的交互画布，普通制片任务严禁为此启动浏览器。**
 
-1. 若当前环境已挂载 `wsmotion` MCP 工具，优先调用 `wsmotion_studio_start`（传入可选 `project` 任务目录名）在无窗口后台拉起或复用 `http://127.0.0.1:8765/?project=<任务目录名>`；修改引擎/服务端源码后调用 `wsmotion_studio_restart` 原地热更新。
-2. 若当前 Agent 未加载 MCP 工具，执行无窗口后台 CLI 命令（立即返回，不阻塞、不留前台窗口）：
-   ```powershell
-   # Windows
-   .venv\Scripts\python.exe -m motionforge studio <任务目录>/project --detach
-   ```
-   ```bash
-   # macOS
-   .venv/bin/python -m motionforge studio <任务目录>/project --detach
-   ```
-3. 如需手动查询状态或停止，调用 `wsmotion_studio_status` / `wsmotion_studio_stop`。
+1. **Agent 校验与视觉验帧（零浏览器）**：
+   - 已挂载 `wsmotion` MCP 时：调用 `wsmotion_project_validate` 核验 `spec.json` / 素材 / 字体；调用 `wsmotion_project_contact_sheet` 生成多时间点标注拼图，并用 `read_file` 直接查看。
+   - 未加载 MCP 时，运行本地 CLI：
+     ```powershell
+     # Windows
+     .venv\Scripts\python.exe -m motionforge validate <任务目录>/project
+     .venv\Scripts\python.exe -m motionforge contact-sheet <任务目录>/project
+     ```
+     ```bash
+     # macOS
+     .venv/bin/python -m motionforge validate <任务目录>/project
+     .venv/bin/python -m motionforge contact-sheet <任务目录>/project
+     ```
+2. **启动/复用 Studio Lite 并交付链接**：
+   - 优先调用 `wsmotion_studio_start`（传入可选 `project` 任务目录名）；未加载 MCP 时执行：
+     - Windows：`.venv\Scripts\python.exe -m motionforge studio <任务目录>/project --detach`
+     - macOS：`.venv/bin/python -m motionforge studio <任务目录>/project --detach`
+   - 工具或接口确认 `apiReady` / `/api/health` 正常后，直接把 `http://127.0.0.1:8765/?project=<任务目录名>` 交给用户；**不要派浏览器子代理去打开网页点击播放或拖拽。** 仅当修改 `motionforge/studio/web/` 前端界面代码时才允许用浏览器测试 Web 端。
+3. **热重启与运维**：
+   - 修改引擎或服务端源码后调用 `wsmotion_studio_restart`；查看状态或关闭服务调用 `wsmotion_studio_status` / `wsmotion_studio_stop`。

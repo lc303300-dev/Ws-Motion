@@ -54,8 +54,88 @@ def snapshot_command(args):
     return 0
 
 
-def validate_command(args):
-    path = spec_path(args.project)
+def render_contact_sheet(
+    location: Path,
+    *,
+    times=None,
+    count: int = 8,
+    columns: int = 4,
+    scale: float = 0.35,
+    output: Path | None = None,
+):
+    from PIL import Image, ImageDraw
+
+    path = spec_path(location)
+    project = load_project(path)
+    duration = project.meta.duration
+    fps = project.meta.fps
+    if not 0 < scale <= 1:
+        raise ValueError("contact-sheet scale must lie in (0, 1]")
+    total_frames = max(1, round(duration * fps))
+    last = max(0.0, (total_frames - 1) / fps)
+    if times:
+        sampled = []
+        for raw_t in times:
+            t = float(raw_t)
+            if not 0 <= t < duration:
+                raise ValueError(f"contact-sheet time {t} must lie in [0, {duration})")
+            sampled.append(min(last, round(t * fps) / fps))
+    else:
+        n = max(1, min(24, int(count)))
+        if n == 1 or last == 0:
+            sampled = [0.0]
+        else:
+            sampled = sorted({min(last, round((last * i / (n - 1)) * fps) / fps) for i in range(n)})
+
+    cols = max(1, min(len(sampled), int(columns)))
+    rows = (len(sampled) + cols - 1) // cols
+    out_path = (output if output is not None else path.parent / ".cache" / "agent-contact-sheet.jpg").resolve()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    with Renderer(project, path.parent) as renderer:
+        tw, th = renderer.size(scale)
+        pad, label_h = 8, 22
+        cell_w, cell_h = tw + pad, th + pad + label_h
+        sheet = Image.new("RGB", (cols * cell_w + pad, rows * cell_h + pad), "#181A1F")
+        draw = ImageDraw.Draw(sheet)
+        for idx, t in enumerate(sampled):
+            pixels = renderer.rgba(t, scale=scale)
+            tile = Image.frombytes("RGBA", (tw, th), pixels).convert("RGB")
+            x = pad + (idx % cols) * cell_w
+            y = pad + (idx // cols) * cell_h
+            sheet.paste(tile, (x, y))
+            draw.text((x + 4, y + th + 4), f"{t:.2f}s  f{round(t * fps)}", fill="#E6E8EE")
+    if out_path.suffix.lower() == ".png":
+        sheet.save(out_path)
+    else:
+        sheet.save(out_path, quality=90)
+    return {
+        "output": str(out_path),
+        "project": str(path),
+        "title": project.meta.title,
+        "duration": duration,
+        "fps": fps,
+        "tileSize": {"width": tw, "height": th},
+        "times": sampled,
+    }
+
+
+def contact_sheet_command(args):
+    report(
+        render_contact_sheet(
+            args.project,
+            times=args.times,
+            count=args.count,
+            columns=args.columns,
+            scale=args.scale,
+            output=args.output,
+        )
+    )
+    return 0
+
+
+def validate_project(location: Path):
+    path = spec_path(location)
     project = load_project(path)
     from motionforge.core.font_registry import FontRegistry
     from motionforge.schema.project import resolve_asset
@@ -66,8 +146,24 @@ def validate_command(args):
         except (OSError, ValueError) as error:
             raise ValueError(f"assets.{key}.src: {error}") from error
     warnings = FontRegistry(project, path.parent).warnings()
-    report({"schemaVersion": project.schemaVersion, "project": str(path), "fontWarnings": warnings})
-    return int(any(item["missing"] for item in warnings))
+    return {
+        "valid": not any(item["missing"] for item in warnings),
+        "schemaVersion": project.schemaVersion,
+        "project": str(path),
+        "title": project.meta.title,
+        "duration": project.meta.duration,
+        "fps": project.meta.fps,
+        "canvas": {"width": project.meta.renderCanvas.width, "height": project.meta.renderCanvas.height},
+        "layerCount": len(project.compositions["main"].layers),
+        "audioTrackCount": len(project.audio.tracks),
+        "fontWarnings": warnings,
+    }
+
+
+def validate_command(args):
+    summary = validate_project(args.project)
+    report(summary)
+    return int(not summary["valid"])
 
 
 def verify_command(args):
@@ -500,6 +596,14 @@ def parser():
     snapshot.add_argument("--alpha", action="store_true", default=None)
     snapshot.add_argument("--boxes", action="store_true")
     snapshot.set_defaults(handler=snapshot_command)
+    sheet = commands.add_parser("contact-sheet", help="Render a labeled multi-frame contact sheet for Agent review")
+    sheet.add_argument("project", type=Path)
+    sheet.add_argument("-o", "--output", type=Path)
+    sheet.add_argument("--times", type=float, nargs="+")
+    sheet.add_argument("--count", type=int, default=8)
+    sheet.add_argument("--columns", type=int, default=4)
+    sheet.add_argument("--scale", type=float, default=0.35)
+    sheet.set_defaults(handler=contact_sheet_command)
     inspect = commands.add_parser("verify", help="Decode and check an exported video")
     inspect.add_argument("video", type=Path)
     inspect.add_argument("--project", type=Path)

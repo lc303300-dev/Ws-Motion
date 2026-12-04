@@ -48,8 +48,9 @@ Studio 地址为 `http://127.0.0.1:8765`。左侧可折叠列表显示 `tasks/` 
 $py = './.venv/Scripts/python.exe'
 $demo = 'tasks/20261204-0900-studio-demo'
 & $py -m motionforge validate "$demo/project"
+& $py -m motionforge contact-sheet "$demo/project"
 & $py -m motionforge snapshot "$demo/project" -o "$demo/project/.cache/preview.png"
-& $py -m motionforge studio "$demo/project"
+& $py -m motionforge studio "$demo/project" --detach
 & $py -m motionforge inspire --query '地图 科技' --top 5
 ```
 
@@ -83,7 +84,7 @@ $task = 'tasks/20261204-0900-studio-demo'
 
 ### 逐画板底图
 
-逐画板底图命令使用包含 `pNN/spec.json` 的工程目录。开工记录的 `shots` 按画板编号设置 `static`、`camera` 或 `generate`，生成镜头还需要 `prompt`。使用即梦时，`--gfx` 指向含 `pNN/bg_pure.png` 和 `pNN/gfx.json` 的分层素材目录。待确认积分会记录在报告中，获批后将该镜的 `creditCeiling` 写入方案并用相同工作目录续跑。成功素材回写工程，未取得生成素材的镜头可用本地运镜预览。
+逐画板底图命令使用包含 `pNN/spec.json` 的工程目录。开工记录的 `shots` 按画板编号设置 `static`、`camera` 或 `generate`，生成镜头还需要 `prompt`。使用即梦时，`--gfx` 指向含 `pNN/bg_pure.png` 和 `pNN/gfx.json` 的分层素材目录，默认采用 **2.0 Fast**（`seedance_2.0_fast_vip`）与 **720p** 分辨率。待确认积分会记录在报告中，获批后将该镜的 `creditCeiling` 写入方案并用相同工作目录续跑。成功素材回写工程，未取得生成素材的镜头可用本地运镜预览。
 
 ```powershell
 & $py -m motionforge backgrounds "$task/02-work/artboards" --approval "$task/02-work/intake.json" --work "$task/02-work" --gfx "$task/02-work/gfx"
