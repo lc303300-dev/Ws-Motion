@@ -19,6 +19,8 @@ export class Timeline {
     this.node = node;
     this.callbacks = callbacks;
     this.playhead = div("playhead");
+    this.cache = div("ram-cache");
+    this.cache.setAttribute("aria-hidden", "true");
     this.drag = null;
     this.duration = 1;
     this.time = 0;
@@ -43,6 +45,7 @@ export class Timeline {
     const header = div("timeline-row ruler");
     header.append(div("timeline-label", "图层"));
     this.ruler = div("timeline-track");
+    this.ruler.append(this.cache);
     const unit = this.duration > 30 ? Math.ceil(this.duration / 8) : this.duration > 10 ? 2 : this.duration >= 3 ? 1 : .25;
     for (let t = 0; t < this.duration; t += unit) {
       const tick = div("tick number", `${Number(t.toFixed(2))}s`);
@@ -104,6 +107,18 @@ export class Timeline {
     const start = bounds.left - this.node.getBoundingClientRect().left + this.node.scrollLeft;
     this.playhead.style.left = `${start + bounds.width * t / this.duration}px`;
     this.playhead.style.height = `${this.node.scrollHeight}px`;
+  }
+
+  setCachedFrames(ranges) {
+    const fps = this.project?.meta.fps;
+    const spans = ranges.map(([start, stop]) => {
+      const span = div("ram-cache-range");
+      const left = this.percent(start / fps);
+      span.style.left = `${left}%`;
+      span.style.width = `${Math.min(100, this.percent(stop / fps)) - left}%`;
+      return span;
+    });
+    this.cache.replaceChildren(...spans);
   }
 
   at(event) {

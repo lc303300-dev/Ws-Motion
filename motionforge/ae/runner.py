@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from motionforge.ae.spec2ae import Compiler
-from motionforge.io import atomic_text
+from motionforge.io import atomic_text, project_delivery_directory
 from motionforge.schema import load_project
 
 
@@ -64,9 +64,7 @@ def engine_lock():
 
 
 def delivery_directory(spec: Path):
-    project_root = spec.parent
-    task_root = project_root.parent if project_root.name == "project" else project_root
-    return task_root / "04-deliver" / "after-effects"
+    return project_delivery_directory(spec.parent) / "after-effects"
 
 
 def build_project(spec: Path, *, inspect=False, compile_only=False, support_files=None, progress=None, project_override=None):

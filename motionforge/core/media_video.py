@@ -13,7 +13,7 @@ import skia
 
 
 class VideoClip:
-    def __init__(self, path: Path, *, random_access=False, cache_size=0):
+    def __init__(self, path: Path, *, random_access=False, cache_size=0, max_edge=None):
         self.container = av.open(str(path))
         self.stream = self.container.streams.video[0]
         self.stream.thread_type = "SLICE" if random_access else "AUTO"
@@ -34,6 +34,8 @@ class VideoClip:
         self.cache_size = cache_size
         self.rate = float(self.stream.average_rate or 30)
         self.random_access = random_access
+        self.max_edge = max_edge
+        self.frame_size = None
 
     def close(self):
         self.decoder.close()
@@ -67,7 +69,15 @@ class VideoClip:
             raise ValueError("video contains no decodable frame")
         if self.current is not self.cached_frame:
             # Some decoded widths retain FFmpeg's padded row stride.
-            pixels = np.ascontiguousarray(self.current.to_ndarray(format="rgba"))
+            width, height = self.current.width, self.current.height
+            self.frame_size = width, height
+            scale = min(1, self.max_edge / max(width, height)) if self.max_edge else 1
+            if scale < 1:
+                pixels = self.current.to_ndarray(format="rgba", width=max(1, round(width * scale)),
+                                                 height=max(1, round(height * scale)))
+            else:
+                pixels = self.current.to_ndarray(format="rgba")
+            pixels = np.ascontiguousarray(pixels)
             self.cached_image = skia.Image.fromarray(pixels, colorType=skia.kRGBA_8888_ColorType,
                                                      alphaType=skia.kOpaque_AlphaType if self.opaque
                                                      else skia.kUnpremul_AlphaType)

@@ -1,15 +1,21 @@
-import { ViewportSocket, api } from "./ws.js";
+import { ViewportSocket, api, projectId } from "./ws.js";
 import { Gizmo } from "./gizmo.js";
-import { Timeline } from "./timeline.js";
+import { Timeline } from "./timeline.js?v=2";
 import { inspector, transformAt, transformPatch } from "./inspector.js";
-import { RAMPlayer } from "./ram_player.js";
+import { RAMPlayer } from "./ram_player.js?v=2";
 
 const $ = id => document.getElementById(id);
 const stage = $("stage"), canvas = $("preview"), ctx = canvas.getContext("2d");
+const previewQuality = $("preview-quality");
+const qualityPreference = "motionforge.previewQuality";
+const savedQuality = localStorage.getItem(qualityPreference);
+if (Array.from(previewQuality.options).some(option => option.value === savedQuality)) previewQuality.value = savedQuality;
 const inspectorDom = { content: $("inspector-content"), type: $("layer-type"), warnings: $("font-notice") };
 let project, selected = null, time = 0, probe = [], latest = 0, ready = false;
-let settle, previewTimer, seekTimer, lastPreview = 0, exportTimer, editing, lastSeek = 0;
+let settle, previewTimer, seekTimer, lastPreview = 0, exportTimer, editing, lastSeek = 0, socket;
 let chain = Promise.resolve();
+let cachedRanges = [];
+const precache = { timer: null, requestId: null, startFrame: 0 };
 
 function status(message, error = false) {
   $("save-status").textContent = message;
@@ -31,6 +37,62 @@ function fitStage() {
 function main() { return project.spec.compositions.main; }
 function selectedIndex(id = selected) { return id == null ? -1 : main().layers.findIndex(layer => layer.id === id); }
 function selectedLayer(id = selected) { return main().layers[selectedIndex(id)]; }
+function totalFrames() {
+  const { fps, duration } = project.spec.meta;
+  return Math.ceil(duration * fps - 1e-9);
+}
+
+function frameAt(seconds) {
+  const end = totalFrames();
+  return end <= 0 ? 0 : Math.min(end - 1, Math.max(0, Math.round(seconds * project.spec.meta.fps)));
+}
+
+function hasFrame(ranges, index) {
+  return ranges.some(([start, stop]) => index >= start && index < stop);
+}
+
+function nextUncachedRange(ranges, from, end, chunkSize) {
+  let cursor = from;
+  for (const [start, stop] of ranges) {
+    if (stop <= cursor) continue;
+    if (start <= cursor) cursor = stop;
+    else break;
+  }
+  if (cursor >= end) return null;
+  const nextCached = ranges.find(([start]) => start > cursor)?.[0] ?? end;
+  return [cursor, Math.min(end, cursor + chunkSize, nextCached)];
+}
+
+function stopPrecache() {
+  clearTimeout(precache.timer);
+  precache.timer = null;
+  precache.requestId = null;
+}
+
+function schedulePrecache(delay = 80) {
+  if (!ready || !project || !socket || !project.previewQualities) return;
+  if (ram.session || gizmo.drag || timeline.drag || precache.requestId !== null) return;
+  clearTimeout(precache.timer);
+  precache.timer = setTimeout(stepPrecache, delay);
+}
+
+function stepPrecache() {
+  precache.timer = null;
+  if (!ready || !project || !socket || !project.previewQualities) return;
+  if (ram.session || gizmo.drag || timeline.drag || precache.requestId !== null) return;
+  const end = totalFrames();
+  const startFrame = frameAt(time);
+  if (end <= 0 || startFrame >= end) return;
+  const quality = previewQuality.disabled ? "quarter" : previewQuality.value;
+  const chunkSize = quality === "sharp" ? 4 : 8;
+  const next = nextUncachedRange(cachedRanges, startFrame, end, chunkSize);
+  if (!next) return;
+  precache.startFrame = startFrame;
+  precache.requestId = socket.send({
+    cmd: "ram_preview", frameStart: next[0], frameEnd: next[1], quality, revision: project.revision,
+  });
+}
+
 function frameTime(t) {
   const { fps, duration } = project.spec.meta;
   return Math.min((Math.ceil(duration * fps - 1e-9) - 1) / fps, Math.max(0, Math.round(t * fps) / fps));
@@ -51,13 +113,14 @@ function draw(image, metadata, playing = false) {
   if (canvas.width !== image.width || canvas.height !== image.height) {
     canvas.width = image.width;
     canvas.height = image.height;
-  } else ctx.clearRect(0, 0, canvas.width, canvas.height);
+  } else if (metadata.mime === "image/png") ctx.clearRect(0, 0, canvas.width, canvas.height);
   ctx.drawImage(image, 0, 0);
   canvas.dataset.frame = metadata.t;
   canvas.dataset.scale = metadata.scale;
   canvas.dataset.revision = metadata.revision;
   canvas.dataset.serverMs = metadata.serverMs;
-  $("preview-info").textContent = `${metadata.width} × ${metadata.height}  ·  ${metadata.scale === 1 ? "全分辨率" : "半分辨率"}`;
+  const info = `${metadata.width} × ${metadata.height}  ·  ${playing ? "播放预览" : metadata.scale === 1 ? "全分辨率" : "半分辨率"}`;
+  if ($("preview-info").textContent !== info) $("preview-info").textContent = info;
   if (playing) { setTime(metadata.t); return; }
   probe = metadata.hitBoxes;
   gizmo.update(probe, selected, main().width, main().height);
@@ -65,28 +128,52 @@ function draw(image, metadata, playing = false) {
       && document.activeElement?.tagName !== "TEXTAREA") refreshInspector();
 }
 
-const socket = new ViewportSocket({
+const connectViewport = () => new ViewportSocket({
   frame: async (meta, blob) => {
-    if (meta.ram) { ram.accept(meta, blob); return; }
+    if (meta.ram) { if (meta.revision === project.revision) ram.accept(meta, blob); return; }
     if (meta.requestId !== latest) return;
     try {
       const bitmap = await createImageBitmap(blob);
-      if (meta.requestId === latest && meta.revision === project.revision) draw(bitmap, meta);
+      if (meta.requestId === latest && meta.revision === project.revision) {
+        draw(bitmap, meta);
+        if (meta.scale === 1 && !ram.session) schedulePrecache(120);
+      }
       bitmap.close();
     } catch (error) { status(error.message, true); }
   },
   reload: ({ revision }) => {
     if (project && revision !== project.revision) void load("已同步外部修改");
   },
-  done: message => void ram.done(message),
+  done: message => {
+    const currentQuality = previewQuality.disabled ? "quarter" : previewQuality.value;
+    if (message.revision === project.revision && message.quality === currentQuality) {
+      cachedRanges = message.ranges;
+      timeline.setCachedFrames(message.ranges);
+    }
+    void ram.done(message);
+    if (message.requestId === precache.requestId) {
+      precache.requestId = null;
+      if (message.revision === project.revision && message.quality === currentQuality
+          && hasFrame(cachedRanges, precache.startFrame)) {
+        schedulePrecache(20);
+      }
+    }
+  },
   status: (message, id) => {
-    if (id === ram.session?.id) { ram.stop(); $("play").textContent = "▶"; }
-    status(message, true);
+    if (id === undefined) {
+      cachedRanges = [];
+      timeline.setCachedFrames([]);
+      stopPrecache();
+    }
+    if (ram.session && (id === undefined || id === ram.session.request?.id)) ram.fail(message);
+    else if (id !== undefined && id === precache.requestId) stopPrecache();
+    else status(message, true);
   },
 });
 
 function seek(seconds, settled = true) {
   if (!project) return;
+  stopPrecache();
   setTime(seconds);
   clearTimeout(settle);
   clearTimeout(seekTimer);
@@ -112,6 +199,7 @@ const gizmo = new Gizmo($("gizmo"), {
   select: id => select(id, false, true),
   transform: id => transformAt(selectedLayer(id), time),
   preview: (id, change) => {
+    stopPrecache();
     if (ram.session) stop();
     if (performance.now() - lastPreview < 100) return;
     lastPreview = performance.now();
@@ -131,10 +219,11 @@ const timeline = new Timeline($("timeline"), {
 });
 const ram = new RAMPlayer((bitmap, metadata) => draw(bitmap, metadata, true), note => {
   $("ram-status").textContent = note;
-}, t => {
+}, (t, error) => {
   $("play").textContent = "▶";
   $("gizmo").style.visibility = "";
   seek(t);
+  if (error) status(error, true);
 });
 
 function stop() {
@@ -207,7 +296,16 @@ function inlineEdit(id) {
 }
 
 function hydrate(data, message) {
+  if (data.revision !== project?.revision) {
+    stopPrecache();
+    if (ram.session) stop();
+    cachedRanges = [];
+    timeline.setCachedFrames([]);
+  }
   project = data;
+  previewQuality.disabled = !data.previewQualities;
+  socket ??= connectViewport();
+  $("reference-link").href = `/references?${new URLSearchParams({ project: data.projectId ?? projectId ?? "." })}`;
   ready = true;
   if (selected && !selectedLayer()) selected = null;
   $("project-name").textContent = project.spec.meta.title || "MotionForge";
@@ -247,15 +345,30 @@ function commit(operation, path = "spec/patch") {
   return chain;
 }
 
+function startPlayback(position) {
+  stopPrecache();
+  clearTimeout(settle);
+  clearTimeout(seekTimer);
+  latest = 0;
+  $("play").textContent = "❚❚";
+  $("gizmo").style.visibility = "hidden";
+  ram.begin(command => socket.send({ ...command, revision: project.revision }), project, position,
+    previewQuality.disabled ? "quarter" : previewQuality.value);
+}
+
 $("play").addEventListener("click", () => {
   if (!ready) return;
   if (ram.session) { stop(); return; }
-  clearTimeout(settle);
-  clearTimeout(seekTimer);
-  $("play").textContent = "❚❚";
-  $("gizmo").style.visibility = "hidden";
-  const last = project.spec.meta.duration - 1 / project.spec.meta.fps;
-  ram.begin(command => socket.send({ ...command, revision: project.revision }), project, time >= last ? 0 : time);
+  const last = frameTime(project.spec.meta.duration);
+  startPlayback(time >= last ? 0 : time);
+});
+previewQuality.addEventListener("change", () => {
+  localStorage.setItem(qualityPreference, previewQuality.value);
+  stopPrecache();
+  cachedRanges = [];
+  timeline.setCachedFrames([]);
+  if (ram.session) startPlayback(time);
+  else schedulePrecache(120);
 });
 $("undo").addEventListener("click", () => void commit(null, "undo"));
 $("redo").addEventListener("click", () => void commit(null, "redo"));
@@ -267,7 +380,7 @@ $("resolution").addEventListener("change", event => {
   void commit([{ op: "replace", path: "/meta/renderCanvas", value: { width: even(base.width), height: even(base.height) } }]);
 });
 $("export").addEventListener("click", async () => {
-  if (!project) return;
+  if (!project || !$("format").reportValidity()) return;
   const button = $("export"), target = $("export-status");
   button.disabled = true;
   target.hidden = false;
@@ -308,4 +421,54 @@ window.addEventListener("keydown", event => {
 });
 
 new ResizeObserver(fitStage).observe(stage.parentElement);
+
+const projectsToggle = $("toggle-projects"), projectsList = $("project-list");
+function setProjectsCollapsed(collapsed) {
+  projectsToggle.closest(".workspace").dataset.projectsCollapsed = String(collapsed);
+  projectsToggle.setAttribute("aria-expanded", String(!collapsed));
+  const label = collapsed ? "展开项目列表" : "折叠项目列表";
+  projectsToggle.setAttribute("aria-label", label);
+  projectsToggle.title = label;
+  $("projects-heading").hidden = collapsed;
+  projectsList.hidden = collapsed;
+}
+
+async function loadProjects() {
+  try {
+    const { initial, projects } = await api("projects");
+    const active = projectId ?? initial;
+    projectsList.replaceChildren(...projects.map(item => {
+      const link = document.createElement("a");
+      link.className = "project-link";
+      link.href = `/?${new URLSearchParams({ project: item.id })}`;
+      link.title = `${item.title} · ${item.folder}`;
+      if (item.id === active) link.setAttribute("aria-current", "page");
+      const label = document.createElement("span"), folder = document.createElement("span");
+      label.textContent = item.title;
+      folder.className = "minor";
+      folder.textContent = item.archived ? `${item.folder} · 归档` : item.folder;
+      link.append(label, folder);
+      link.addEventListener("click", async event => {
+        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        if (item.id === active) return;
+        editing?.blur();
+        await chain;
+        location.assign(link.href);
+      });
+      return link;
+    }));
+  } catch (error) {
+    projectsList.querySelector(".empty").textContent = error.message;
+  }
+}
+
+const projectsPreference = "motionforge.projectsCollapsed";
+setProjectsCollapsed(localStorage.getItem(projectsPreference) === "true");
+projectsToggle.addEventListener("click", () => {
+  const collapsed = projectsToggle.getAttribute("aria-expanded") === "true";
+  setProjectsCollapsed(collapsed);
+  localStorage.setItem(projectsPreference, String(collapsed));
+});
+void loadProjects();
 void load();

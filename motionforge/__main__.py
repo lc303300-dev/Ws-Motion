@@ -5,10 +5,12 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from motionforge.export.ffmpeg_pipe import render_project
 from motionforge.export.verify import verify
+from motionforge.io import project_delivery_directory
 from motionforge.renderer.skia_engine import Renderer
 from motionforge.schema import load_project
 
@@ -31,7 +33,7 @@ def render_command(args):
     warnings = Renderer(project, path.parent).registry.warnings()
     if warnings:
         print(json.dumps({"fontWarnings": warnings}, ensure_ascii=False), file=sys.stderr)
-    output = args.output or (path.parent.parent / "04-deliver" / f"motion.{args.format or 'mp4'}")
+    output = args.output or (project_delivery_directory(path.parent) / f"motion.{args.format or 'mp4'}")
     if args.format and output.suffix.lower() != f".{args.format}":
         raise ValueError("output extension does not match --format")
     report(render_project(project, path.parent, output, bitrate_mbps=args.bitrate))
@@ -93,13 +95,122 @@ def verify_ae_command(args):
     return int(not result["pass"])
 
 
+def _port_open(port):
+    import socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.settimeout(0.3)
+        return sock.connect_ex(("127.0.0.1", port)) == 0
+
+
+def _wait_port_closed(port, timeout=4.0):
+    import time
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not _port_open(port):
+            return True
+        time.sleep(0.1)
+    return not _port_open(port)
+
+
+def _find_studio_pid(port):
+    import os
+    import subprocess
+
+    if os.name == "nt":
+        script = (
+            f"$pids = Get-NetTCPConnection -LocalPort {port} -State Listen -ErrorAction SilentlyContinue "
+            "| Select-Object -ExpandProperty OwningProcess -Unique; "
+            "foreach ($p in $pids) { "
+            "$proc = Get-CimInstance Win32_Process -Filter \"ProcessId=$p\" -ErrorAction SilentlyContinue; "
+            "if ($proc -and $proc.CommandLine -match 'motionforge' -and $proc.CommandLine -match 'studio') { $p } "
+            "}"
+        )
+        res = subprocess.run(["powershell", "-NoProfile", "-Command", script],
+                             capture_output=True, text=True, timeout=5)
+        for line in res.stdout.splitlines():
+            if line.strip().isdigit():
+                return int(line.strip())
+    return None
+
+
+def _http_json(url, *, method="GET"):
+    from urllib.error import HTTPError
+    from urllib.request import Request, urlopen
+
+    req = Request(url, method=method, data=b"" if method == "POST" else None)
+    try:
+        with urlopen(req, timeout=2.0) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+    except HTTPError as err:
+        return err.code, None
+
+
+def _is_legacy_studio(port):
+    from urllib.error import HTTPError
+    from urllib.request import urlopen
+
+    try:
+        with urlopen(f"http://127.0.0.1:{port}/", timeout=2.0) as resp:
+            return "MotionForge Studio Lite" in resp.read(4096).decode("utf-8", errors="ignore")
+    except HTTPError:
+        return False
+
+
 def studio_command(args):
+    import os
+    import signal
+    from urllib.parse import quote
     import uvicorn
 
-    from motionforge.studio.server import create_app
+    from motionforge.studio.server import TASKS, create_app, studio_signature, task_projects
 
-    uvicorn.run(create_app(spec_path(args.project)), host="127.0.0.1", port=args.port,
-                ws="websockets-sansio", log_level="info")
+    target = spec_path(args.project).resolve()
+    project_id = next((k for k, v in task_projects(TASKS).items() if v == target), ".")
+    query = "" if project_id == "." else f"?project={quote(project_id, safe='')}"
+    base_url = f"http://127.0.0.1:{args.port}/{query}"
+
+    if _port_open(args.port):
+        try:
+            code, info = _http_json(f"http://127.0.0.1:{args.port}/api/health")
+        except OSError:
+            code, info = None, None
+        if code == 200 and isinstance(info, dict) and info.get("service") == "motionforge-studio":
+            same_code = info.get("signature") == studio_signature()
+            same_tasks = Path(info.get("tasksRoot", "")).resolve() == TASKS.resolve()
+            if same_code and same_tasks and not args.replace:
+                print(f"Studio Lite 已在运行，直接复用：{base_url}")
+                return 0
+            try:
+                _http_json(f"http://127.0.0.1:{args.port}/api/shutdown", method="POST")
+            except OSError:
+                pass
+            if not _wait_port_closed(args.port, 4.0) and isinstance(info.get("pid"), int):
+                try:
+                    os.kill(info["pid"], signal.SIGTERM)
+                except OSError:
+                    pass
+                _wait_port_closed(args.port, 3.0)
+        elif _is_legacy_studio(args.port):
+            pid = _find_studio_pid(args.port)
+            if pid is not None:
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except OSError:
+                    pass
+                _wait_port_closed(args.port, 4.0)
+        if _port_open(args.port):
+            print(f"端口 {args.port} 已被其他进程占用，无法启动 Studio Lite。")
+            return 1
+
+    holder = {}
+    app = create_app(target, shutdown=lambda: holder.get("server") and setattr(holder["server"], "should_exit", True))
+    config = uvicorn.Config(app, host="127.0.0.1", port=args.port,
+                            ws="websockets-sansio", ws_per_message_deflate=False, log_level="info")
+    server = uvicorn.Server(config)
+    holder["server"] = server
+    server.run()
     return 0
 
 
@@ -136,8 +247,58 @@ def batch_command(args):
 def inspire_command(args):
     from motionforge.knowledge import search
 
-    report({"query": args.query, "matches": search(args.query, args.top)})
+    report({"query": args.query, "matches": search(args.query, args.top, dynamic=args.dynamic)}, args.json)
     return 0
+
+
+def backgrounds_command(args):
+    from motionforge.importers.video_backgrounds import run_pipeline
+
+    if args.wait <= 0:
+        raise ValueError("--wait must be positive")
+    result = run_pipeline(args.approval, args.projects, args.gfx, args.work, args.title, args.wait)
+    report(result)
+    return 0
+
+
+def dsh_check_command(args):
+    install = Path(os.environ.get("DSH_HARNESS_DIR", "C:/Program Files/DSH NEXT"))
+    binary = install / "DSH NEXT.exe"
+    cli = install / "resources/app.asar/lib/desktop-cli.js"
+    if not binary.is_file():
+        raise ValueError("找不到 DSH NEXT，可用 DSH_HARNESS_DIR 指定安装目录")
+    command = [str(binary), "--expose-internals", str(cli), "--profile", args.profile]
+    env = {**os.environ, "ELECTRON_RUN_AS_NODE": "1", "OPENMOTION_TELEMETRY": "0"}
+    options = {"env": env, "capture_output": True, "encoding": "utf-8", "errors": "replace",
+               "creationflags": subprocess.CREATE_NO_WINDOW}
+    checked = subprocess.run([*command, "--help"], timeout=25, **options)
+    available = checked.returncode == 0 and "--json" in checked.stdout and "--permission-mode" in checked.stdout
+    result = {"profile": args.profile, "headlessAvailable": available, "exitCode": checked.returncode}
+    if available and args.smoke:
+        provider, separator, model = args.model.partition(":")
+        if not separator or not provider or not model:
+            raise ValueError("--model expects provider:model")
+        cache = Path(__file__).resolve().parents[1] / "tasks/_cache"
+        cache.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=cache, suffix=".yml", delete=False, mode="w", encoding="utf-8") as overlay:
+            path = Path(overlay.name)
+            json.dump([{"id": "agent-default-model", "name": "@deepseek-ai/dsh-agent-default-model",
+                        "config": {"provider": provider, "model": model}}], overlay)
+        try:
+            smoke = subprocess.run([*command, "--patch", str(path), "--json", "--permission-mode", "read-only",
+                                    "--approval-policy", "never", "-"], cwd=cache, timeout=35, **options,
+                                   input="Reply only with MOTIONFORGE_DSH_OK. Do not call tools.\n")
+            final = next((json.loads(line) for line in reversed(smoke.stdout.splitlines())
+                          if line.startswith('{"type":"final"')), {})
+            passed = smoke.returncode == 0 and final.get("text", "").strip() == "MOTIONFORGE_DSH_OK"
+            result.update(model=args.model, smokePassed=passed, exitCode=smoke.returncode,
+                          errorCode=final.get("reason", {}).get("error", {}).get("code"))
+        except subprocess.TimeoutExpired:
+            result.update(model=args.model, smokePassed=False, errorCode="timeout")
+        finally:
+            path.unlink(missing_ok=True)
+    report(result)
+    return int(not (available and result.get("smokePassed", True)))
 
 
 def parser():
@@ -184,6 +345,7 @@ def parser():
     studio = commands.add_parser("studio", help="Serve the zero-build local Studio Lite editor")
     studio.add_argument("project", type=Path)
     studio.add_argument("--port", type=int, default=8765)
+    studio.add_argument("--replace", action="store_true", help="Replace an existing Studio Lite instance on this port")
     studio.set_defaults(handler=studio_command)
     extract = commands.add_parser("extract", help="Extract editable Illustrator, PDF or PSD data")
     extract.add_argument("kind", choices=("ai", "pdf", "psd"))
@@ -206,7 +368,24 @@ def parser():
     inspire = commands.add_parser("inspire", help="Search local style recipes and reference storyboards")
     inspire.add_argument("--query", required=True)
     inspire.add_argument("--top", type=int, default=5)
+    inspire.add_argument("--dynamic", action="store_true", help="Only return cases with a playable OpenMotion demo")
+    inspire.add_argument("--json", type=Path, help="Save the shortlist to a task's working directory")
     inspire.set_defaults(handler=inspire_command)
+
+    backgrounds = commands.add_parser("backgrounds", help="Apply confirmed local or Dreamina artboard backgrounds")
+    backgrounds.add_argument("projects", type=Path, help="Directory containing the extracted pNN projects")
+    backgrounds.add_argument("--approval", type=Path, required=True)
+    backgrounds.add_argument("--gfx", type=Path, help="Isolated source plates (defaults to gfx under --work)")
+    backgrounds.add_argument("--work", type=Path, required=True, help="Task working directory for job state and reports")
+    backgrounds.add_argument("--title", default="MotionForge 视频底图")
+    backgrounds.add_argument("--wait", type=int, default=600, help="Time budget in seconds")
+    backgrounds.set_defaults(handler=backgrounds_command)
+
+    dsh = commands.add_parser("dsh-check", help="Check the installed external DSH headless profile")
+    dsh.add_argument("--profile", default="om-worker")
+    dsh.add_argument("--smoke", action="store_true", help="Send a fixed read-only prompt through the configured model")
+    dsh.add_argument("--model", default="workbuddy-ai:deepseek-v4.1-flash", help="Provider and model for the smoke test")
+    dsh.set_defaults(handler=dsh_check_command)
     return app
 
 

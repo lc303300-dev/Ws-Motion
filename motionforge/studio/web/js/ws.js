@@ -1,3 +1,6 @@
+export const projectId = new URLSearchParams(location.search).get("project");
+const projectQuery = projectId === null ? "" : `?${new URLSearchParams({ project: projectId })}`;
+
 export class ViewportSocket {
   constructor({ frame, reload, done, status }) {
     this.handlers = { frame, reload, done, status };
@@ -9,7 +12,7 @@ export class ViewportSocket {
 
   connect() {
     const protocol = location.protocol === "https:" ? "wss" : "ws";
-    this.socket = new WebSocket(`${protocol}://${location.host}/ws/viewport`);
+    this.socket = new WebSocket(`${protocol}://${location.host}/ws/viewport${projectQuery}`);
     this.socket.binaryType = "arraybuffer";
     this.socket.addEventListener("open", () => {
       for (const payload of this.queue) this.socket.send(payload);
@@ -48,7 +51,7 @@ export class ViewportSocket {
 }
 
 export async function api(path, data) {
-  const response = await fetch(`/api/${path}`, data === undefined ? { cache: "no-store" } : {
+  const response = await fetch(`/api/${path}${projectQuery}`, data === undefined ? { cache: "no-store" } : {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data),
   });
   const result = await response.json();

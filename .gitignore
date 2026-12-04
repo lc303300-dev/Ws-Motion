@@ -1,9 +1,32 @@
 /.venv/
 /probes/phase0/results/
-/tasks/_cache/
-/tasks/golden/project/assets/
-/tasks/20261204-0745-handoff/project/assets/
-/tasks/*/04-deliver/
+/fonts/*
+!/fonts/registry.json
+
+# Production tasks, the local ledger, archives and generated files stay on disk.
+# Only the repository's template and acceptance inputs are versioned.
+/tasks/**
+!/tasks/_template/
+!/tasks/_template/00-brief.md
+!/tasks/_template/task.json
+!/tasks/_template/01-ref/
+!/tasks/_template/01-ref/.gitkeep
+!/tasks/_template/02-work/
+!/tasks/_template/02-work/.gitkeep
+!/tasks/_template/project/
+!/tasks/_template/project/spec.json
+!/tasks/_template/project/assets/
+!/tasks/_template/project/assets/.gitkeep
+!/tasks/golden/
+!/tasks/golden/project/
+!/tasks/golden/project/alpha.spec.json
+!/tasks/golden/project/spec.json
+!/tasks/20261204-0745-handoff/
+!/tasks/20261204-0745-handoff/00-brief.md
+!/tasks/20261204-0745-handoff/task.json
+!/tasks/20261204-0745-handoff/project/
+!/tasks/20261204-0745-handoff/project/spec.json
+
 .cache/
 __pycache__/
 *.py[cod]

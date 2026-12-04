@@ -1,7 +1,9 @@
 """CPU raster frames from a single validated project document."""
 
 import math
+from collections import OrderedDict
 from contextlib import contextmanager
+from itertools import groupby
 from pathlib import Path
 
 import skia
@@ -13,13 +15,14 @@ from motionforge.core.text_shaper import TextShaper
 from motionforge.core.timeline import evaluate
 from motionforge.renderer.fx import color, image_filter, overlay
 from motionforge.renderer.hit_test import hit_box
-from motionforge.renderer.layer_drawers import draw_media, draw_shape, draw_text
+from motionforge.renderer.layer_drawers import SAMPLING, draw_media, draw_shape, draw_text
 from motionforge.schema.project import Keys, Project, resolve_asset
 
 
 RGBA = skia.kRGBA_8888_ColorType
 PREMUL = skia.kPremul_AlphaType
 STRAIGHT = skia.kUnpremul_AlphaType
+DRAFT_SAMPLING = skia.SamplingOptions()
 
 
 def matrix_to_skia(matrix):
@@ -37,19 +40,22 @@ def saved(canvas):
 
 
 class Renderer:
-    def __init__(self, project: Project, root: Path, *, proxy_paths=None, preview=False):
+    def __init__(self, project: Project, root: Path, *, proxy_paths=None, preview=False, playback_edge=None):
         self.project = project
         self.root = root
         self.registry = FontRegistry(project, root)
         self.shaper = TextShaper(self.registry)
         self.proxy_paths = proxy_paths or {}
         self.preview = preview
+        self.playback = playback_edge is not None
+        self.playback_edge = playback_edge
         self.videos = {}
         self.images = {}
         self.filtered_images = {}
         self.filters = {}
         self.buffers = {}
         self.static_prefix = {}
+        self.playback_plates = OrderedDict()
         self.tail_start = self._still_tail()
         self.tail_frames = {}
 
@@ -71,11 +77,14 @@ class Renderer:
             self.close()
             self.images.clear()
             self.filtered_images.clear()
+        if self.project.meta.renderCanvas != project.meta.renderCanvas:
+            self.buffers.clear()
         self.project = project
         self.registry = FontRegistry(project, self.root)
         self.shaper = TextShaper(self.registry)
         self.filters.clear()
         self.static_prefix.clear()
+        self.playback_plates.clear()
         self.tail_start = self._still_tail()
         self.tail_frames.clear()
 
@@ -135,7 +144,10 @@ class Renderer:
         with saved(canvas):
             canvas.translate((width - comp.width * factor) / 2, (height - comp.height * factor) / 2)
             canvas.scale(factor, factor)
-            self._composition(canvas, composition, comp, t, boxes, (composition,), skip=skip)
+            if self.playback and boxes is None:
+                self._playback_composition(canvas, composition, comp, t, width, height)
+            else:
+                self._composition(canvas, composition, comp, t, boxes, (composition,), skip=skip)
         return surface, boxes
 
     @staticmethod
@@ -215,15 +227,52 @@ class Renderer:
         if layer_path not in self.videos:
             source = self.proxy_paths.get(layer.assetId) or resolve_asset(self.root, self.project.assets[layer.assetId].src)
             is_proxy = layer.assetId in self.proxy_paths
-            self.videos[layer_path] = VideoClip(source, random_access=is_proxy,
-                                                cache_size=120 if is_proxy else (8 if self.preview else 0))
+            cache_size = 0 if self.playback else (120 if is_proxy else (8 if self.preview else 0))
+            self.videos[layer_path] = VideoClip(source, random_access=is_proxy or self.playback, cache_size=cache_size,
+                                                max_edge=self.playback_edge)
         return self.videos[layer_path]
 
-    def _composition(self, canvas, cid, comp, t, boxes, instance, *, skip=0):
+    def _playback_composition(self, canvas, cid, comp, t, width, height):
+        def settled_image(state):
+            layer = state.layer
+            if layer.type != "image" or layer.parent is not None or layer.effects or layer.masks:
+                return False
+            xf = layer.transform
+            return not any(isinstance(value, Keys) and len(value.k) > 1 and (
+                value.k[0].t < t < value.k[-1].t or value.loop and t > value.k[-1].t
+            ) for value in (xf.x, xf.y, xf.scale, xf.rotation, xf.opacity, xf.skew))
+
+        # Bake adjacent settled image layers into a transparent preview-sized plate.
+        states = (state for state in evaluate(comp, t) if state.opacity > 0 and state.layer.type != "null")
+        for settled, group in groupby(states, key=settled_image):
+            layers = list(group)
+            if not settled or len(layers) < 2:
+                self._composition(canvas, cid, comp, t, None, (cid,), states=layers)
+                continue
+            key = cid, width, height, tuple((state.layer.id, state.matrix, state.opacity) for state in layers)
+            image = self.playback_plates.get(key)
+            if image is None:
+                plate = skia.Surface(width, height)
+                target = plate.getCanvas()
+                target.clear(skia.ColorTRANSPARENT)
+                target.setMatrix(canvas.getTotalMatrix())
+                self._composition(target, cid, comp, t, None, (cid,), states=layers)
+                image = self.playback_plates[key] = plate.makeImageSnapshot()
+                if len(self.playback_plates) > 12:
+                    self.playback_plates.popitem(last=False)
+            else:
+                self.playback_plates.move_to_end(key)
+            with saved(canvas):
+                canvas.resetMatrix()
+                canvas.drawImage(image, 0, 0)
+
+    def _composition(self, canvas, cid, comp, t, boxes, instance, *, skip=0, states=None):
         skipped = {layer.id for layer in comp.layers[:skip]}
-        for state in evaluate(comp, t):
+        for state in evaluate(comp, t) if states is None else states:
             layer = state.layer
             if layer.type == "null" or layer.id in skipped:
+                continue
+            if self.playback and boxes is None and state.opacity <= 0:
                 continue
             bounds, content = self._content(layer, comp, t, (*instance, layer.id))
             if boxes is not None:
@@ -308,11 +357,17 @@ class Renderer:
                     else:
                         local_time = min(local_time, max(0, clip.duration - 1 / clip.rate))
                 image = clip.at(local_time)
-                original = ((self.project.meta.designCanvas.width, self.project.meta.designCanvas.height)
-                            if layer.assetId in self.proxy_paths else (image.width(), image.height()))
+                original = (image.width(), image.height())
+                if layer.assetId in self.proxy_paths:
+                    design = self.project.meta.designCanvas
+                    original = (design.width, design.height)
+                elif self.playback:
+                    original = clip.frame_size
             width = layer.width or (original[0] if fit == "native" else comp.width)
             height = layer.height or (original[1] if fit == "native" else comp.height)
-            return (0, 0, width, height), lambda canvas: draw_media(canvas, image, width, height, fit)
+            draft_video = kind == "video" and self.playback and self.playback_edge <= 960
+            sampling = DRAFT_SAMPLING if draft_video else SAMPLING
+            return (0, 0, width, height), lambda canvas: draw_media(canvas, image, width, height, fit, sampling=sampling)
         if kind == "shape":
             rect = skia_path(layer.path, layer.fillRule).computeTightBounds()
             spread = layer.stroke.width / 2 if layer.stroke else 0

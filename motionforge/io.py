@@ -1,9 +1,14 @@
-"""UTF-8 and atomic writes shared by project workflows."""
+"""Project output paths and atomic UTF-8 writes."""
 
 import json
 import os
 import tempfile
 from pathlib import Path
+
+
+def project_delivery_directory(project_root: Path) -> Path:
+    task_root = project_root.parent if project_root.name.casefold() == "project" else project_root
+    return task_root / "04-deliver"
 
 
 def atomic_text(path: Path, text: str):

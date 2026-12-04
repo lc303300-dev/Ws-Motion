@@ -987,7 +987,7 @@
     }
     rootComp.openInViewer();
     proj.save();
-    var audit = [], counts = { trim: 0, text: 0, shimmer: 0, animators: 0, audio: 0, keyframes: [] };
+    var audit = [], counts = { trim: 0, text: 0, shimmer: 0, animators: 0, audio: 0, precomp: 0, keyframes: [] };
     function walk(group) {
       if (group.matchName === "ADBE Vector Filter - Trim") counts.trim++;
       if (group.matchName === "ADBE Text Animator") counts.animators++;
@@ -1001,6 +1001,7 @@
       for (var li = 1; li <= co.numLayers; li++) {
         var lr = co.layer(li);
         if (lr.name.indexOf("ShimmerSweep") === 0 && lr.hasTrackMatte) counts.shimmer++;
+        if (lr instanceof AVLayer && lr.source instanceof CompItem) counts.precomp++;
         if (lr.hasAudio) counts.audio++;
         audit.push(co.name + " / " + lr.name);
         walk(lr);
@@ -1009,7 +1010,7 @@
     counts.keyframes.sort(function (a, b) { return a-b; });
     writeFile(OUT + "native_audit.txt", "Trim Paths=" + counts.trim + "\nText layers=" + counts.text +
       "\nText animators=" + counts.animators + "\nShimmer alpha mattes=" + counts.shimmer + "\nAudio layers=" + counts.audio +
-      "\nKeyframe counts=" + counts.keyframes.join(",") + "\n" + audit.join("\n"));
+      "\nPrecomp layers=" + counts.precomp + "\nKeyframe counts=" + counts.keyframes.join(",") + "\n" + audit.join("\n"));
     log("saved " + aepFile.fsName + ": " + M.comps.length + " compositions, " + totals.layers + " elements, " + totals.failed + " FAILED");
     if (totals.failed) throw new Error(totals.failed + " native layers failed");
   }

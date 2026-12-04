@@ -10,8 +10,6 @@ import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from urllib.parse import urlsplit
-from urllib.request import ProxyHandler, build_opener
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from motionforge.io import atomic_json
@@ -20,11 +18,12 @@ from motionforge.schema import Project
 MODEL = "seedance_2.0_fast_vip"
 RATIOS = {"21:9", "16:9", "4:3", "1:1", "3:4", "9:16"}
 MAX_BYTES = 500_000_000
-VIDEO_URL_FIELDS = ("downloadUrl", "videoUrl", "playUrl", "mediaUrl", "fileUrl", "accessUrl", "url")
 
 
 class BackgroundError(Exception):
-    pass
+    def __init__(self, code, *, minimum_credit=None):
+        super().__init__(code)
+        self.minimum_credit = minimum_credit
 
 
 def read_json(path):
@@ -64,6 +63,8 @@ def read_approval(path):
             prompt = shot.get("prompt")
             if not plan["videoBackground"] or not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 3400:
                 raise ValueError(f"{page} 的生成需要用户授权和有效镜头提示词")
+        if "creditCeiling" in shot and (type(shot["creditCeiling"]) is not int or shot["creditCeiling"] <= 0):
+            raise ValueError(f"{page} 的积分上限须为用户批准的正整数")
         if "start" in shot and (type(shot["start"]) not in (int, float)
                                 or not math.isfinite(shot["start"]) or shot["start"] < 0):
             raise ValueError(f"{page} 的运镜入点须为非负秒数")
@@ -82,7 +83,7 @@ def validate_timeline(plan, pages, duration, fps):
         raise ValueError("无法从源文件确定有效的画板与时间轴")
     if set(plan.get("shots", {})) - pages.keys():
         raise ValueError("开工问答中的镜头包含未选中的画板")
-    if not math.isclose(len(pages) * round(duration, 2), plan["duration"], abs_tol=1 / fps):
+    if not math.isclose(len(pages) * duration, plan["duration"], abs_tol=1 / fps):
         raise ValueError("画板数乘以每页时长与已确认的成片时长不一致")
     for page, shot in plan.get("shots", {}).items():
         if shot.get("start", 0) >= duration * 0.9:
@@ -113,7 +114,9 @@ def run_json(args, deadline):
         error = response.get("error") or {}
         code = error.get("code", "") if isinstance(error, dict) else ""
         code = code if re.fullmatch(r"[\w.-]+", code) else str(process.returncode)
-        raise BackgroundError(code)
+        confirmation = response.get("creditConfirmation")
+        minimum = confirmation.get("minimumCreditCeiling") if isinstance(confirmation, dict) else None
+        raise BackgroundError(code, minimum_credit=minimum if type(minimum) is int else None)
     return response.get("data", response)
 
 
@@ -132,8 +135,10 @@ def video_resource(data):
         state = str(item.get("status") or item.get("state") or "").lower()
         if state in {"failed", "canceled", "cancelled"}:
             raise BackgroundError(f"即梦任务 {state}")
+        if state in {"queued", "accepted", "running", "pending", "processing", "submitted"}:
+            continue
         resource = item.get("mainResourceId") or item.get("outputResourceId") or item.get("resourceId")
-        if isinstance(resource, str) and resource:
+        if isinstance(resource, str) and re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", resource):
             return resource
     raise BackgroundError("即梦操作未返回视频资源")
 
@@ -144,30 +149,12 @@ def node_id(key):
     return "node_" + "".join(alphabet[(bits >> shift) & 31] for shift in range(45, -1, -5))
 
 
-def download_video(cli, project, resource, target, deadline):
+def download_video(cli, project, resource, target):
     partial = target.with_suffix(".download")
     try:
-        try:
-            cli("resource", "download", resource, "--project-id", project, "--output", str(partial))
-            if not partial.is_file():
-                raise BackgroundError("CLI 未保存视频文件")
-        except BackgroundError:
-            data = cli("resource", "get", resource, "--project-id", project)
-            url = next((value for key in VIDEO_URL_FIELDS
-                        for item in records(data) if (value := item.get(key))
-                        and isinstance(value, str) and urlsplit(value).scheme == "https"), None)
-            if not url:
-                raise BackgroundError("即梦未提供可下载的视频地址")
-            proxy = "http://127.0.0.1:7897"
-            opener = build_opener(ProxyHandler({"https": proxy, "http": proxy}))
-            timeout = min(15, deadline - time.monotonic())
-            if timeout <= 0:
-                raise BackgroundError("视频下载等待已到时限")
-            with opener.open(url, timeout=timeout) as response, partial.open("wb") as output:
-                for chunk in iter(lambda: response.read(128 * 1024), b""):
-                    if time.monotonic() >= deadline or output.tell() + len(chunk) > MAX_BYTES:
-                        raise BackgroundError("视频下载超时或超过素材大小限制")
-                    output.write(chunk)
+        cli("resource", "download", resource, "--project-id", project, "--output", str(partial))
+        if not partial.is_file():
+            raise BackgroundError("CLI 未保存视频文件")
         if partial.stat().st_size > MAX_BYTES:
             raise BackgroundError("视频超过素材大小限制")
         partial.replace(target)
@@ -264,16 +251,47 @@ def generate(plan, gfx_dir, work_dir, title, duration, fps, budget, *, project_a
                     state.update({"imageNodeId": image, "videoNodeId": video, "input": fingerprint,
                                   "submissionStarted": True})
                     save_json(state_path, state)
+                    limit = shot.get("creditCeiling")
+                    approval = ["--credit-ceiling", str(limit)] if limit is not None else []
                     try:
                         cli("node", "create", "video", "--project-id", project, "--node-id", video,
                             "--update-id", key("video-update"), "--submit-id", state["submitId"],
                             "--title", f"{page} 视频底图", "--model", MODEL, "--mode", "first_last_frame",
                             "--ref", f"node:{image}", "--ratio", ratio, "--duration", str(max(4, math.ceil(duration))),
                             "--resolution", "720p", "--count", "1",
-                            "--prompt", f"以 {{{{node:{image}}}}} 为首帧。{shot['prompt']}", "--run", "--yes")
+                            "--prompt", f"以 {{{{node:{image}}}}} 为首帧。{shot['prompt']}", "--run", *approval)
                     except BackgroundError as exc:
                         state["submitError"] = str(exc)
+                        if exc.minimum_credit is not None or "confirmation_required" in str(exc):
+                            state["creditPending"] = True
+                            state["minimumCreditCeiling"] = exc.minimum_credit
                         save_json(state_path, state)
+
+                if state.get("creditPending"):
+                    limit = shot.get("creditCeiling")
+                    minimum = state.get("minimumCreditCeiling")
+                    if limit is None or minimum is not None and limit < minimum:
+                        return result(page, "needs-credit", minimumCreditCeiling=minimum,
+                                      nodeId=state["videoNodeId"], submitId=state["submitId"])
+                    node = state["videoNodeId"]
+                    try:
+                        confirm = cli("node", "confirm", "--project-id", project, "--node-id", node,
+                                      "--credit-ceiling", str(limit))
+                    except BackgroundError as exc:
+                        if exc.minimum_credit is None:
+                            raise
+                        state["minimumCreditCeiling"] = exc.minimum_credit
+                        save_json(state_path, state)
+                        return result(page, "needs-credit", minimumCreditCeiling=exc.minimum_credit,
+                                      nodeId=node, submitId=state["submitId"])
+                    token = confirm.get("creditConfirmationToken")
+                    if not isinstance(token, str) or not token:
+                        raise BackgroundError("即梦未返回可用积分确认结果")
+                    state.pop("creditPending")
+                    state.pop("submitError", None)
+                    save_json(state_path, state)
+                    cli("node", "run", "--project-id", project, "--node-id", node,
+                        "--submit-id", state["submitId"], "--credit-token", token)
 
                 if not state.get("resourceId"):
                     error = state.get("submitError", "")
@@ -293,7 +311,7 @@ def generate(plan, gfx_dir, work_dir, title, duration, fps, budget, *, project_a
                         if state.get("submitError"):
                             raise BackgroundError(state["submitError"]) from None
                         raise
-                download_video(cli, project, state["resourceId"], target, deadline)
+                download_video(cli, project, state["resourceId"], target)
             check_video(target, ratio, duration, fps, deadline)
             return result(page, "generated", file=str(target), submitId=state["submitId"])
         except (BackgroundError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
@@ -322,6 +340,27 @@ def generate(plan, gfx_dir, work_dir, title, duration, fps, budget, *, project_a
             reason = str(exc) if isinstance(exc, BackgroundError) else type(exc).__name__
             generated = [result(page, "fallback", reason=reason) for page in pages]
     return {"canvas": canvas, "shots": {item["page"]: item for item in generated}}
+
+
+def run_pipeline(plan_path, motion_dir, gfx_dir, work_dir, title, budget):
+    plan = read_approval(plan_path)
+    motion_dir = Path(motion_dir).resolve(strict=True)
+    work_dir = Path(work_dir).resolve()
+    paths = sorted(motion_dir.glob("p*/spec.json"))
+    projects = {path.parent.name: Project.model_validate(read_json(path)) for path in paths}
+    if not projects:
+        raise ValueError("底图工程目录内没有逐画板工程")
+    pairs = {(project.meta.duration, project.meta.fps) for project in projects.values()}
+    if len(pairs) != 1:
+        raise ValueError("逐画板工程须使用统一的镜头长度和帧率")
+    duration, fps = pairs.pop()
+    pages = {page: (doc.meta.designCanvas.width, doc.meta.designCanvas.height) for page, doc in projects.items()}
+    validate_timeline(plan, pages, duration, fps)
+    output = generate(plan, gfx_dir or work_dir / "gfx", work_dir, title, duration, fps, budget, project_assets=motion_dir)
+    apply_backgrounds(plan, output, motion_dir, duration)
+    report = work_dir / "video-backgrounds.json"
+    save_json(report, output)
+    return {**output, "report": str(report)}
 
 
 def apply_backgrounds(plan, results, motion_dir, duration):

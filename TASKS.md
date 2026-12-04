@@ -1,5 +1,9 @@
 # MotionForge 任务台账
 
+实际制作的任务在 `tasks/TASKS.local.md` 登记，首次使用时复制 [本机台账模板](TASKS.template.md)。本机台账与制作目录一起保存在工作区。
+
+## 仓库验收样例
+
 | 状态 | 任务 | 工作目录 | 下一步 |
 | --- | --- | --- | --- |
 | 验收基线 | 黄金综合片 | [tasks/golden](tasks/golden) | 核心、Alpha、AE、Studio 的回归入口 |

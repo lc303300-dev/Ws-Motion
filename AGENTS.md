@@ -8,9 +8,51 @@
 
 ## 任务与接力
 
-1. 从 `TASKS.md` 找到目标任务，读任务的 `00-brief.md`、`task.json` 和 `project/spec.json`。核对交付件、用户确认过的习惯和任务当前阶段。
-2. 工程在任务的 `project/`，引用素材收拢到相对 `assets/`，缓存写入 `.cache/` 或 `tasks/_cache/`。精确版式保留原坐标与 `baseMatrix`，改字通过 FontRegistry 校验完整字体和回退链。
-3. 用 `python -m motionforge` 校验、预览和导出，在 `04-deliver/` 保存成片、报告与 AE 工程包。接手时按 spec 与 brief 校验，收工时更新 brief 日志、`task.json` 和台账。
+- 选中 `Ws-Motion` 后，从根目录 `TASKS.md` 进入本机台账 `tasks/TASKS.local.md`。接手时读目标任务的 `00-brief.md`、`task.json` 和 `project/spec.json`，核对交付件、用户习惯和当前阶段。
+- 首次制作时，把 `tasks/_template/` 复制到 `tasks/<YYYYMMDD-HHMM-slug>/`，填写 brief 与 `task.json`，并登记到本机台账。台账首次使用时从 `TASKS.template.md` 初始化。从验收工程衍生创作时，也先建自己的任务目录并复制需要的工程文件和素材。
+- 精确版式保留原坐标与 `baseMatrix`。改字通过 FontRegistry 校验完整字体和回退链。用 `python -m motionforge` 校验并在 Studio Lite 预览，收工时更新该任务的 brief、`task.json` 和本机台账。
+
+## 制作前问答
+
+- 用户发起新视频制作、衍生新片，或要求「读取资料，准备开始制作」时，先只读核对需求、画板、参考片和已有音视频，再在当前任务聊天调起一轮原生选择题。资料已给出的规格作为推荐项，仍由用户提交确认。续作已确认工程时复用原答案，只有本次变更涉及的新决定需要补问。
+- 普通执行使用 `functions.request_user_input_async`，Plan 模式使用 `functions.request_user_input`。按资料填写题目和选项，一轮确认下面四类决定。
+
+  | 决定 | 选项 |
+  | --- | --- |
+  | 底图处理 | 沿用现有素材、只做本地运镜、用即梦补齐缺失镜头。根据素材完整度推荐一项。 |
+  | 成片时长 | 推荐资料中的实际时长或按内容估算的时长，提供有意义的替代时长。 |
+  | 成片画幅 | 推荐设计稿画幅，提供适合本次交付的替代画幅。 |
+  | 声音 | 分别询问配乐来源（使用已提供音乐或参考片配乐、生成音乐、无配乐）和是否生成新音效。 |
+
+- 工具限制题数时，合并时长与画幅，并把配乐与音效作为一个声音选择，给出针对任务的完整组合，允许自由填写。工具不可用或用户看不到问答时，在聊天中一次给出同样的选项。
+- 异步问答提交后在本轮等待用户实际答复。等待期间可继续只读核对，收到完整答案后才开始制作、上传或发起生成。部分答复只补问缺项。建议选项、预选状态和等待超时都不算答复。审计已完成的任务不触发新片问答。
+- 开工后将确认结果写入任务的 `02-work/intake.json` 和 brief。记录 `confirmed`、`backgroundMode`（`provided`、`camera` 或 `dreamina`）、`videoBackground`（是否授权生成视频底图）、`duration`（秒）、`ratio`，以及 `audio.musicProvided`、`audio.generateMusic`、`audio.generateSoundEffects` 三个布尔值。选择生成时记录对应镜头和素材来源，执行前另按当前即梦 CLI 的实际模型、报价与积分批准规则处理。新片默认交付 Studio Lite，问答中的素材生成决定和成片导出分别遵循各自的用户授权。
+
+## 动态参考与执行路线
+
+- 核对素材时，从题材和镜头动作提炼三到五个关键词，用 Studio Lite 的「动态参考」或 `python -m motionforge inspire --dynamic` 查 OpenMotion 案例。以项目参考原片和案例原片判断气质、镜头运动和剪辑完成度。动作示意用于拆解构图与节奏。选择前实际播放并观察画面变化，记录参考片段及可借鉴点。
+- 开工后把候选写入任务的 `02-work/动态参考候选.json`。在 brief 记录看过的案例、关键时间段，以及实际采用的构图、转场或节拍。没有合适案例时记下检索结果和选择依据。便于接手者用同一入口复查动态。
+- 用本地 MotionForge 负责工程、预览和交付。确有适合委派的批量工作时，用 `python -m motionforge dsh-check` 核验外部无头 DSH，并在 brief 记下实际执行路线。已有素材可直接进入本地合成。逐画板需要底图处理时，用 `python -m motionforge backgrounds` 读取已确认的方案、接入即梦或应用本地运镜。分镜提示词按视频导演提示词线路准备。遇到即梦要求积分批准时记录待确认状态，收到批准后复用原提交。
+
+## 默认交付
+
+- 制作完成后先验证当前任务在 Studio Lite 中可预览、播放和编辑，再向用户提供打开该任务的 Studio Lite 链接。服务未运行时用 `python -m motionforge studio <任务目录>/project` 启动。服务已运行时使用项目链接 `http://127.0.0.1:8765/?project=<任务目录名>`。
+- 只有用户明确要求 MP4 或 AE 时，才输出其指定格式。Studio Lite 的预览和交付无需渲染 MP4 或启动 After Effects。AE 交付须包含原生预合成，保留源工程中的分镜层级。扁平工程导出时使用「主画面」预合成，合成内保留可编辑图层。
+
+## 制作文件落盘
+
+| 位置 | 内容 |
+| --- | --- |
+| `01-ref/` | 本次制作留存的原始设计稿、参考素材和参考片 |
+| `02-work/` | 提示词、分镜、辅助脚本、中间产物和候选稿 |
+| `project/spec.json` | 可编辑工程的唯一事实源 |
+| `project/assets/` | 工程引用的图片、视频、音频和字体，使用相对 `project/` 的路径 |
+| `project/.cache/`、`tasks/_cache/` | 可重新生成的任务预览、代理文件和共享缓存 |
+| `04-deliver/` | 成片和验收报告，完整 AE 工程包放在 `04-deliver/after-effects/` |
+
+导入、生成、渲染和导出前，确认工具的下载、临时输出和最终路径都落在对应目录。需要显式指定 `-o`、`--frames` 或 `--json` 时传入任务内的路径。共享字体文件可以放在 `fonts/`，单任务引用的字体随 `project/assets/` 保存。仓库根目录留给软件源码和维护文件。
+
+制作任务及台账默认由 Git 忽略，归档到 `tasks/_archive/YYYY-MM/` 后也继续留在本机。`TASKS.md`、`tasks/_template/` 和两个验收样例的已跟踪文件用于维护仓库基线。制作收工前用 `git status --short --untracked-files=all` 检查是否有文件落到规定目录之外，版本提交只暂存这次有意修改的维护文件。任务的迁移或备份以完整任务目录为单位。
 
 - [本地快速开始](README.md)
 - [Phase 0 探针](probes/phase0/README.md)

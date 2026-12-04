@@ -2,6 +2,16 @@
 
 MotionForge 在 Windows 上用 `spec.json` 驱动 Skia 渲染、Studio Lite 和原生 After Effects 工程。项目使用 Python 3.11、FFmpeg 和浏览器原生模块，画布渲染、编码和验帧均在本地运行。
 
+## 制作任务与版本管理
+
+将 `Ws-Motion` 选为 Agent 工作区。Agent 按 [落盘规范](AGENTS.md#制作文件落盘) 在 `tasks/<YYYYMMDD-HHMM-slug>/` 为每项制作建目录，将需求、工程、素材和交付收在同一个任务下，并更新本机台账 `tasks/TASKS.local.md`。
+
+新片先核对资料，再在当前聊天调起一轮 [制作前选择题](AGENTS.md#制作前问答)，确认底图处理、时长、画幅、配乐和音效。用户提交选择后开始制作。
+
+制作任务默认交付可直接预览和编辑的 Studio Lite 项目链接。用户明确要求 MP4 或 AE 时，才从该项目导出对应文件。
+
+Git 默认忽略制作任务、本机台账和归档。仓库跟踪引擎源码、维护文档、空白模板和两个验收样例的基线文件。项目推送用于同步这些版本文件。任务换机或备份时复制整个任务目录与本机台账，需要保留任务时避开会删除忽略文件的 `git clean -x` 和 `git clean -X`。
+
 ## 启动
 
 在仓库根目录运行 PowerShell。FFmpeg 和 FFprobe 需能从 `PATH` 调用。
@@ -10,37 +20,78 @@ MotionForge 在 Windows 上用 `spec.json` 驱动 Skia 渲染、Studio Lite 和�
 $env:PYTHONUTF8 = '1'
 & 'C:/Users/A/AppData/Local/Programs/Python/Python311/python.exe' -m venv .venv
 & ./.venv/Scripts/python.exe -m pip install -e .
-& ./.venv/Scripts/python.exe scripts/make_golden.py
-& ./.venv/Scripts/python.exe -m motionforge studio tasks/golden/project
+$demo = 'tasks/20261204-0900-studio-demo'
+if (!(Test-Path -LiteralPath $demo)) {
+    Copy-Item -LiteralPath 'tasks/_template' -Destination $demo -Recurse
+    Copy-Item -LiteralPath 'tasks/golden/project/spec.json' -Destination "$demo/project/spec.json"
+}
+& ./.venv/Scripts/python.exe scripts/make_golden.py --assets "$demo/project/assets"
+& ./.venv/Scripts/python.exe -m motionforge studio "$demo/project"
 ```
 
-Studio 地址为 `http://127.0.0.1:8765`。在画布点选图层后可拖移、缩放和旋转，按 Shift 等比缩放。双击文字原地编辑，Ctrl+Enter 保存。时间轴支持拖动播放头、入出点和关键帧。空格启动或暂停带分轨音频的 RAM 预览。
+Studio 地址为 `http://127.0.0.1:8765`。左侧可折叠列表显示 `tasks/` 中的项目及归档，点击即可切换。可用 `http://127.0.0.1:8765/?project=<任务目录名>` 直接打开对应制作任务。在画布点选图层后可拖移、缩放和旋转，按 Shift 等比缩放。双击文字原地编辑，Ctrl+Enter 保存。时间轴支持拖动播放头、入出点和关键帧。空格启动或暂停带分轨音频的 RAM 预览。
+
+合成预览右上角可选 1/4、1/2 或清晰画质，长边上限分别为 480、960 和 1440 像素，默认使用 1/4。时间标尺的绿条标出当前画质已缓存的区段。首批画面缓冲后即可播放，后续帧随播放补充。暂停或拖动播放头停手后恢复全分辨率画面。
 
 ## 本地 CLI
 
 ```powershell
 $py = './.venv/Scripts/python.exe'
-& $py -m motionforge validate tasks/golden/project
-& $py -m motionforge render tasks/golden/project --format mp4
-& $py -m motionforge render tasks/golden/project --format mov
-& $py -m motionforge render tasks/golden/project --format webm
-& $py -m motionforge verify tasks/golden/04-deliver/motion.mp4 --project tasks/golden/project
-& $py -m motionforge export-ae tasks/golden/project --verify
+$demo = 'tasks/20261204-0900-studio-demo'
+& $py -m motionforge validate "$demo/project"
+& $py -m motionforge snapshot "$demo/project" -o "$demo/project/.cache/preview.png"
+& $py -m motionforge studio "$demo/project"
 & $py -m motionforge inspire --query '地图 科技' --top 5
 ```
 
-AE 脚本模式在空闲的独立本机 After Effects 进程中启动。默认优先 AE 2025，可用 `MOTIONFORGE_AE_SUPPORT` 指向该安装的 `Support Files`。导出包在任务的 `04-deliver/after-effects/`，内含 AEP、同目录素材、原生图层审计及可选八点实拍报告。
+### 按需导出
+
+在 Studio Lite 选定格式并点击「导出」，或按需要运行相应命令。
+
+```powershell
+& $py -m motionforge render "$demo/project" --format mp4
+& $py -m motionforge render "$demo/project" --format mov
+& $py -m motionforge render "$demo/project" --format webm
+& $py -m motionforge verify "$demo/04-deliver/motion.mp4" --project "$demo/project" --json "$demo/04-deliver/motion.verify.json"
+& $py -m motionforge export-ae "$demo/project" --verify
+```
+
+AE 脚本模式在空闲的独立本机 After Effects 进程中启动。默认优先 AE 2025，可用 `MOTIONFORGE_AE_SUPPORT` 指向该安装的 `Support Files`。导出保留源工程的原生预合成，扁平工程的画面图层放入可编辑的「主画面」预合成。导出包在任务的 `04-deliver/after-effects/`，内含 AEP、同目录素材、原生图层审计及可选八点实拍报告。
 
 ## 资料迁移和片级批导
 
+### 动态参考
+
+在 Studio Lite 顶栏打开「动态参考」，用题材、构图和镜头动作搜索。页面优先提供任务 `01-ref/` 内的视频和 OpenMotion 案例原片，动作示意另有独立播放和时间滑杆。原片以来源媒体流播放，动作示意从本机 OpenMotion 只读素材库加载。
+
 ```powershell
-& $py -m motionforge extract ai 'D:/design/slides.ai' --pages-spec 'D:/design/extracted/pages.spec.json' --animate -o tasks/slides
-& $py -m motionforge extract pdf 'D:/design/poster.pdf' --page 1 --width 1440 -o tasks/poster/project
-& $py -m motionforge extract psd 'D:/design/poster.psd' -o tasks/poster/02-work
-& $py -m motionforge batch tasks/slides tasks/poster/project --workers 3 -o tasks/poster/04-deliver/batch
+$task = 'tasks/20261204-0900-studio-demo'
+& $py -m motionforge inspire --query '建筑 地产 室内 镜头 横移' --dynamic --top 4 --json "$task/02-work/动态参考候选.json"
+& $py -m motionforge dsh-check
 ```
 
-PDF 兼容的 `.ai` 可直接从内嵌画板提取。有旧 `pages.spec.json` 时可一并迁移实测文字坐标、可用的分层图形与字体。PDF 工程保存矩阵与字形轨迹，复杂绘制保留为底图与原始文字墨迹，改字继续使用原行起点及完整字体回退。旧输入路径按只读使用。
+观看后在任务 brief 记下可复查的案例时间段与实际借鉴点。DSH 检查用于确认外部工作进程能运行 headless profile。`dsh-check --smoke` 可另行验证已配置模型的实际应答，制作时记录实际分工。
+
+### 逐画板底图
+
+逐画板底图命令使用包含 `pNN/spec.json` 的工程目录。开工记录的 `shots` 按画板编号设置 `static`、`camera` 或 `generate`，生成镜头还需要 `prompt`。使用即梦时，`--gfx` 指向含 `pNN/bg_pure.png` 和 `pNN/gfx.json` 的分层素材目录。待确认积分会记录在报告中，获批后将该镜的 `creditCeiling` 写入方案并用相同工作目录续跑。成功素材回写工程，未取得生成素材的镜头可用本地运镜预览。
+
+```powershell
+& $py -m motionforge backgrounds "$task/02-work/artboards" --approval "$task/02-work/intake.json" --work "$task/02-work" --gfx "$task/02-work/gfx"
+```
+
+### 导入与批导
+
+```powershell
+$slides = 'tasks/20261204-1000-slides'
+$poster = 'tasks/20261204-1010-poster'
+& $py -m motionforge extract ai 'D:/design/slides.ai' --pages-spec 'D:/design/extracted/pages.spec.json' --page 1 --animate -o "$slides/project"
+& $py -m motionforge extract pdf 'D:/design/poster.pdf' --page 1 --width 1440 -o "$poster/project"
+& $py -m motionforge extract psd 'D:/design/poster.psd' -o "$poster/02-work"
+& $py -m motionforge batch "$slides/project" "$poster/project" --workers 3 -o "$poster/04-deliver/batch"
+```
+
+示例路径使用各自的任务目录。从任务模板初始化后，逐页提取到对应任务的 `project/`。PDF 兼容的 `.ai` 可直接从内嵌画板提取。有旧 `pages.spec.json` 时可一并迁移实测文字坐标、可用的分层图形与字体。PDF 工程保存矩阵与字形轨迹，复杂绘制保留为底图与原始文字墨迹，改字继续使用原行起点及完整字体回退。旧输入路径按只读使用。
 
 ## 工作区验收
 

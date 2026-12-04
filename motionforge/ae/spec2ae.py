@@ -342,21 +342,25 @@ class Compiler:
             str(channel) for channel in bytes.fromhex(self.project.meta.backgroundColor[1:7])) + ")"
         main = self.project.compositions["main"]
         target = self.project.meta.renderCanvas
-        letterboxed = (target.width, target.height) != (main.width, main.height)
-        root = "__motionforge_output" if letterboxed else "main"
+        flat = not any(layer.type == "precomp" and layer.enabled and layer.aeFallback is None for layer in main.layers)
+        wrapped = flat or (target.width, target.height) != (main.width, main.height)
+        root = "__motionforge_output" if wrapped else "main"
+        while wrapped and root in self.project.compositions:
+            root += "_"
         for cid, comp in self.project.compositions.items():
             nodes = []
             layers = [record for layer in comp.layers if (record := self.layer(layer, comp, nodes)) is not None]
             filename = "comp/" + hashlib.sha256(cid.encode("utf-8")).hexdigest()[:20] + ".json"
             atomic_json(self.output / filename, {"layers": layers, "nodes": nodes, "clips": []}, ascii_only=True)
-            comp_records.append({"cid": cid, "label": cid, "parent": cid != root, "file": filename,
+            label = "主画面" if flat and cid == "main" else cid
+            comp_records.append({"cid": cid, "label": label, "parent": cid != root, "file": filename,
                                  "w": comp.width, "h": comp.height, "frames": frame_count(comp.duration, self.fps),
                                  "bg": bg if cid == root else "rgba(0,0,0,0)"})
-        if letterboxed:
+        if wrapped:
             factor = min(target.width / main.width, target.height / main.height)
             fit = Transform(x=(target.width - main.width * factor) / 2, y=(target.height - main.height * factor) / 2,
                             scale=(factor * 100, factor * 100))
-            layer = {"t": "comp", "cid": "main", "k": "design", "label": "Design canvas", "collapse": True,
+            layer = {"t": "comp", "cid": "main", "k": "design", "label": "主画面" if flat else "Design canvas", "collapse": True,
                      "startF": 0, "inF": 0, "outF": frame_count(self.project.meta.duration, self.fps),
                      **transform_fields(fit, self.fps)}
             filename = "comp/output.json"

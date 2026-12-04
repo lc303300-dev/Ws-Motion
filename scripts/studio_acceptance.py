@@ -208,11 +208,28 @@ def edit_project(browser, spec, url, *, full):
     browser.wait("document.querySelector('#project-name').textContent.endsWith('热重载') && document.querySelector('#preview').dataset.revision==='6'")
     reload_ms = round((time.perf_counter() - started) * 1000, 2)
     browser.click(browser.point("#play"))
-    browser.wait("document.querySelector('#ram-status').textContent.includes('帧 · RAM 预览')", 25)
-    browser.wait(f"Number(document.querySelector('#preview').dataset.frame) > {ts + .15}", 5)
+    browser.wait("document.querySelector('#ram-status').textContent === 'RAM 预览播放中'", 25)
+    browser.wait(f"Number(document.querySelector('#preview').dataset.frame) > {ts + .15}"
+                 " && document.querySelector('#preview').dataset.scale === '0.25'", 5)
+    browser.wait("document.querySelector('.ram-cache-range')?.getBoundingClientRect().width > 0")
+    browser.js("""(() => {
+        const menu = document.querySelector('#preview-quality');
+        menu.value = 'half';
+        menu.dispatchEvent(new Event('change', {bubbles:true}));
+    })()""")
+    browser.wait(f"Number(document.querySelector('#preview').dataset.frame) > {ts + .15}"
+                 " && document.querySelector('#preview').dataset.scale === '0.5'"
+                 " && document.querySelector('.ram-cache-range')?.getBoundingClientRect().width > 0", 10)
     browser.click(browser.point("#play"))
+    browser.wait("document.querySelector('#preview').dataset.scale === '1'")
+    assert browser.js("Boolean(document.querySelector('.ram-cache-range'))")
+    changed["meta"]["title"] += " · 清缓存"
+    atomic_json(spec, changed)
+    browser.wait("document.querySelector('#preview').dataset.revision === '7'")
+    assert browser.js("!document.querySelector('.ram-cache-range')")
     report.update(pixelExact=same, externalReloadMs=reload_ms, rareGlyphFallback=True, undoRedo=True,
-                  ramPlayback=True, ws=ws_metrics(url, doc["meta"]["duration"]), browserErrors=browser.errors)
+                  ramPlayback=True, previewQualityAndCacheBar=True, ws=ws_metrics(url, doc["meta"]["duration"]),
+                  browserErrors=browser.errors)
     return report
 
 

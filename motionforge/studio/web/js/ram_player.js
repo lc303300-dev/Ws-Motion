@@ -1,3 +1,7 @@
+const CHUNK_FRAMES = 8;
+const MAX_BUFFER_FRAMES = 64;
+const MAX_BUFFER_BYTES = 64 * 1024 ** 2;
+
 export class RAMPlayer {
   constructor(paint, status, end) {
     this.paint = paint;
@@ -8,17 +12,41 @@ export class RAMPlayer {
     this.sources = [];
   }
 
-  begin(send, project, position) {
+  begin(send, project, position, quality) {
     this.stop();
-    const context = this.context ??= new AudioContext();
-    const resumed = context.resume();
     const fps = project.spec.meta.fps, duration = project.spec.meta.duration;
-    const start = Math.floor(position * fps) / fps;
-    const stop = Math.min(duration, start + 6);
-    const id = send({ cmd: "ram_preview", tStart: start, tEnd: stop, scale: .5 });
-    this.session = { id, start, stop, fps, bitmaps: new Map(), pending: [], project, stopRequested: false };
-    this.session.audio = resumed.then(() => this.audio(project)).catch(() => []);
-    this.status("正在缓冲…");
+    const end = Math.ceil(duration * fps - 1e-9);
+    const start = Math.min(end - 1, Math.max(0, Math.round(position * fps)));
+    const limits = project.previewQualities?.[quality];
+    let frameBudget = MAX_BUFFER_FRAMES;
+    if (limits) {
+      const { width, height } = project.spec.meta.renderCanvas;
+      const scale = Math.min(limits.scale, limits.maxEdge / Math.max(width, height));
+      const bytes = 4 * Math.max(1, Math.round(width * scale)) * Math.max(1, Math.round(height * scale));
+      frameBudget = Math.min(frameBudget, Math.floor(MAX_BUFFER_BYTES / bytes));
+    }
+    const capacity = Math.min(frameBudget, Math.max(CHUNK_FRAMES, Math.ceil(fps * 1.5)));
+    const preroll = Math.min(Math.ceil(fps * .75), Math.ceil(capacity / 2));
+    const chunkFrames = quality === "sharp" ? 4 : CHUNK_FRAMES;
+    const session = { send, fps, duration, end, capacity, preroll, chunkFrames, quality, position: start, available: start,
+      bitmaps: new Map(), request: null, clockStart: null, audio: null };
+    this.session = session;
+    this.status("正在缓冲预览…");
+    this.pump(session);
+    this.prepareAudio(project).then(audio => {
+      if (this.session !== session) return;
+      session.audio = audio;
+      this.playWhenReady(session);
+    });
+  }
+
+  async prepareAudio(project) {
+    if (!project.spec.audio?.tracks?.some(track => track.enabled !== false)) return [];
+    try {
+      const context = this.context ??= new AudioContext();
+      await context.resume();
+      return await this.audio(project);
+    } catch { return []; }
   }
 
   async audio(project) {
@@ -39,50 +67,89 @@ export class RAMPlayer {
     }))).filter(Boolean);
   }
 
+  pump(session) {
+    const start = session.available;
+    const stop = Math.min(session.end, start + session.chunkFrames, session.position + session.capacity);
+    if (session.request || start === stop) return;
+    if (stop - start < session.chunkFrames && stop < session.end && start - session.position > session.preroll) return;
+    const id = session.send({ cmd: "ram_preview", frameStart: start, frameEnd: stop, quality: session.quality });
+    session.request = { id, start, stop, pending: new Map() };
+  }
+
   accept(meta, blob) {
-    const session = this.session;
-    if (!session || session.id !== meta.requestId) return;
-    const index = Math.round((meta.t - session.start) * session.fps);
-    session.pending.push(createImageBitmap(blob).then(image => {
+    const session = this.session, batch = session?.request;
+    if (batch?.id !== meta.requestId) return;
+    const index = meta.frameIndex;
+    if (!Number.isInteger(index) || index < batch.start || index >= batch.stop || batch.pending.has(index)) {
+      this.fail("预览返回了无效帧");
+      return;
+    }
+    batch.pending.set(index, createImageBitmap(blob).then(image => {
       if (this.session !== session) image.close();
       else session.bitmaps.set(index, [image, meta]);
+    }).catch(error => {
+      if (this.session === session) this.fail(error.message);
     }));
-    if (index % 12 === 0) this.status(`正在缓冲 ${index + 1} 帧`);
   }
 
   async done(message) {
-    const session = this.session;
-    if (session?.id !== message.requestId) return;
-    try {
-      const [, audio] = await Promise.all([Promise.all(session.pending), session.audio]);
-      if (session !== this.session) return;
-      this.status(`${session.bitmaps.size} 帧 · RAM 预览`);
-      const start = this.context.currentTime + .06;
-      session.audioStart = start;
-      this.schedule(audio, start, session.start, session.stop);
-      const tick = () => {
-        if (session !== this.session) return;
-        const elapsed = this.context.currentTime - start;
-        if (elapsed >= session.stop - session.start) {
-          const final = session.stop >= session.project.spec.meta.duration ? session.start : session.stop;
-          this.stop();
-          this.end(final);
-          return;
-        }
-        const index = Math.max(0, Math.floor(elapsed * session.fps));
-        const frame = session.bitmaps.get(index);
-        if (frame && index !== session.lastIndex) {
-          session.lastIndex = index;
-          this.paint(...frame);
-        }
-        this.raf = requestAnimationFrame(tick);
-      };
-      this.raf = requestAnimationFrame(tick);
-    } catch (error) {
-      if (session !== this.session) return;
-      this.stop();
-      this.status(error.message);
+    const session = this.session, batch = session?.request;
+    if (batch?.id !== message.requestId) return;
+    if (batch.pending.size !== batch.stop - batch.start) {
+      this.fail("预览缓冲缺少帧");
+      return;
     }
+    await Promise.all(batch.pending.values());
+    if (this.session !== session) return;
+    session.available = batch.stop;
+    session.request = null;
+    this.playWhenReady(session);
+    this.pump(session);
+  }
+
+  playWhenReady(session) {
+    const queued = session.available - session.position;
+    if (session.clockStart !== null || session.audio === null
+        || queued < Math.min(session.preroll, session.end - session.position)) return;
+    const usingAudio = session.audio.length > 0 && this.context?.state === "running";
+    session.clock = usingAudio ? () => this.context.currentTime : () => performance.now() / 1000;
+    session.clockStart = session.clock() + (usingAudio ? .04 : 0);
+    session.playFrom = session.position;
+    if (usingAudio) {
+      try { this.schedule(session.audio, session.clockStart, session.playFrom / session.fps, session.duration); }
+      catch (error) { this.fail(error.message); return; }
+    }
+    this.status("RAM 预览播放中");
+    this.raf = requestAnimationFrame(() => this.tick(session));
+  }
+
+  tick(session) {
+    if (this.session !== session) return;
+    const elapsed = Math.max(0, session.clock() - session.clockStart);
+    const target = Math.min(session.end - 1, session.playFrom + Math.floor(elapsed * session.fps));
+    const index = Math.min(target, session.available - 1);
+    if (session.lastPainted !== index) {
+      this.paint(...session.bitmaps.get(index));
+      session.lastPainted = index;
+      for (let past = session.position; past < index; past++) {
+        session.bitmaps.get(past)[0].close();
+        session.bitmaps.delete(past);
+      }
+      session.position = index;
+      this.pump(session);
+    }
+    if (target >= session.available) {
+      this.stopAudio();
+      session.clockStart = null;
+      this.status("正在补充预览缓冲…");
+      return;
+    }
+    if (elapsed >= session.duration - session.playFrom / session.fps) {
+      this.stop();
+      this.end(index / session.fps);
+      return;
+    }
+    this.raf = requestAnimationFrame(() => this.tick(session));
   }
 
   schedule(tracks, start, from, to) {
@@ -115,10 +182,20 @@ export class RAMPlayer {
     }
   }
 
-  stop() {
-    cancelAnimationFrame(this.raf);
+  stopAudio() {
     for (const source of this.sources) source.stop();
     this.sources = [];
+  }
+
+  fail(message) {
+    const { position, fps } = this.session;
+    this.stop();
+    this.end(position / fps, message);
+  }
+
+  stop() {
+    cancelAnimationFrame(this.raf);
+    this.stopAudio();
     if (this.session) for (const [image] of this.session.bitmaps.values()) image.close();
     this.session = null;
     this.status("");
