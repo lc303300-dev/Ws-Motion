@@ -1,9 +1,9 @@
 # MotionForge 工作区
 
-项目根目录为本仓库。施工顺序和验收标准以用户提供的[架构蓝图](<C:/Users/A/.gemini/antigravity/brain/93b99a63-da60-4dae-ade2-c31e6e6ca1ec/architecture_blueprint.md>)为准，先完整阅读第 0 节。
+项目根目录为本仓库。施工顺序和验收标准以用户提供的架构蓝图 `architecture_blueprint.md` 为准，先完整阅读第 0 节。换机后使用维护者提供的可访问副本。
 
 - 使用 Python 3.11 和原生零构建网页。After Effects 原生构建使用 ExtendScript，调度与验帧使用 Python。项目无 Node.js/npm 依赖。
-- `F:/LiuCan/AI/DSH/openmotion-suite/OpenMotionWork` 与 `F:/LiuCan/AI/DSH/openmotion-suite/OpenMotion` 是只读来源。所有新代码、缓存、迁移副本和产物写入本工作区。执行旧脚本前先迁移所需代码并检查其输出目录。
+- `OpenMotionWork` 与 `OpenMotion` 是只读来源。按 [README](README.md) 配置本机素材库路径。所有新代码、缓存、迁移副本和产物写入本工作区。执行旧脚本前先迁移所需代码并检查其输出目录。
 - PowerShell 中多行 Python 写入 `.py` 后执行。文本文件与文本子进程 I/O 显式使用 UTF-8，禁止用 PowerShell 管道改写中文文件。二进制媒体使用原始字节读写。
 
 ## 任务与接力

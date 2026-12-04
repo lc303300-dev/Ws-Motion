@@ -1,6 +1,6 @@
 # MotionForge Phase 0 实测
 
-2026-12-04 在 `F:\LiuCan\AI\CK\Ws-Motion` 执行。四个本机探针均通过，当前检查点为 Phase 0 问答。旧工作区素材仅用于只读取样。
+2026-12-04 从工作区根目录执行。四个本机探针均通过，当前检查点为 Phase 0 问答。旧工作区素材仅用于只读取样。
 
 ## 环境建仓
 
@@ -52,11 +52,11 @@
 
 ```powershell
 $env:PYTHONUTF8 = '1'
-& 'C:/Users/A/AppData/Local/Programs/Python/Python311/python.exe' -m venv .venv
+py -3.11 -m venv .venv
 & ./.venv/Scripts/python.exe -m pip install -e .
 & ./.venv/Scripts/python.exe -m pip check
 & ./.venv/Scripts/python.exe probes/phase0/probe_a_text.py
-$seedanceClip = 'F:/LiuCan/AI/DSH/openmotion-suite/OpenMotionWork/tasks/20261204-0342-shishan-caption-motion/03-work/pipeline/video-backgrounds/p04.mp4'
+$seedanceClip = Read-Host '输入本机 Seedance 参考片的完整路径'
 & ./.venv/Scripts/python.exe probes/phase0/probe_b_pyav.py $seedanceClip
 & ./.venv/Scripts/python.exe probes/phase0/probe_c_ffmpeg.py
 & ./.venv/Scripts/python.exe probes/phase0/probe_d_ae.py

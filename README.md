@@ -80,7 +80,7 @@ AE 脚本模式在空闲的独立本机 After Effects 进程中启动。默认�
 
 ### 动态参考
 
-文本配方与分镜索引随仓库交付。换机后如需检索本地案例原片和动态示意，从维护者处恢复 OpenMotion 只读素材库，并在启动客户端或 CLI 前把 `OPENMOTION_CATALOG` 设为该素材库的 `library/templates/catalog` 绝对路径。OpenMotionWork 是旧资产迁移来源，按需恢复为只读副本。维护工作另需从维护者处取得 [AGENTS.md](AGENTS.md) 所引用的架构蓝图并在本机更新引用路径。
+文本配方与分镜索引随仓库交付。换机后如需检索本地案例原片和动态示意，从维护者处恢复 OpenMotion 只读素材库，并在启动客户端或 CLI 前把 `OPENMOTION_CATALOG` 设为该素材库的 `library/templates/catalog` 绝对路径。重建索引时，向 `scripts/ingest_openmotion_knowledge.py` 传入 `--source`，指向该素材库的 `library` 目录。OpenMotionWork 是旧资产迁移来源，按需恢复为只读副本。维护工作另需从维护者处取得 [AGENTS.md](AGENTS.md) 所述的架构蓝图。
 
 在 Studio Lite 顶栏打开「动态参考」，用题材、构图和镜头动作搜索。页面优先提供任务 `01-ref/` 内的视频和 OpenMotion 案例原片，动作示意另有独立播放和时间滑杆。原片以来源媒体流播放，动作示意从本机 OpenMotion 只读素材库加载。
 

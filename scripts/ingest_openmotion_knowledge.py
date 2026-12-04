@@ -11,7 +11,6 @@ from motionforge.io import atomic_text
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = Path("F:/LiuCan/AI/DSH/openmotion-suite/OpenMotion/library")
 ROUTING = re.compile(r"openmotion[_.-](?:media|assets|project|tool)|\b(?:MCP|GSAP|DOM|HTML|CSS|JSON-RPC|npm)\b", re.I)
 WEB_LINK = re.compile(r"!?\[([^\]]*)\]\((?:https?://|/|\.).*?\)|https?://[^\s)\]>]+")
 
@@ -168,7 +167,7 @@ def ingest(source, output):
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("--source", type=Path, default=SOURCE)
+    cli.add_argument("--source", type=Path, required=True, help="Path to the read-only OpenMotion library directory")
     cli.add_argument("--output", type=Path, default=ROOT / "knowledge")
     args = cli.parse_args()
     print(json.dumps(ingest(args.source, args.output), ensure_ascii=False, indent=2))

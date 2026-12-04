@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 
 ROOT = Path(__file__).resolve().parents[1] / "knowledge"
-CATALOG = Path(os.environ.get("OPENMOTION_CATALOG", "F:/LiuCan/AI/DSH/openmotion-suite/OpenMotion/library/templates/catalog"))
+CATALOG = os.environ.get("OPENMOTION_CATALOG")
 CASE_ID = re.compile(r"motion-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 SYNONYMS = {"地图": ("map", "cartography", "地铁", "轨道", "地理", "地标", "线路", "路线"),
             "科技": ("tech", "technology", "科技感", "数字", "数据", "future", "futuristic"),
@@ -37,9 +37,9 @@ def has(word, value):
 
 
 def case_asset(case, name, catalog=CATALOG):
-    if CASE_ID.fullmatch(case) is None:
+    if not catalog or CASE_ID.fullmatch(case) is None:
         return None
-    root = catalog.resolve()
+    root = Path(catalog).expanduser().resolve()
     directory = (root / case / "source").resolve()
     path = (directory / name).resolve()
     if directory.is_relative_to(root) and path.is_relative_to(directory) and path.is_file():

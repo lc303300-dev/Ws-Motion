@@ -1,6 +1,6 @@
 # MotionForge 本机验收 · 2026-12-04
 
-工作区根目录 `F:\LiuCan\AI\CK\Ws-Motion`。环境为 Windows、Python 3.11.9、FFmpeg 9.0-full 和 After Effects 25.6x101 中文版。
+验收从工作区根目录执行。环境为 Windows、Python 3.11.9、FFmpeg 9.0-full 和 After Effects 25.6x101 中文版。
 
 ## Phase 1 · 协议、渲染与质检
 
