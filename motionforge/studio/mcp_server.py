@@ -1,9 +1,9 @@
 """Stdio MCP server exposing windowless MotionForge Studio Lite lifecycle tools."""
 
+import importlib
 import json
 import os
 import sys
-import threading
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -11,8 +11,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 os.chdir(ROOT)
 
-from motionforge.__main__ import _http_json, _port_open, _wait_port_closed, ensure_studio
-from motionforge.studio.server import TASKS, is_isolated_desktop, studio_signature, task_projects
+import motionforge.__main__ as mf_main
+import motionforge.studio.server as studio_server
 
 
 TOOLS = [
@@ -69,22 +69,24 @@ TOOLS = [
 
 
 def _call_tool(name: str, args: dict):
+    importlib.reload(studio_server)
+    importlib.reload(mf_main)
     port = int(args.get("port") or 8765)
     if name == "wsmotion_studio_start":
-        return ensure_studio(
+        return mf_main.ensure_studio(
             args.get("project"),
             port=port,
             replace=bool(args.get("replace", False)),
             detach=True,
         )
     if name == "wsmotion_studio_restart":
-        return ensure_studio(args.get("project"), port=port, replace=True, detach=True)
+        return mf_main.ensure_studio(args.get("project"), port=port, replace=True, detach=True)
     if name == "wsmotion_studio_status":
-        running = _port_open(port)
+        running = mf_main._port_open(port)
         health = None
         if running:
             try:
-                code, info = _http_json(f"http://127.0.0.1:{port}/api/health")
+                code, info = mf_main._http_json(f"http://127.0.0.1:{port}/api/health")
                 if code == 200:
                     health = info
             except OSError:
@@ -93,18 +95,18 @@ def _call_tool(name: str, args: dict):
             "running": running,
             "port": port,
             "health": health,
-            "currentSignature": studio_signature(),
-            "mcpIsolatedDesktop": is_isolated_desktop(),
-            "projects": sorted(task_projects(TASKS).keys(), reverse=True),
+            "currentSignature": studio_server.studio_signature(),
+            "mcpIsolatedDesktop": studio_server.is_isolated_desktop(),
+            "projects": sorted(studio_server.task_projects(studio_server.TASKS).keys(), reverse=True),
         }
     if name == "wsmotion_studio_stop":
-        if not _port_open(port):
+        if not mf_main._port_open(port):
             return {"stopped": False, "reason": "not running"}
         try:
-            _http_json(f"http://127.0.0.1:{port}/api/shutdown", method="POST")
+            mf_main._http_json(f"http://127.0.0.1:{port}/api/shutdown", method="POST")
         except OSError:
             pass
-        closed = _wait_port_closed(port, 4.0)
+        closed = mf_main._wait_port_closed(port, 4.0)
         return {"stopped": closed, "port": port}
     raise ValueError(f"Unknown tool: {name}")
 
@@ -115,17 +117,7 @@ def _send(payload: dict):
     sys.stdout.buffer.flush()
 
 
-def _autostart():
-    if os.environ.get("WSMOTION_MCP_NO_AUTOSTART") == "1":
-        return
-    try:
-        ensure_studio(detach=True)
-    except Exception as error:
-        print(f"wsmotion autostart: {error}", file=sys.stderr)
-
-
 def main():
-    bootstrapped = False
     for raw in sys.stdin.buffer:
         line = raw.decode("utf-8", errors="replace").strip()
         if not line:
@@ -137,12 +129,7 @@ def main():
         msg_id = msg.get("id")
         method = msg.get("method")
         params = msg.get("params") or {}
-        if method == "notifications/initialized":
-            if not bootstrapped:
-                bootstrapped = True
-                threading.Thread(target=_autostart, daemon=True).start()
-            continue
-        if msg_id is None:
+        if method == "notifications/initialized" or msg_id is None:
             continue
         try:
             if method == "initialize":

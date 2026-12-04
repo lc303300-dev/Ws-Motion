@@ -104,6 +104,14 @@ def list_exports(project_root: Path):
     return entries
 
 
+def has_console():
+    if sys.platform != "win32":
+        return bool(sys.stdout and getattr(sys.stdout, "isatty", lambda: False)())
+    import ctypes
+
+    return bool(ctypes.windll.kernel32.GetConsoleWindow())
+
+
 def is_isolated_desktop():
     if sys.platform != "win32":
         return False
@@ -420,7 +428,8 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
     def health():
         return {"service": "motionforge-studio", "pid": os.getpid(), "signature": signature,
                 "tasksRoot": str(tasks), "isolatedDesktop": is_isolated_desktop(),
-                "canRestart": restart is not None, "aeExportSupported": ae_export_supported()}
+                "hasConsole": has_console(), "canRestart": restart is not None,
+                "aeExportSupported": ae_export_supported()}
 
     @app.post("/api/shutdown")
     def stop_server():

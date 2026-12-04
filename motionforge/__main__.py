@@ -231,7 +231,7 @@ def ensure_studio(project=None, *, port: int = 8765, replace: bool = False, deta
     import time
     from urllib.parse import quote
 
-    from motionforge.studio.server import is_isolated_desktop, studio_signature
+    from motionforge.studio.server import has_console, is_isolated_desktop, studio_signature
 
     target, project_id, tasks_dir = resolve_studio_target(project)
     query = "" if project_id == "." else f"?project={quote(project_id, safe='')}"
@@ -246,10 +246,11 @@ def ensure_studio(project=None, *, port: int = 8765, replace: bool = False, deta
             same_code = info.get("signature") == studio_signature()
             same_tasks = Path(info.get("tasksRoot", "")).resolve() == tasks_dir.resolve()
             upgrade_from_sandbox = bool(info.get("isolatedDesktop")) and not is_isolated_desktop()
-            if same_code and same_tasks and not replace and not upgrade_from_sandbox:
+            upgrade_to_console = (info.get("hasConsole") is not True) and (detach or has_console())
+            if same_code and same_tasks and not replace and not upgrade_from_sandbox and not upgrade_to_console:
                 return {"action": "reused", "url": base_url, "projectId": project_id, "health": info}
             host_terminal_running = info.get("isolatedDesktop") is False
-            if host_terminal_running and is_isolated_desktop() and not replace:
+            if host_terminal_running and is_isolated_desktop() and not replace and not upgrade_to_console:
                 if info.get("canRestart") and same_tasks:
                     try:
                         _http_json(f"http://127.0.0.1:{port}/api/restart", method="POST")
@@ -295,28 +296,31 @@ def ensure_studio(project=None, *, port: int = 8765, replace: bool = False, deta
 
     exe = Path(sys.executable)
     if os.name == "nt":
-        pythonw = exe.with_name("pythonw.exe")
-        runner = str(pythonw if pythonw.is_file() else exe)
-        flags = subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
-        popen_options = {"creationflags": flags}
-    else:
-        runner = str(exe)
-        popen_options = {"start_new_session": True}
-    log_path = tasks_dir / "_cache" / "studio.log"
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    with log_path.open("a", encoding="utf-8") as log_file:
+        python_exe = exe.with_name("python.exe")
+        runner = str(python_exe if python_exe.is_file() else exe)
+        flags = subprocess.CREATE_NEW_CONSOLE | subprocess.CREATE_NEW_PROCESS_GROUP
         subprocess.Popen(
             [runner, "-m", "motionforge", "studio", str(target.parent), "--port", str(port)],
             cwd=str(Path(__file__).resolve().parents[1]),
-            stdin=subprocess.DEVNULL,
-            stdout=log_file,
-            stderr=subprocess.STDOUT,
+            creationflags=flags,
             close_fds=True,
-            **popen_options,
         )
+    else:
+        log_path = tasks_dir / "_cache" / "studio.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with log_path.open("a", encoding="utf-8") as log_file:
+            subprocess.Popen(
+                [str(exe), "-m", "motionforge", "studio", str(target.parent), "--port", str(port)],
+                cwd=str(Path(__file__).resolve().parents[1]),
+                stdin=subprocess.DEVNULL,
+                stdout=log_file,
+                stderr=subprocess.STDOUT,
+                close_fds=True,
+                start_new_session=True,
+            )
     health = _wait_health(port, 10.0)
     if health is None:
-        raise RuntimeError(f"Studio Lite 启动超时，请查看日志：{log_path}")
+        raise RuntimeError(f"Studio Lite 启动超时（端口 {port}）")
     return {"action": "started", "url": base_url, "projectId": project_id, "health": health}
 
 
@@ -336,7 +340,7 @@ def studio_command(args):
             return 1
         if result["action"] != "serve":
             labels = {
-                "started": "Studio Lite 已在无窗口后台启动",
+                "started": "Studio Lite 已在独立命令窗启动",
                 "reused": "Studio Lite 已在运行，直接复用",
                 "restarted": "Studio Lite 已在宿主机进程热更新并复用",
                 "reused_host": "Studio Lite 已在宿主机运行（保留桌面打开能力），当前直接复用",
@@ -348,10 +352,17 @@ def studio_command(args):
         target, _, _ = resolve_studio_target(args.project)
 
     if not args.serve and not is_isolated_desktop():
-        flags = subprocess.CREATE_NO_WINDOW if (os.name == "nt" and Path(sys.executable).name.lower() == "pythonw.exe") else 0
+        if os.name == "nt":
+            try:
+                import ctypes
+
+                ctypes.windll.kernel32.SetConsoleTitleW(f"MotionForge Studio Lite - http://127.0.0.1:{args.port}")
+            except Exception:
+                pass
+            print(f"MotionForge Studio Lite: http://127.0.0.1:{args.port}/ (按 Ctrl+C 或关闭此窗口即可退出)")
         while True:
             cmd = [sys.executable, "-m", "motionforge", "studio", str(target.parent), "--port", str(args.port), "--serve"]
-            proc = subprocess.run(cmd, creationflags=flags)
+            proc = subprocess.run(cmd)
             if proc.returncode != RESTART_EXIT_CODE:
                 return proc.returncode
             _wait_port_closed(args.port, 4.0)
