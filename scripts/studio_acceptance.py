@@ -241,8 +241,15 @@ def main():
     args = cli.parse_args()
     cache = BASE / "tasks/_cache"
     cache.mkdir(parents=True, exist_ok=True)
-    candidates = [Path(os.environ.get("ProgramFiles(x86)", "C:/Program Files (x86)")) / "Microsoft/Edge/Application/msedge.exe",
-                  Path(os.environ["ProgramFiles"]) / "Google/Chrome/Application/chrome.exe"]
+    if sys.platform == "win32":
+        candidates = [Path(os.environ.get("ProgramFiles(x86)", "C:/Program Files (x86)")) / "Microsoft/Edge/Application/msedge.exe",
+                      Path(os.environ["ProgramFiles"]) / "Google/Chrome/Application/chrome.exe"]
+    elif sys.platform == "darwin":
+        candidates = [Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+                      Path("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
+                      Path("/Applications/Chromium.app/Contents/MacOS/Chromium")]
+    else:
+        candidates = [Path("/usr/bin/google-chrome"), Path("/usr/bin/chromium"), Path("/usr/bin/microsoft-edge")]
     engine = next(path for path in candidates if path.is_file())
     with tempfile.TemporaryDirectory(dir=cache, prefix="studio-", ignore_cleanup_errors=True) as td:
         directory = Path(td)
@@ -259,10 +266,12 @@ def main():
             stack.callback(studio.wait, 10)
             stack.callback(studio.terminate)
             profile = directory / "edge"
+            edge_options = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "encoding": "utf-8"}
+            if os.name == "nt":
+                edge_options["creationflags"] = subprocess.CREATE_NO_WINDOW
             edge = subprocess.Popen([str(engine), "--headless=new", "--remote-debugging-port=0", f"--user-data-dir={profile}",
                                      "--disable-background-networking", "--no-first-run", "about:blank"],
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, encoding="utf-8",
-                                    creationflags=subprocess.CREATE_NO_WINDOW)
+                                    **edge_options)
             stack.callback(edge.wait, 10)
             stack.callback(edge.terminate)
             try:

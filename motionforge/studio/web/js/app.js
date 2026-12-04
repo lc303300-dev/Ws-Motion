@@ -285,7 +285,7 @@ function inlineEdit(id) {
   };
   textarea.addEventListener("blur", () => close(true));
   textarea.addEventListener("keydown", event => {
-    if (event.key === "Escape" || (event.key === "Enter" && event.ctrlKey)) {
+    if (event.key === "Escape" || (event.key === "Enter" && (event.ctrlKey || event.metaKey))) {
       event.preventDefault(); close(event.key !== "Escape");
     }
   });
@@ -313,6 +313,13 @@ function hydrate(data, message) {
   $("frame-rate").textContent = `${project.spec.meta.fps} fps`;
   $("undo").disabled = !data.canUndo;
   $("redo").disabled = !data.canRedo;
+  const aeOption = $("format").querySelector('option[value="ae"]');
+  if (aeOption) {
+    const supported = data.aeExportSupported !== false;
+    aeOption.hidden = !supported;
+    aeOption.disabled = !supported;
+    if (!supported && $("format").value === "ae") $("format").value = "";
+  }
   const dimensions = project.spec.meta.renderCanvas;
   $("resolution").options[0].textContent = `${dimensions.width} × ${dimensions.height}`;
   $("resolution").selectedIndex = 0;

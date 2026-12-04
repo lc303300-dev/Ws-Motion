@@ -25,6 +25,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import FileResponse
 from starlette.staticfiles import StaticFiles
 
+from motionforge.ae.runner import ae_export_supported
 from motionforge.core.font_registry import FontRegistry
 from motionforge.core.media_video import generate_proxy
 from motionforge.export.ffmpeg_pipe import FORMATS, frame_count, render_project
@@ -368,6 +369,7 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                 "spec": doc, "revision": revision, "canUndo": can_undo, "canRedo": can_redo,
                 "fontWarnings": FontRegistry(project, item.root).warnings(), "assets": metadata, "externalError": external_error,
                 "exports": list_exports(item.root),
+                "aeExportSupported": ae_export_supported(),
                 "previewQualities": {mode: {"scale": ratio, "maxEdge": edge}
                                      for mode, (ratio, edge, _) in RAM_QUALITIES.items()}}
 
@@ -418,7 +420,7 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
     def health():
         return {"service": "motionforge-studio", "pid": os.getpid(), "signature": signature,
                 "tasksRoot": str(tasks), "isolatedDesktop": is_isolated_desktop(),
-                "canRestart": restart is not None}
+                "canRestart": restart is not None, "aeExportSupported": ae_export_supported()}
 
     @app.post("/api/shutdown")
     def stop_server():
@@ -576,6 +578,8 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
             raise HTTPException(409, "Refresh before exporting an older project revision.")
         if body.format not in FORMATS and body.format != "ae":
             raise HTTPException(422, "Unsupported format")
+        if body.format == "ae" and not ae_export_supported():
+            raise HTTPException(422, "After Effects 原生导出暂仅支持 Windows，Mac 端已禁用此功能")
         job_id = uuid4().hex
         with job_lock:
             jobs[job_id] = {"status": "queued", "format": body.format, "revision": revision, "jobId": job_id,

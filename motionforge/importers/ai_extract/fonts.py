@@ -30,10 +30,24 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 WORKSPACE = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 INDEX_PATH = os.path.join(WORKSPACE, "tasks", "_cache", "fonts", "index.json")
 
-DEFAULT_FONT_DIRS = [
-    os.path.expandvars(r"%LOCALAPPDATA%\Microsoft\Windows\Fonts"),
-    r"C:\Windows\Fonts",
-]
+if sys.platform == "win32":
+    DEFAULT_FONT_DIRS = [
+        os.path.expandvars(r"%LOCALAPPDATA%\Microsoft\Windows\Fonts"),
+        r"C:\Windows\Fonts",
+    ]
+elif sys.platform == "darwin":
+    DEFAULT_FONT_DIRS = [
+        os.path.expanduser("~/Library/Fonts"),
+        "/Library/Fonts",
+        "/System/Library/Fonts",
+        "/System/Library/Fonts/Supplemental",
+    ]
+else:
+    DEFAULT_FONT_DIRS = [
+        os.path.expanduser("~/.local/share/fonts"),
+        "/usr/local/share/fonts",
+        "/usr/share/fonts",
+    ]
 
 # 「想要的字重」→ CSS 数值（可变字体再按 fvar 区间钳位）
 WANT_WEIGHT_CSS = {
@@ -71,9 +85,15 @@ def _norm(s):
 def _font_files(d):
     out = []
     try:
-        for f in os.listdir(d):
-            if f.lower().endswith((".otf", ".ttf", ".ttc")):
-                out.append(os.path.join(d, f))
+        if os.name == "nt":
+            for f in os.listdir(d):
+                if f.lower().endswith((".otf", ".ttf", ".ttc")):
+                    out.append(os.path.join(d, f))
+        else:
+            for root, _, files in os.walk(d):
+                for f in sorted(files):
+                    if f.lower().endswith((".otf", ".ttf", ".ttc", ".otc")):
+                        out.append(os.path.join(root, f))
     except OSError:
         pass
     return out

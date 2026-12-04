@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import sys
 import tempfile
 import unicodedata
 from dataclasses import dataclass
@@ -19,6 +20,17 @@ from motionforge.schema.project import FontSpec, Project, resolve_asset
 WEIGHT_AXIS = int.from_bytes(b"wght", "big")
 ROOT = Path(__file__).resolve().parents[2]
 WINDOWS_FONTS = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts"
+FONT_SUFFIXES = {".ttf", ".otf", ".ttc", ".otc"}
+MACOS_FONT_DIRS = (
+    Path.home() / "Library/Fonts",
+    Path("/Library/Fonts"),
+    Path("/System/Library/Fonts"),
+)
+LINUX_FONT_DIRS = (
+    Path.home() / ".local/share/fonts",
+    Path("/usr/local/share/fonts"),
+    Path("/usr/share/fonts"),
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,23 +58,44 @@ def is_drawable(char):
         0xFE00 <= ord(char) <= 0xFE0F or 0xE0100 <= ord(char) <= 0xE01EF)
 
 
+def _discover_font_files() -> list[Path]:
+    if os.name == "nt":
+        import winreg
+
+        directories = set()
+        key = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts"
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as registry:
+            count = winreg.QueryInfoKey(registry)[1]
+            for position in range(count):
+                _, filename, _ = winreg.EnumValue(registry, position)
+                if isinstance(filename, str):
+                    path = WINDOWS_FONTS / filename
+                    if path.suffix.lower() in FONT_SUFFIXES and path.is_file():
+                        directories.add(path)
+        return sorted(directories)
+
+    roots = MACOS_FONT_DIRS if sys.platform == "darwin" else LINUX_FONT_DIRS
+    found: list[Path] = []
+    seen: set[Path] = set()
+    for root in roots:
+        if not root.is_dir():
+            continue
+        try:
+            candidates = sorted(root.rglob("*"))
+        except OSError:
+            continue
+        for path in candidates:
+            if path.is_file() and path.suffix.lower() in FONT_SUFFIXES and path not in seen:
+                seen.add(path)
+                found.append(path)
+    return found
+
+
 @lru_cache(maxsize=1)
 def installed_fonts() -> dict[str, Face]:
-    """Index faces registered for all Windows users by family and PostScript name."""
-    import winreg
-
-    directories = set()
-    key = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts"
-    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as registry:
-        count = winreg.QueryInfoKey(registry)[1]
-        for position in range(count):
-            _, filename, _ = winreg.EnumValue(registry, position)
-            if isinstance(filename, str):
-                path = WINDOWS_FONTS / filename
-                if path.suffix.lower() in {".ttf", ".otf", ".ttc", ".otc"} and path.is_file():
-                    directories.add(path)
+    """Index system-installed font faces by family and PostScript name."""
     result, base_families = {}, {}
-    for path in sorted(directories):
+    for path in _discover_font_files():
         try:
             if path.suffix.lower() in {".ttc", ".otc"}:
                 collection = TTCollection(path, lazy=True)
@@ -149,7 +182,11 @@ class FontRegistry:
             path = (WINDOWS_FONTS / entry["systemFile"] if "systemFile" in entry else self.directory / entry["file"])
             if path.is_file():
                 return Face(path, entry.get("faceIndex", 0), entry.get("aePostScriptName"))
-        return installed_fonts().get(name.casefold()) if os.name == "nt" else None
+            if entry.get("aePostScriptName"):
+                found = installed_fonts().get(entry["aePostScriptName"].casefold())
+                if found is not None:
+                    return found
+        return installed_fonts().get(name.casefold())
 
     def full_face(self, entry: FontSpec) -> Face | None:
         if entry.file:
@@ -168,9 +205,14 @@ class FontRegistry:
         subset_missing = wanted - font_info(subset)[0] if subset else set()
         use_full = bool(full and (prefer_full or subset_missing or subset is None))
         first = full if use_full else subset
+        fallback_names = (
+            ("Noto Sans SC", "PingFang SC", "Hiragino Sans GB", "Songti SC", "STHeiti", "Arial Unicode MS", "Arial", "Helvetica")
+            if sys.platform == "darwin"
+            else ("Noto Sans SC", "Microsoft YaHei", "SimSun", "Arial")
+        )
         faces = list(dict.fromkeys(candidate for candidate in (
-            first, *(self.lookup(name) for name in entry.fallbacks), self.lookup("Noto Sans SC"),
-            self.lookup("Microsoft YaHei"), self.lookup("SimSun"), self.lookup("Arial"),
+            first, *(self.lookup(name) for name in entry.fallbacks),
+            *(self.lookup(name) for name in fallback_names),
         ) if candidate))
         if not faces:
             raise ValueError(f"fonts.{font_id}: no usable local font for {entry.family}")

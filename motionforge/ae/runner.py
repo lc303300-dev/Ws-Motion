@@ -4,6 +4,7 @@ import csv
 import json
 import os
 import subprocess
+import sys
 import time
 import uuid
 from contextlib import contextmanager
@@ -22,7 +23,18 @@ def capture(command, **options):
     return subprocess.run(command, encoding="utf-8", errors="replace", capture_output=True, **options)
 
 
+def ae_export_supported() -> bool:
+    """Native After Effects export is currently enabled on Windows only."""
+    return sys.platform == "win32"
+
+
+def ensure_ae_supported():
+    if not ae_export_supported():
+        raise RuntimeError("After Effects 原生导出暂仅支持 Windows，Mac 端已禁用此功能。")
+
+
 def resolve_ae(support_files: Path | None = None):
+    ensure_ae_supported()
     configured = os.environ.get("MOTIONFORGE_AE_SUPPORT")
     if support_files or configured:
         roots = [support_files or Path(configured)]
@@ -68,6 +80,7 @@ def delivery_directory(spec: Path):
 
 
 def build_project(spec: Path, *, inspect=False, compile_only=False, support_files=None, progress=None, project_override=None):
+    ensure_ae_supported()
     spec = spec.resolve(strict=True)
     output = delivery_directory(spec)
     project = project_override or load_project(spec)

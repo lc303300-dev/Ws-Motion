@@ -2,6 +2,7 @@
 
 import json
 import math
+import os
 import re
 import unicodedata
 from pathlib import Path
@@ -9,7 +10,7 @@ from urllib.parse import urlsplit
 
 
 ROOT = Path(__file__).resolve().parents[1] / "knowledge"
-CATALOG = Path("F:/LiuCan/AI/DSH/openmotion-suite/OpenMotion/library/templates/catalog")
+CATALOG = Path(os.environ.get("OPENMOTION_CATALOG", "F:/LiuCan/AI/DSH/openmotion-suite/OpenMotion/library/templates/catalog"))
 CASE_ID = re.compile(r"motion-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 SYNONYMS = {"地图": ("map", "cartography", "地铁", "轨道", "地理", "地标", "线路", "路线"),
             "科技": ("tech", "technology", "科技感", "数字", "数据", "future", "futuristic"),

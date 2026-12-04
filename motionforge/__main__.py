@@ -132,6 +132,20 @@ def _find_studio_pid(port):
         for line in res.stdout.splitlines():
             if line.strip().isdigit():
                 return int(line.strip())
+    else:
+        try:
+            res = subprocess.run(["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-t"],
+                                 capture_output=True, text=True, timeout=5)
+            for line in res.stdout.splitlines():
+                if not line.strip().isdigit():
+                    continue
+                pid = int(line.strip())
+                cmd = subprocess.run(["ps", "-p", str(pid), "-o", "command="],
+                                     capture_output=True, text=True, timeout=5).stdout
+                if "motionforge" in cmd and "studio" in cmd:
+                    return pid
+        except (OSError, subprocess.SubprocessError):
+            pass
     return None
 
 
@@ -284,9 +298,10 @@ def ensure_studio(project=None, *, port: int = 8765, replace: bool = False, deta
         pythonw = exe.with_name("pythonw.exe")
         runner = str(pythonw if pythonw.is_file() else exe)
         flags = subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+        popen_options = {"creationflags": flags}
     else:
         runner = str(exe)
-        flags = 0
+        popen_options = {"start_new_session": True}
     log_path = tasks_dir / "_cache" / "studio.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with log_path.open("a", encoding="utf-8") as log_file:
@@ -296,8 +311,8 @@ def ensure_studio(project=None, *, port: int = 8765, replace: bool = False, deta
             stdin=subprocess.DEVNULL,
             stdout=log_file,
             stderr=subprocess.STDOUT,
-            creationflags=flags,
             close_fds=True,
+            **popen_options,
         )
     health = _wait_health(port, 10.0)
     if health is None:
@@ -409,15 +424,21 @@ def backgrounds_command(args):
 
 
 def dsh_check_command(args):
-    install = Path(os.environ.get("DSH_HARNESS_DIR", "C:/Program Files/DSH NEXT"))
-    binary = install / "DSH NEXT.exe"
-    cli = install / "resources/app.asar/lib/desktop-cli.js"
+    if sys.platform == "darwin":
+        install = Path(os.environ.get("DSH_HARNESS_DIR", "/Applications/DSH NEXT.app"))
+        binary = install / "Contents/MacOS/DSH NEXT"
+        cli = install / "Contents/Resources/app.asar/lib/desktop-cli.js"
+    else:
+        install = Path(os.environ.get("DSH_HARNESS_DIR", "C:/Program Files/DSH NEXT"))
+        binary = install / "DSH NEXT.exe"
+        cli = install / "resources/app.asar/lib/desktop-cli.js"
     if not binary.is_file():
         raise ValueError("找不到 DSH NEXT，可用 DSH_HARNESS_DIR 指定安装目录")
     command = [str(binary), "--expose-internals", str(cli), "--profile", args.profile]
     env = {**os.environ, "ELECTRON_RUN_AS_NODE": "1", "OPENMOTION_TELEMETRY": "0"}
-    options = {"env": env, "capture_output": True, "encoding": "utf-8", "errors": "replace",
-               "creationflags": subprocess.CREATE_NO_WINDOW}
+    options = {"env": env, "capture_output": True, "encoding": "utf-8", "errors": "replace"}
+    if os.name == "nt":
+        options["creationflags"] = subprocess.CREATE_NO_WINDOW
     checked = subprocess.run([*command, "--help"], timeout=25, **options)
     available = checked.returncode == 0 and "--json" in checked.stdout and "--permission-mode" in checked.stdout
     result = {"profile": args.profile, "headlessAvailable": available, "exitCode": checked.returncode}
