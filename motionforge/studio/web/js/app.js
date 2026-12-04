@@ -566,6 +566,8 @@ async function loadProjects() {
         await chain;
         location.assign(link.href);
       });
+      row.append(link);
+      if (!item.canDelete) return row;
       const del = document.createElement("button");
       del.type = "button";
       del.className = "project-delete";
@@ -577,7 +579,7 @@ async function loadProjects() {
         event.stopPropagation();
         confirmDeleteProject(item, active);
       });
-      row.append(link, del);
+      row.append(del);
       return row;
     }));
   } catch (error) {

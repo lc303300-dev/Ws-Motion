@@ -487,9 +487,16 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
         return FileResponse(path, headers={"Content-Security-Policy": policy, "Referrer-Policy": "no-referrer",
                                            "X-Content-Type-Options": "nosniff"})
 
+    def deletable_task_dir(path):
+        directory = (path.parent.parent if path.parent.name == "project" else path.parent).resolve()
+        if directory.is_relative_to(tasks) and directory != tasks and not directory.name.startswith("_"):
+            return directory
+        return None
+
     @app.get("/api/projects")
     def list_projects():
         paths = task_projects(tasks)
+        task_ids = set(paths)
         if initial.store.path.is_file():
             paths.setdefault(initial_id, initial.store.path)
         entries = []
@@ -503,7 +510,8 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
             except (OSError, ValueError, KeyError, TypeError):
                 title = name
             entries.append({"id": key, "title": title or name, "folder": name,
-                            "archived": key.startswith("_archive/")})
+                            "archived": key.startswith("_archive/"),
+                            "canDelete": key in task_ids and deletable_task_dir(path) is not None})
         return {"initial": initial_id, "projects": entries}
 
     @app.post("/api/projects/delete")
@@ -512,9 +520,11 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
         paths = task_projects(tasks)
         target_spec = paths.get(body.projectId)
         if target_spec is None:
+            if body.projectId == initial_id and initial.store.path.is_file():
+                raise HTTPException(403, "不能删除系统或受保护目录")
             raise HTTPException(404, "找不到要删除的项目")
-        task_dir = (target_spec.parent.parent if target_spec.parent.name == "project" else target_spec.parent).resolve()
-        if not task_dir.is_relative_to(tasks) or task_dir == tasks or task_dir.name.startswith("_"):
+        task_dir = deletable_task_dir(target_spec)
+        if task_dir is None:
             raise HTTPException(403, "不能删除系统或受保护目录")
         with job_lock:
             if any(job["projectId"] == body.projectId and job["status"] in {"queued", "rendering", "verifying"}

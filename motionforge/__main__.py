@@ -410,14 +410,13 @@ def ensure_studio(project=None, *, port: int = 8765, replace: bool = False, deta
 
     exe = Path(sys.executable)
     options = {}
+    env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
     if os.name == "nt":
         python_exe = exe.with_name("python.exe")
         if python_exe.is_file():
             exe = python_exe
-        startup = subprocess.STARTUPINFO()
-        startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-        startup.wShowWindow = subprocess.SW_HIDE
-        options.update(startupinfo=startup, creationflags=subprocess.CREATE_NEW_CONSOLE)
+        options["creationflags"] = subprocess.CREATE_NEW_CONSOLE
+        env["MOTIONFORGE_STUDIO_CONSOLE"] = "1"
     else:
         options["start_new_session"] = True
 
@@ -429,7 +428,7 @@ def ensure_studio(project=None, *, port: int = 8765, replace: bool = False, deta
             process = subprocess.Popen(
                 [str(exe), "-m", "motionforge", "studio", str(target), "--port", str(port)],
                 cwd=str(Path(__file__).resolve().parents[1]),
-                env={**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"},
+                env=env,
                 stdin=subprocess.DEVNULL,
                 stdout=log_file,
                 stderr=subprocess.STDOUT,
@@ -452,6 +451,26 @@ def ensure_studio(project=None, *, port: int = 8765, replace: bool = False, deta
     return {"action": "started", **details, "health": health, "logPath": str(log_path)}
 
 
+class StudioConsoleStream:
+    def __init__(self, log, console):
+        self.log = log
+        self.console = console
+
+    def write(self, text):
+        written = self.log.write(text)
+        self.log.flush()
+        self.console.write(text)
+        self.console.flush()
+        return written
+
+    def flush(self):
+        self.log.flush()
+        self.console.flush()
+
+    def isatty(self):
+        return self.console.isatty()
+
+
 def studio_command(args):
     import os
     import subprocess
@@ -460,6 +479,14 @@ def studio_command(args):
     from motionforge.studio.server import TASKS, create_app, is_isolated_desktop
 
     _ensure_stdio_log(TASKS)
+    if os.name == "nt" and os.environ.get("MOTIONFORGE_STUDIO_CONSOLE") == "1":
+        try:
+            console = open("CONOUT$", "w", encoding="utf-8")
+        except OSError:
+            pass  # The redirected log is still available without an attached console.
+        else:
+            sys.stdout = StudioConsoleStream(sys.stdout, console)
+            sys.stderr = StudioConsoleStream(sys.stderr, console)
     if not args.serve:
         try:
             result = ensure_studio(args.project, port=args.port, replace=args.replace, detach=args.detach)
@@ -663,7 +690,7 @@ def parser():
     studio.add_argument("project", nargs="?", help="Task ID, project directory, or spec.json path")
     studio.add_argument("--port", type=int, default=8765)
     studio.add_argument("--replace", action="store_true", help="Replace an existing Studio Lite instance on this port")
-    studio.add_argument("--detach", action="store_true", help="Start or reuse Studio Lite in windowless background mode and exit")
+    studio.add_argument("--detach", action="store_true", help="Start or reuse Studio Lite independently and exit")
     studio.add_argument("--serve", action="store_true", help=argparse.SUPPRESS)
     studio.set_defaults(handler=studio_command)
     extract = commands.add_parser("extract", help="Extract editable Illustrator, PDF or PSD data")
