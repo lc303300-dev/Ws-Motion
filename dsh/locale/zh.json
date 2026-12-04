@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Ws-Motion",
-    "description": "把 MotionForge 引擎作为本机 MCP 服务器接入，给 Agent 六个工具：校验工程的 spec.json、素材与字库覆盖；渲染带时间戳标注的 Skia 多帧拼图用于验帧（无需打开浏览器）；以及启动、热重启、查询、关闭承载人类编辑界面的 Studio Lite 后台服务。需要本机存在 Ws-Motion 仓库及其 Python 虚拟环境；连接为本地 stdio，不产生网络流量，除工具调用本身外不追加任何模型请求。关闭本包即移除全部六个工具。",
+    "description": "把 MotionForge 引擎作为本机 MCP 服务器接入，给 Agent 六个工具：校验工程的 spec.json、素材与字库覆盖；渲染带时间戳标注的 Skia 多帧拼图用于验帧（无需打开浏览器）；以及启动、热重启、查询、关闭承载人类编辑界面的 Studio Lite 后台服务。需要本机存在 Ws-Motion 仓库及其 Python 虚拟环境。本包不保存任何路径：启动时通过 WSMOTION_ROOT 或自身父目录定位仓库。连接为本地 stdio，不产生网络流量，除工具调用本身外不追加任何模型请求。关闭本包即移除全部六个工具。",
     "detail": "docs/DETAIL.zh.md"
   }
 }

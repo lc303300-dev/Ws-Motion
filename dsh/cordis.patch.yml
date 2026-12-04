@@ -1,33 +1,14 @@
-# wsmotion DSH 接入层：只做一件事——把 MotionForge 的 stdio MCP 服务器
-# 挂到 DSH 的工具面上，让 mcp__wsmotion__* 出现在所有会话里。
+# wsmotion DSH 接入层：把 MotionForge 的 stdio MCP 服务器挂到 DSH 工具面，
+# 让 mcp__wsmotion__* 出现在所有会话里。
 #
-# 为什么是 stdio：motionforge.studio.mcp_server 是本机 Python 进程，
-# 由仓库自己的 .venv 提供依赖（skia-python / PyMuPDF / fastapi 等），
-# 不监听端口，也不随包分发 Python 运行时。
+# 本 patch 不含绝对路径。仓库根目录与 Python 解释器由 index.js 在运行时推导：
+#   1. 环境变量 WSMOTION_ROOT
+#   2. 本包目录及其父目录中第一个含 motionforge/studio/mcp_server.py 的目录
 #
-# 路径说明：command 与 PYTHONPATH 必须指向本机仓库根目录。默认值与
-# scripts/configure_mcp.py 生成的 .mcp.json / .codex/config.toml 保持一致。
-# 换机后先运行 `python scripts/configure_mcp.py`，再把下面两处改成同一路径；
-# 或用 `!!js process.env.WSMOTION_ROOT` 从环境变量取。
+# 因为本包以 link 方式安装在 <仓库>/dsh，默认情况无需任何配置即可命中。
+# 把仓库整体挪走或改用非 link 安装时，设置 WSMOTION_ROOT 指向仓库根目录。
 #
-# 若 wsmotion 服务器不可用（虚拟环境缺失、依赖未装），
-# failOnStartupError: false 让 DSH 照常启动，只是不出现这 6 个工具。
+# 解释器优先取 <root>/.venv 下的 python，缺失时回退到 PATH 上的 python。
 - insert:
     - id: wsmotion-mcp
-      name: '@deepseek-ai/dsh-mcp-client'
-      config:
-        serverName: wsmotion
-        transport: stdio
-        command: 'D:/AI/CK/WsMotion/.venv/Scripts/python.exe'
-        args:
-          - '-m'
-          - 'motionforge.studio.mcp_server'
-        cwd: 'D:/AI/CK/WsMotion'
-        env:
-          PYTHONPATH: 'D:/AI/CK/WsMotion'
-          PYTHONIOENCODING: 'utf-8'
-        # 首次握手要导入 skia / fastapi，冷启动约 1–3 秒，给足预算。
-        startupTimeoutMs: 30000
-        # 拼图与渲染是同步阻塞调用，单次可能跑十几秒。
-        toolCallTimeoutMs: 120000
-        failOnStartupError: false
+      name: wsmotion-dsh

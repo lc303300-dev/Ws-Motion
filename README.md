@@ -40,7 +40,14 @@ MCP 配置按本机路径生成到 `.mcp.json`、`.codex/config.toml` 和 `.agen
 plugin_manager install_bundle  target: <仓库绝对路径>/dsh
 ```
 
-[`dsh/cordis.patch.yml`](dsh/cordis.patch.yml) 里的 `command` 与 `PYTHONPATH` 是绝对路径，换机后先跑 `scripts/configure_mcp.py`，再把这两处改成同一路径。MCP 服务器起不来时 bundle 仍正常加载，只是不出现那六个工具（`failOnStartupError: false`）。
+**包内不含任何绝对路径。** 仓库根目录与 Python 解释器由 [`dsh/index.js`](dsh/index.js) 在运行时推导：
+
+1. 环境变量 `WSMOTION_ROOT`（显式覆盖时使用）
+2. 本包目录及其各级父目录中第一个含 `motionforge/studio/mcp_server.py` 的目录
+
+因为本包以 link 方式安装在 `<仓库>/dsh`，父目录就是仓库根，**默认无需任何配置**。把仓库整体挪走或改用非 link 安装时，设置 `WSMOTION_ROOT` 指向新位置即可。解释器优先取 `<仓库>/.venv` 下的 python，缺失时回退到 `PATH` 上的 `python` 并记一条警告。
+
+找不到仓库根时只记一条可执行的诊断并跳过注册，不抛异常：DSH 照常启动，只是不出现那六个工具。
 
 DSH、Codex 和 Claude Code 三套入口可以并存：`.mcp.json`、`.codex/config.toml` 供各客户端直连，`dsh/` 供 DSH 走 bundle 安装。
 

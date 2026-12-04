@@ -1,14 +1,17 @@
 {
   "name": "wsmotion-dsh",
-  "version": "1.0.0",
-  "description": "DSH 接入层：把 MotionForge 的 wsmotion MCP 服务器（工程校验、Skia 关键帧拼图验帧、Studio Lite 后台服务）注册到 DeepSeek Harness，并随包分发 wsmotion-studio 技能。Python 引擎本身在仓库根目录，本包只做组合与分发。",
+  "version": "1.1.0",
+  "description": "DSH 接入层：把 MotionForge 的 wsmotion MCP 服务器（工程校验、Skia 关键帧拼图验帧、Studio Lite 后台服务）注册到 DeepSeek Harness，并随包分发 wsmotion-studio 技能。Python 引擎本身在仓库根目录，本包只做组合与分发，不含任何绝对路径。",
   "private": true,
   "type": "module",
+  "main": "./index.js",
   "exports": {
+    ".": "./index.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
   "files": [
+    "index.js",
     "cordis.patch.yml",
     "locale/*.json",
     "docs",
