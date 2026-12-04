@@ -14,20 +14,25 @@ Git 默认忽略制作任务、本机台账和归档。仓库跟踪引擎源码�
 
 ## 启动
 
-在仓库根目录运行 PowerShell。FFmpeg 和 FFprobe 需能从 `PATH` 调用。
+在仓库根目录运行 PowerShell。先用 Python Launcher 创建 Python 3.11 虚拟环境，再用版本库中的空白模板验收安装。
 
 ```powershell
 $env:PYTHONUTF8 = '1'
-& 'C:/Users/A/AppData/Local/Programs/Python/Python311/python.exe' -m venv .venv
-& ./.venv/Scripts/python.exe -m pip install -e .
-$demo = 'tasks/20261204-0900-studio-demo'
-if (!(Test-Path -LiteralPath $demo)) {
-    Copy-Item -LiteralPath 'tasks/_template' -Destination $demo -Recurse
-    Copy-Item -LiteralPath 'tasks/golden/project/spec.json' -Destination "$demo/project/spec.json"
-}
-& ./.venv/Scripts/python.exe scripts/make_golden.py --assets "$demo/project/assets"
-& ./.venv/Scripts/python.exe -m motionforge studio "$demo/project"
+py -3.11 -m venv .venv
+$py = './.venv/Scripts/python.exe'
+& $py -m pip install -e .
+& $py scripts/configure_mcp.py
+& $py -m motionforge validate tasks/_template/project
+& $py -m motionforge studio tasks/_template/project --detach
+Invoke-RestMethod 'http://127.0.0.1:8765/api/health'
+(Invoke-WebRequest 'http://127.0.0.1:8765/api/project').StatusCode
 ```
+
+MCP 配置按本机路径生成到 `.mcp.json`、`.codex/config.toml` 和 `.agents/plugins/wsmotion/mcp_config.json`。生成后重载已安装的本地插件或重启客户端，让客户端重新读取它实际使用的配置。换机时重新生成这三份文件。若配置脚本提示已有自定义 Codex 配置，按提示更新其中的 `wsmotion` 表后再运行脚本。
+
+默认端口是 `8765`。如果 Windows 排除了该端口或端口已被占用，先用 `netsh interface ipv4 show excludedportrange protocol=tcp` 和 `Get-NetTCPConnection -State Listen` 检查端口，再显式指定一个可用端口。例如 `./start-studio.bat tasks/_template/project --port 18765`，或向 MCP 启动工具传入 `port: 18765`。使用命令返回的实际 URL 访问 Studio 和两个验收接口。后台失败时检查错误中列出的子进程输出和 `tasks/_cache/studio-<端口>-*.log`。
+
+无参启动优先选最近的任务。换机时若选中缺素材的接力工程，启动错误会列出项目与素材路径，并给出显式启动空白模板的命令。接力验收须从原机复制完整任务目录，再对恢复后的工程运行 `validate`。
 
 macOS（需 Python 3.11 与 `brew install ffmpeg`；Mac 端暂禁用 After Effects 原生导出，其余预览、编辑、图片/视频导出功能均可用）：
 
@@ -44,9 +49,12 @@ Studio 地址为 `http://127.0.0.1:8765`。左侧可折叠列表显示 `tasks/` 
 
 ## 本地 CLI
 
+从仓库内的黄金样例规范复建含图片、视频和音频的验收工程。生成与导出前，用 `Get-Command ffmpeg,ffprobe` 确认两个程序都在客户端使用的 `PATH` 上。黄金样例的中文字族为微软雅黑（Microsoft YaHei），回退字族为 Noto Sans SC。
+
 ```powershell
 $py = './.venv/Scripts/python.exe'
-$demo = 'tasks/20261204-0900-studio-demo'
+$demo = 'tasks/golden'
+& $py scripts/make_golden.py
 & $py -m motionforge validate "$demo/project"
 & $py -m motionforge contact-sheet "$demo/project"
 & $py -m motionforge snapshot "$demo/project" -o "$demo/project/.cache/preview.png"
@@ -72,10 +80,12 @@ AE 脚本模式在空闲的独立本机 After Effects 进程中启动。默认�
 
 ### 动态参考
 
+文本配方与分镜索引随仓库交付。换机后如需检索本地案例原片和动态示意，从维护者处恢复 OpenMotion 只读素材库，并在启动客户端或 CLI 前把 `OPENMOTION_CATALOG` 设为该素材库的 `library/templates/catalog` 绝对路径。OpenMotionWork 是旧资产迁移来源，按需恢复为只读副本。维护工作另需从维护者处取得 [AGENTS.md](AGENTS.md) 所引用的架构蓝图并在本机更新引用路径。
+
 在 Studio Lite 顶栏打开「动态参考」，用题材、构图和镜头动作搜索。页面优先提供任务 `01-ref/` 内的视频和 OpenMotion 案例原片，动作示意另有独立播放和时间滑杆。原片以来源媒体流播放，动作示意从本机 OpenMotion 只读素材库加载。
 
 ```powershell
-$task = 'tasks/20261204-0900-studio-demo'
+$task = 'tasks/golden'
 & $py -m motionforge inspire --query '建筑 地产 室内 镜头 横移' --dynamic --top 4 --json "$task/02-work/动态参考候选.json"
 & $py -m motionforge dsh-check
 ```

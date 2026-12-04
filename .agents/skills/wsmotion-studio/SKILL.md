@@ -24,6 +24,6 @@ description: Agent-first MotionForge workflow via wsmotion MCP tools (or CLI): v
    - 优先调用 `wsmotion_studio_start`（传入可选 `project` 任务目录名）；未加载 MCP 时执行：
      - Windows：`.venv\Scripts\python.exe -m motionforge studio <任务目录>/project --detach`
      - macOS：`.venv/bin/python -m motionforge studio <任务目录>/project --detach`
-   - 工具或接口确认 `apiReady` / `/api/health` 正常后，直接把 `http://127.0.0.1:8765/?project=<任务目录名>` 交给用户；**不要派浏览器子代理去打开网页点击播放或拖拽。** 仅当修改 `motionforge/studio/web/` 前端界面代码时才允许用浏览器测试 Web 端。
+   - 工具或接口确认 `apiReady` / `/api/project` 正常后，直接把启动结果中的实际 URL 交给用户。默认端口受限时可用 MCP 的 `port` 或 CLI 的 `--port` 指定备用端口。**不要派浏览器子代理去打开网页点击播放或拖拽。** 仅当修改 `motionforge/studio/web/` 前端界面代码时才允许用浏览器测试 Web 端。
 3. **热重启与运维**：
    - 修改引擎或服务端源码后调用 `wsmotion_studio_restart`；查看状态或关闭服务调用 `wsmotion_studio_status` / `wsmotion_studio_stop`。

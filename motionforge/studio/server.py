@@ -427,7 +427,7 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
     @app.get("/api/health")
     def health():
         return {"service": "motionforge-studio", "pid": os.getpid(), "signature": signature,
-                "tasksRoot": str(tasks), "isolatedDesktop": is_isolated_desktop(),
+                "tasksRoot": str(tasks), "initialSpec": str(initial.store.path), "isolatedDesktop": is_isolated_desktop(),
                 "hasConsole": has_console(), "canRestart": restart is not None,
                 "aeExportSupported": ae_export_supported()}
 

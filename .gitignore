@@ -1,4 +1,7 @@
 /.venv/
+/.mcp.json
+/.codex/config.toml
+/.agents/plugins/wsmotion/mcp_config.json
 /probes/phase0/results/
 /fonts/*
 !/fonts/registry.json

@@ -113,7 +113,7 @@ TOOLS = [
 def _call_tool(name: str, args: dict):
     importlib.reload(studio_server)
     importlib.reload(mf_main)
-    port = int(args.get("port") or 8765)
+    port = int(args.get("port", 8765))
     if name == "wsmotion_project_validate":
         target, project_id, _ = mf_main.resolve_studio_target(args.get("project"))
         return {"projectId": project_id, **mf_main.validate_project(target)}
@@ -127,27 +127,21 @@ def _call_tool(name: str, args: dict):
             scale=float(args.get("scale") or 0.35),
         )
         return {"projectId": project_id, **result}
-    if name == "wsmotion_studio_start":
-        target, project_id, _ = mf_main.resolve_studio_target(args.get("project"))
-        validation = mf_main.validate_project(target)
+    if name in {"wsmotion_studio_start", "wsmotion_studio_restart"}:
         studio = mf_main.ensure_studio(
             args.get("project"),
             port=port,
-            replace=bool(args.get("replace", False)),
+            replace=name == "wsmotion_studio_restart" or bool(args.get("replace", False)),
             detach=True,
         )
+        base_url, separator, query = studio["url"].partition("?")
         api_ready = False
         try:
-            from urllib.parse import quote
-
-            query = "" if project_id == "." else f"?project={quote(project_id, safe='')}"
-            code, payload = mf_main._http_json(f"http://127.0.0.1:{port}/api/project{query}")
+            code, payload = mf_main._http_json(f"{base_url}api/project{separator}{query}")
             api_ready = code == 200 and isinstance(payload, dict) and "spec" in payload
         except OSError:
             pass
-        return {**studio, "apiReady": api_ready, "validation": validation}
-    if name == "wsmotion_studio_restart":
-        return mf_main.ensure_studio(args.get("project"), port=port, replace=True, detach=True)
+        return {**studio, "apiReady": api_ready}
     if name == "wsmotion_studio_status":
         running = mf_main._port_open(port)
         health = None
