@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Ws-Motion",
+    "description": "Runs the MotionForge engine as a local MCP server, giving the agent six tools: validate a project's spec.json, assets, and font coverage; render a labeled multi-timestamp Skia contact sheet for frame review without opening a browser; and start, restart, inspect, or stop the background Studio Lite server that serves the human editing UI. Requires the Ws-Motion repository and its Python virtual environment on this machine; the connection is local stdio with no network traffic and no model requests beyond the tool calls themselves. Turn the bundle off to remove all six tools.",
+    "detail": "docs/DETAIL.md"
+  }
+}

@@ -610,6 +610,15 @@ def dsh_check_command(args):
     checked = subprocess.run([*command, "--help"], timeout=25, **options)
     available = checked.returncode == 0 and "--json" in checked.stdout and "--permission-mode" in checked.stdout
     result = {"profile": args.profile, "headlessAvailable": available, "exitCode": checked.returncode}
+    if not available and checked.returncode != 0:
+        detail = (checked.stderr or "").strip().splitlines()
+        if detail:
+            result["error"] = detail[0]
+        if args.profile == "desktop":
+            result["hint"] = (
+                "The desktop profile is managed exclusively by the Electron application and cannot be "
+                "probed from a CLI process. Use --profile headless."
+            )
     if available and args.smoke:
         provider, separator, model = args.model.partition(":")
         if not separator or not provider or not model:
@@ -728,7 +737,9 @@ def parser():
     backgrounds.set_defaults(handler=backgrounds_command)
 
     dsh = commands.add_parser("dsh-check", help="Check the installed external DSH headless profile")
-    dsh.add_argument("--profile", default="om-worker")
+    dsh.add_argument("--profile", default="headless",
+                     help="DSH profile to probe; must be a CLI profile (headless, acp, web). "
+                          "The desktop profile is managed exclusively by the Electron application")
     dsh.add_argument("--smoke", action="store_true", help="Send a fixed read-only prompt through the configured model")
     dsh.add_argument("--model", default="workbuddy-ai:deepseek-v4.1-flash", help="Provider and model for the smoke test")
     dsh.set_defaults(handler=dsh_check_command)

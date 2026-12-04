@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="300" viewBox="0 0 640 300">
+  <rect width="640" height="300" fill="none"/>
+
+  <!-- 左侧：工程 spec.json -->
+  <rect x="36" y="60" width="150" height="180" rx="8" fill="none" stroke="#2f7d6f" stroke-width="2.5"/>
+  <rect x="56" y="86" width="86" height="10" rx="5" fill="#2f7d6f" opacity="0.75"/>
+  <rect x="56" y="108" width="110" height="8" rx="4" fill="#2f7d6f" opacity="0.4"/>
+  <rect x="56" y="128" width="72" height="8" rx="4" fill="#2f7d6f" opacity="0.4"/>
+  <rect x="56" y="148" width="96" height="8" rx="4" fill="#2f7d6f" opacity="0.4"/>
+  <rect x="56" y="168" width="60" height="8" rx="4" fill="#2f7d6f" opacity="0.4"/>
+  <rect x="56" y="196" width="42" height="24" rx="12" fill="#2f7d6f" opacity="0.18"/>
+
+  <!-- 中间：MCP 连接 -->
+  <path d="M196 150h56" fill="none" stroke="#2f7d6f" stroke-width="2.5" stroke-linecap="round" stroke-dasharray="7 7"/>
+  <path d="M243 143l9 7-9 7" fill="none" stroke="#2f7d6f" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="224" cy="150" r="12" fill="#2f7d6f" opacity="0.14"/>
+  <circle cx="224" cy="150" r="4" fill="#2f7d6f"/>
+
+  <!-- 右侧：多帧拼图 -->
+  <rect x="262" y="60" width="342" height="180" rx="8" fill="none" stroke="#2f7d6f" stroke-width="2.5"/>
+  <rect x="282" y="80" width="146" height="70" rx="4" fill="#e0762f" opacity="0.16"/>
+  <rect x="282" y="80" width="146" height="70" rx="4" fill="none" stroke="#e0762f" stroke-width="1.6"/>
+  <rect x="438" y="80" width="146" height="70" rx="4" fill="#e0762f" opacity="0.16"/>
+  <rect x="438" y="80" width="146" height="70" rx="4" fill="none" stroke="#e0762f" stroke-width="1.6"/>
+  <rect x="282" y="160" width="146" height="70" rx="4" fill="#e0762f" opacity="0.16"/>
+  <rect x="282" y="160" width="146" height="70" rx="4" fill="none" stroke="#e0762f" stroke-width="1.6"/>
+  <rect x="438" y="160" width="146" height="70" rx="4" fill="#e0762f" opacity="0.16"/>
+  <rect x="438" y="160" width="146" height="70" rx="4" fill="none" stroke="#e0762f" stroke-width="1.6"/>
+
+  <circle cx="336" cy="106" r="5" fill="#e0762f"/>
+  <circle cx="492" cy="106" r="5" fill="#e0762f" opacity="0.6"/>
+  <circle cx="336" cy="186" r="5" fill="#e0762f" opacity="0.6"/>
+  <circle cx="492" cy="186" r="5" fill="#e0762f" opacity="0.3"/>
+
+  <!-- 底部：交付服务 -->
+  <path d="M372 240v18" fill="none" stroke="#2f7d6f" stroke-width="2.5" stroke-linecap="round"/>
+  <rect x="330" y="258" width="84" height="16" rx="8" fill="#2f7d6f" opacity="0.22"/>
+  <rect x="330" y="258" width="84" height="16" rx="8" fill="none" stroke="#2f7d6f" stroke-width="1.6"/>
+</svg>

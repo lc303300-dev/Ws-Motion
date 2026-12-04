@@ -1,6 +1,13 @@
 ---
 name: wsmotion-studio
-description: Agent-first MotionForge workflow via wsmotion MCP tools (or CLI): validate spec.json, render Skia contact sheets for visual review without launching a browser, and keep Studio Lite running in the background solely for human delivery and editing.
+description: >-
+  Agent-first MotionForge workflow via wsmotion MCP tools or the local CLI:
+  validate spec.json, assets, and font coverage; render Skia contact sheets for
+  visual review without launching a browser; and keep Studio Lite running in
+  the background solely for human delivery and editing.
+whenToUse: >-
+  Load when a task touches a MotionForge project under tasks/, or when the user
+  asks to validate, preview, check frames, or deliver a spec.json project.
 ---
 
 # Ws-Motion Agent 主导工作流

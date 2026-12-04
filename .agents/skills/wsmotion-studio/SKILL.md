@@ -1,11 +1,18 @@
 ---
 name: wsmotion-studio
-description: Agent-first MotionForge workflow via wsmotion MCP tools (or CLI): validate spec.json, render Skia contact sheets for visual review without launching a browser, and keep Studio Lite running in the background solely for human delivery and editing.
+description: >-
+  Agent-first MotionForge workflow via wsmotion MCP tools or the local CLI:
+  validate spec.json, assets, and font coverage; render Skia contact sheets for
+  visual review without launching a browser; and keep Studio Lite running in
+  the background solely for human delivery and editing.
+whenToUse: >-
+  Load when a task touches a MotionForge project under tasks/, or when the user
+  asks to validate, preview, check frames, or deliver a spec.json project.
 ---
 
 # Ws-Motion Agent 主导工作流
 
-适用于 Codex、Antigravity、Claude Code 等任意 Agent。**核心原则：Agent 通过本地文件、MCP 与 Skia CLI 主导创作与验帧；Studio Lite Web 端是交付给人类用户的交互画布，普通制片任务严禁为此启动浏览器。**
+适用于 Codex、Antigravity、Claude Code、DeepSeek Harness 等任意 Agent。**核心原则：Agent 通过本地文件、MCP 与 Skia CLI 主导创作与验帧；Studio Lite Web 端是交付给人类用户的交互画布，普通制片任务严禁为此启动浏览器。**
 
 1. **Agent 校验与视觉验帧（零浏览器）**：
    - 已挂载 `wsmotion` MCP 时：调用 `wsmotion_project_validate` 核验 `spec.json` / 素材 / 字体；调用 `wsmotion_project_contact_sheet` 生成多时间点标注拼图，并用 `read_file` 直接查看。

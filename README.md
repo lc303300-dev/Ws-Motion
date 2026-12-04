@@ -30,6 +30,20 @@ Invoke-RestMethod 'http://127.0.0.1:8765/api/health'
 
 MCP 配置按本机路径生成到 `.mcp.json`、`.codex/config.toml` 和 `.agents/plugins/wsmotion/mcp_config.json`。生成后重载已安装的本地插件或重启客户端，让客户端重新读取它实际使用的配置。换机时重新生成这三份文件。若配置脚本提示已有自定义 Codex 配置，按提示更新其中的 `wsmotion` 表后再运行脚本。
 
+## DeepSeek Harness 插件
+
+本仓库同时是一个 DSH bundle（[`dsh/`](dsh/package.json)），与 ws-media 同构：把 `motionforge.studio.mcp_server` 以 stdio MCP 服务器注册到 DSH，并随包分发 `wsmotion-studio` 技能。安装后 Agent 直接拿到六个 `mcp__wsmotion__*` 工具，不必依赖客户端各自的 MCP 配置文件。
+
+装进 DSH profile（Desktop 或 Web 的 Plugins 面板「Add plugin」选目录亦可）：
+
+```text
+plugin_manager install_bundle  target: <仓库绝对路径>/dsh
+```
+
+[`dsh/cordis.patch.yml`](dsh/cordis.patch.yml) 里的 `command` 与 `PYTHONPATH` 是绝对路径，换机后先跑 `scripts/configure_mcp.py`，再把这两处改成同一路径。MCP 服务器起不来时 bundle 仍正常加载，只是不出现那六个工具（`failOnStartupError: false`）。
+
+DSH、Codex 和 Claude Code 三套入口可以并存：`.mcp.json`、`.codex/config.toml` 供各客户端直连，`dsh/` 供 DSH 走 bundle 安装。
+
 默认端口是 `8765`。如果 Windows 排除了该端口或端口已被占用，先用 `netsh interface ipv4 show excludedportrange protocol=tcp` 和 `Get-NetTCPConnection -State Listen` 检查端口，再显式指定一个可用端口。例如 `./start-studio.bat tasks/_template/project --port 18765`，或向 MCP 启动工具传入 `port: 18765`。使用命令返回的实际 URL 访问 Studio 和两个验收接口。后台失败时检查错误中列出的子进程输出和 `tasks/_cache/studio-<端口>-*.log`。
 
 无参启动优先选最近的任务。换机时若选中缺素材的接力工程，启动错误会列出项目与素材路径，并给出显式启动空白模板的命令。接力验收须从原机复制完整任务目录，再对恢复后的工程运行 `validate`。
@@ -90,7 +104,7 @@ $task = 'tasks/golden'
 & $py -m motionforge dsh-check
 ```
 
-观看后在任务 brief 记下可复查的案例时间段与实际借鉴点。DSH 检查用于确认外部工作进程能运行 headless profile。`dsh-check --smoke` 可另行验证已配置模型的实际应答，制作时记录实际分工。
+观看后在任务 brief 记下可复查的案例时间段与实际借鉴点。DSH 检查用于确认外部工作进程能运行 headless profile；默认探测 `headless`，Desktop 的 `desktop` profile 由 Electron 独占、不能从 CLI 进程探测（脚本会返回对应提示）。`dsh-check --smoke` 可另行验证已配置模型的实际应答，制作时记录实际分工。
 
 ### 逐画板底图
 
