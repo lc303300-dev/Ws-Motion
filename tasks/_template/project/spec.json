@@ -2,11 +2,11 @@
   "schemaVersion": "1.0",
   "meta": {
     "title": "未命名工程",
-    "designCanvas": {"width": 1920, "height": 1080},
-    "renderCanvas": {"width": 1920, "height": 1080},
+    "designCanvas": {"width": 2560, "height": 1440},
+    "renderCanvas": {"width": 2560, "height": 1440},
     "fps": 30,
     "duration": 6,
     "backgroundColor": "#0C1520"
   },
-  "compositions": {"main": {"width": 1920, "height": 1080, "duration": 6, "layers": []}}
+  "compositions": {"main": {"width": 2560, "height": 1440, "duration": 6, "layers": []}}
 }

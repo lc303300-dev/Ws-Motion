@@ -8,6 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from motionforge.core.canvas import LONG_EDGE, plan as canvas_plan
 from motionforge.export.ffmpeg_pipe import render_project
 from motionforge.export.verify import verify
 from motionforge.io import project_delivery_directory
@@ -146,14 +147,25 @@ def validate_project(location: Path):
         except (OSError, ValueError) as error:
             raise ValueError(f"assets.{key}.src ({path.parent / asset.src}): {error}") from error
     warnings = FontRegistry(project, path.parent).warnings()
+    render = project.meta.renderCanvas
+    # Odd sides break MP4/WebM encoders outright; a different long edge is only a preference.
+    blocking, advisories = [], []
+    if render.width % 2 or render.height % 2:
+        blocking.append(f"renderCanvas {render.width}×{render.height} is odd; MP4/WebM export will fail")
+    longest = max(render.width, render.height)
+    if longest != LONG_EDGE:
+        advisories.append(f"renderCanvas longest edge is {longest}, standard is {LONG_EDGE}")
     return {
-        "valid": not any(item["missing"] for item in warnings),
+        "valid": not any(item["missing"] for item in warnings) and not blocking,
         "schemaVersion": project.schemaVersion,
         "project": str(path),
         "title": project.meta.title,
         "duration": project.meta.duration,
         "fps": project.meta.fps,
-        "canvas": {"width": project.meta.renderCanvas.width, "height": project.meta.renderCanvas.height},
+        "canvas": {"width": render.width, "height": render.height},
+        "designCanvas": {"width": project.meta.designCanvas.width, "height": project.meta.designCanvas.height},
+        "canvasIssues": blocking,
+        "canvasAdvisories": advisories,
         "layerCount": len(project.compositions["main"].layers),
         "audioTrackCount": len(project.audio.tracks),
         "fontWarnings": warnings,
@@ -164,6 +176,45 @@ def validate_command(args):
     summary = validate_project(args.project)
     report(summary)
     return int(not summary["valid"])
+
+
+def canvas_command(args):
+    """Report or rewrite render canvases onto the encoder-safe standard."""
+    from motionforge.io import atomic_json
+    from motionforge.schema.project import read_spec
+
+    long_edge = args.long_edge
+    targets = []
+    for location in args.paths:
+        location = location.resolve()
+        if location.is_file():
+            targets.append(location)
+        elif location.is_dir() and (location / "spec.json").is_file():
+            targets.append(location / "spec.json")
+        elif location.is_dir():
+            targets.extend(path for path in sorted(location.rglob("spec.json"))
+                           if not {"_cache", "_archive"} & set(path.relative_to(location).parts))
+        else:
+            raise ValueError(f"{location}: expected a project directory or spec.json")
+    if not targets:
+        raise ValueError("no spec.json was selected")
+    results = []
+    for path in targets:
+        spec = read_spec(path)
+        meta = spec["meta"]
+        design = meta["designCanvas"]
+        current = dict(meta["renderCanvas"])
+        wanted = canvas_plan(design, long_edge)["render"]
+        row = {"project": str(path), "design": design, "current": current, "target": wanted,
+               "changed": current != wanted}
+        if args.write and row["changed"]:
+            meta["renderCanvas"] = wanted
+            atomic_json(path, spec)
+            row["written"] = True
+        results.append(row)
+    report({"longEdge": long_edge, "projects": results,
+            "changed": sum(1 for row in results if row["changed"])})
+    return 0
 
 
 def verify_command(args):
@@ -419,12 +470,12 @@ def extract_command(args):
 
         result = extract_ai(args.source.resolve(strict=True), args.output.resolve(), pages_spec=args.pages_spec,
                             pages=args.page, fps=args.fps, duration=args.duration, render_width=args.width,
-                            animate=args.animate)
+                            animate=args.animate, long_edge=args.long_edge)
     elif args.kind == "pdf":
         from motionforge.importers.pdf2spec import extract_pdf
 
         result = extract_pdf(args.source.resolve(strict=True), args.output.resolve(), pages=args.page,
-                             fps=args.fps, duration=args.duration, render_width=args.width)
+                             fps=args.fps, duration=args.duration, render_width=args.width, long_edge=args.long_edge)
     else:
         from motionforge.importers.psd_layers import main as psd_main
 
@@ -538,6 +589,12 @@ def parser():
     validate = commands.add_parser("validate", help="Validate the schema and font coverage")
     validate.add_argument("project", type=Path)
     validate.set_defaults(handler=validate_command)
+    canvas = commands.add_parser("canvas", help="Report or rewrite render canvases to the standard long edge")
+    canvas.add_argument("paths", type=Path, nargs="+")
+    canvas.add_argument("--long-edge", type=int, default=LONG_EDGE,
+                        help=f"Longest render edge to target (default {LONG_EDGE})")
+    canvas.add_argument("--write", action="store_true", help="Rewrite meta.renderCanvas in place")
+    canvas.set_defaults(handler=canvas_command)
     snapshot = commands.add_parser("snapshot", help="Draw a deterministic PNG frame")
     snapshot.add_argument("project", type=Path)
     snapshot.add_argument("-o", "--output", type=Path, required=True)
@@ -591,6 +648,8 @@ def parser():
     extract.add_argument("--fps", type=float, default=30)
     extract.add_argument("--duration", type=float, default=6)
     extract.add_argument("--width", type=int)
+    extract.add_argument("--long-edge", type=int, default=LONG_EDGE,
+                         help=f"Encode the longest render edge at this size (default {LONG_EDGE})")
     extract.add_argument("--animate", action="store_true")
     extract.set_defaults(handler=extract_command)
     batch_parser = commands.add_parser("batch", help="Render and check task projects concurrently")

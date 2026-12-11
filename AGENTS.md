@@ -41,6 +41,13 @@
 - **Agent 主导校验与交付（禁止无意义打开浏览器）**：每次制作或修改工程/后端源码后，Agent 应通过 `wsmotion_project_validate`（或 `python -m motionforge validate`）核验 schema、素材与字体，通过 `wsmotion_project_contact_sheet`（或 `python -m motionforge contact-sheet` / `snapshot`）生成关键时间点 Skia 拼图并用 `read_file` 直接看图验帧，再调用 `wsmotion_studio_start` / `wsmotion_studio_restart`（或在可见终端运行 `python -m motionforge studio`）确认 Studio Lite 前台服务及 `/api/project` 可正常加载，并在最终回复中直接提供面向用户的 Studio Lite Web 链接（`http://127.0.0.1:8765/?project=<任务目录名>`）。**Studio Lite Web 端是给用户预览和手调的界面——普通视频制作、修改 `spec.json` 或导出/渲染代码变更时，严禁唤起浏览器子代理去打开或点击 Web 页面；只有直接修改 `motionforge/studio/web/` 前端 UI 代码或排查前端界面 Bug 时，才允许使用浏览器验证。**
 - 只有用户明确要求 MP4 或 AE 时，才输出其指定格式。Studio Lite 的预览和交付无需渲染 MP4 或启动 After Effects。制作多镜头或复杂组件时，应为图层标注 `group` 分层路径（如 `"04_爱马仕"`、`"05_府系进化/主文案文字组"`，逐字切片与实景序列必须成组），既保持 Studio Lite 单层可点选编辑，又让 AE 导出按连续区间安全拆分为局部时间轴的原生分镜与组件预合成，并将辅助空对象/遮罩自动 Shy 隐藏、按文件夹与色标整理。未标注 `group` 的多幕工程由编译器按前缀与 Z-order 区间兜底拆分；仅极简扁平工程保留「主画面」预合成。
 
+## 画布与编码规范
+
+- **新工程一律按最长边 2560 建渲染画布，且两边必须为偶数。** `meta.designCanvas` 保留设计稿原始画板像素（1125×2000、1080×1440 都照录），`meta.renderCanvas` 由 `motionforge/core/canvas.py` 从设计画板等比推出最长边 2560 并按偶数向上取整：1125×2000 → 1440×2560，1080×1440 → 1920×2560，1920×1080 → 2560×1440。
+- 导入器（`extract ai` / `extract pdf`）已默认按此规则建工程，`--long-edge` 可改目标长边，`--width` 仍是显式覆写。图层坐标继续用设计画板像素，只把底图按渲染尺寸绘制，不要为了偶数去改画板坐标。
+- MP4 为 yuv420p、WebM 为 yuva420p，奇数边长会直接报 `requires even render canvas dimensions`。接手存量的奇数工程时先跑 `python -m motionforge canvas <任务或工程目录>` 只读核对，确认后再加 `--write` 就地规范化；`validate` 的 `canvasIssues` 也会提示奇数边长与偏离 2560 的情况。
+- 等比放大不会改变构图，但会改变实际输出像素；需要与历史版本逐像素对照时，按同一时刻出图缩放后比对，不要只看边长。2560 长边的成片比 1920 体积更大、渲染更慢，正式导出前先确认目标平台的分辨率要求。
+
 ## 制作文件落盘
 
 | 位置 | 内容 |

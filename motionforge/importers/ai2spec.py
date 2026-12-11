@@ -8,6 +8,7 @@ from pathlib import Path
 from fontTools.ttLib import TTFont
 from PIL import Image
 
+from motionforge.core.canvas import LONG_EDGE, render_canvas
 from motionforge.importers.ai_extract.aicache import CACHE, fingerprint, open_artboards
 from motionforge.importers.ai_extract.native_export import InkExtractor
 from motionforge.importers.common import color, copy_font, image_pair, project_doc, save_project
@@ -87,22 +88,26 @@ def bounds_for(block, line, line_count):
     return max(0, x0 - 3), y - font_size * .94, right, y + font_size * .22
 
 
-def import_page(page, source, directory, gfx_dir, output, *, duration, fps, animate):
+def import_page(page, source, directory, gfx_dir, output, *, duration, fps, animate, long_edge=LONG_EDGE,
+                width=None):
     num = int(page["page"])
     frame = page["frame"]
     canvas = int(frame["canvas_w"]), int(frame["canvas_h"])
+    render = render_canvas(canvas[0], canvas[1], long_edge=long_edge, width_override=width)
     root = output / f"p{num:02d}"
     page_dir = directory / f"p{num:02d}"
     if not page_dir.is_dir():
         page_dir = directory
-    reference, background = image_pair(page_dir / "full.png", page_dir / "assets/bg.png", canvas, root)
+    reference, background = image_pair(page_dir / "full.png", page_dir / "assets/bg.png", render, root)
     ink = InkExtractor(reference, background)
     local_fonts = font_mapping(page_dir)
     fonts, assets = {}, {"background": {"type": "image", "src": "assets/background.png"}}
     rendered_background, sprites = graphics(gfx_dir / f"p{num:02d}", root, canvas, assets)
     if rendered_background:
         assets["background"]["src"] = rendered_background.relative_to(root).as_posix()
-    layers = [{"id": "background", "name": "画板底图", "type": "image", "assetId": "background"}, *sprites]
+    # Layer boxes stay in artboard coordinates; the plate behind them is plotted at render size.
+    layers = [{"id": "background", "name": "画板底图", "type": "image", "assetId": "background",
+               "width": canvas[0], "height": canvas[1], "fit": "stretch"}, *sprites]
     boxes = []
     for block_index, block in enumerate(page.get("blocks", [])):
         lines = [row for row in block.get("lines", []) if row.get("text", "").strip()]
@@ -127,7 +132,8 @@ def import_page(page, source, directory, gfx_dir, output, *, duration, fps, anim
                      "fontSize": font_size, "fontWeight": block.get("weight", 400), "fill": color(fill),
                      "glyphScale": [sx, sy], "positionedText": [positioned]}
             bounds = bounds_for(block, line, len(lines))
-            patch = ink.crop(bounds, root / "assets" / f"{key}-ink.png", pad=4)
+            patch = ink.crop(bounds, root / "assets" / f"{key}-ink.png", (render[0] / canvas[0], render[1] / canvas[1]),
+                             pad=4)
             if patch:
                 ink_id = key + "-ink"
                 assets[ink_id] = {"type": "image", "src": f"assets/{ink_id}.png"}
@@ -140,18 +146,20 @@ def import_page(page, source, directory, gfx_dir, output, *, duration, fps, anim
                 layer["transform"] = {"y": {"k": [{"t": start, "v": 12, "ease": "ease-out"}, {"t": end, "v": 0}]},
                                       "opacity": {"k": [{"t": start, "v": 0}, {"t": end, "v": 100}]}}
             layers.append(layer)
-    project = project_doc(f"{source.stem} · {num:02d}", canvas, canvas, fps, duration, layers, assets, fonts)
+    project = project_doc(f"{source.stem} · {num:02d}", canvas, render, fps, duration, layers, assets, fonts)
     if animate and len(layers) > 1 and duration > 1:
         project["meta"]["motionWindows"] = [[0, min(1.2, duration * .7)]]
     return save_project(root, project, {"source": str(source), "page": num, "inkBoxes": boxes,
                                          "reference": "reference.png", "background": background.relative_to(root).as_posix()})
 
 
-def extract_ai(source, output, *, pages_spec=None, pages=None, fps=30, duration=6, render_width=None, animate=False):
+def extract_ai(source, output, *, pages_spec=None, pages=None, fps=30, duration=6, render_width=None, animate=False,
+               long_edge=LONG_EDGE):
     if source.suffix.lower() == ".json":
         pages_spec = source
     if pages_spec is None:
-        return extract_pdf(source, output, pages=pages, duration=duration, fps=fps, render_width=render_width)
+        return extract_pdf(source, output, pages=pages, duration=duration, fps=fps, render_width=render_width,
+                           long_edge=long_edge)
     supplied = read_spec(pages_spec)
     if isinstance(supplied.get("pages"), list):
         records = supplied["pages"]
@@ -176,5 +184,6 @@ def extract_ai(source, output, *, pages_spec=None, pages=None, fps=30, duration=
     selected = [row for row in records if pages is None or int(row["page"]) in pages]
     if not selected or pages and len(selected) != len(set(pages)):
         raise ValueError("one or more requested Illustrator pages are missing")
-    return [import_page(row, real_source, directory, gfx, output, duration=duration, fps=fps, animate=animate)
+    return [import_page(row, real_source, directory, gfx, output, duration=duration, fps=fps, animate=animate,
+                        long_edge=long_edge, width=render_width)
             for row in selected]

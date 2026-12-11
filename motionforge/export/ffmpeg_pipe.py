@@ -46,7 +46,9 @@ def render_project(project: Project, root: Path, output: Path, *, bitrate_mbps=2
     threads = threads or (6 if alpha else 4)
     width, height = project.meta.renderCanvas.width, project.meta.renderCanvas.height
     if ext != ".mov" and (width % 2 or height % 2):
-        raise ValueError(f"{ext} requires even render canvas dimensions")
+        odd = ", ".join(f"{name}={value}" for name, value in (("width", width), ("height", height)) if value % 2)
+        raise ValueError(f"{ext} requires even render canvas dimensions ({odd} is odd); "
+                         f"run `motionforge canvas <project> --write` to normalise the render canvas")
     fps = project.meta.fps
     count = frame_count(project.meta.duration, fps)
     if count < 1:

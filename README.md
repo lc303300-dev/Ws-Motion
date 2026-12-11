@@ -96,6 +96,7 @@ $py = './.venv/Scripts/python.exe'
 $demo = 'tasks/golden'
 & $py scripts/make_golden.py
 & $py -m motionforge validate "$demo/project"
+& $py -m motionforge canvas "$demo/project"
 & $py -m motionforge contact-sheet "$demo/project"
 & $py -m motionforge snapshot "$demo/project" -o "$demo/project/.cache/preview.png"
 & $py -m motionforge inspire --query '地图 科技' --top 5
@@ -156,6 +157,13 @@ $poster = 'tasks/20261204-1010-poster'
 ```
 
 示例路径使用各自的任务目录。从任务模板初始化后，逐页提取到对应任务的 `project/`。PDF 兼容的 `.ai` 可直接从内嵌画板提取。有旧 `pages.spec.json` 时可一并迁移实测文字坐标、可用的分层图形与字体。PDF 工程保存矩阵与字形轨迹，复杂绘制保留为底图与原始文字墨迹，改字继续使用原行起点及完整字体回退。旧输入路径按只读使用。
+
+导入默认把渲染画布建成最长边 2560 且两边为偶数（1125×2000 → 1440×2560），`meta.designCanvas` 仍记录设计稿原始画板像素，图层坐标不放大。`--long-edge` 可改目标长边，`--width` 是显式覆写。存量工程的奇数画布先只读核对，再加 `--write` 就地修正。
+
+```powershell
+& $py -m motionforge canvas "$poster/project"
+& $py -m motionforge canvas tasks --write
+```
 
 ## 工作区验收
 

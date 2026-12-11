@@ -6,6 +6,7 @@ from pathlib import Path
 import pymupdf
 from fontTools.ttLib import TTFont
 
+from motionforge.core.canvas import LONG_EDGE, render_canvas
 from motionforge.importers.ai_extract.aicache import open_artboards
 from motionforge.importers.ai_extract.bgrender import export_plates
 from motionforge.importers.ai_extract.native_export import InkExtractor
@@ -55,13 +56,11 @@ def css_matrix(image):
             "css": list(unit_to_pixels(raw, image["width"], image["height"])), "bbox": list(image["bbox"])}
 
 
-def export_page(document, index, root, *, duration=6.0, fps=30.0, render_width=None):
+def export_page(document, index, root, *, duration=6.0, fps=30.0, render_width=None, long_edge=LONG_EDGE):
     page = document[index]
     width, height = round(page.rect.width), round(page.rect.height)
-    render_width = render_width or width
-    render_height = round(render_width * height / width)
-    # Even encode sizes preserve the original design unit scale to subpixel accuracy.
-    width_out, height_out = (x + x % 2 for x in (render_width, render_height))
+    # The artboard keeps its own pixels; the plate is plotted even at the standard long edge.
+    width_out, height_out = render_canvas(width, height, long_edge=long_edge, width_override=render_width)
     assets_dir = root / "assets"
     references_dir = root / "source"
     reference, background = export_plates(document, index, (width_out, height_out), references_dir)
@@ -126,7 +125,8 @@ def export_page(document, index, root, *, duration=6.0, fps=30.0, render_width=N
                                          "background": "assets/background.png"})
 
 
-def extract_pdf(source: Path, output: Path, *, pages=None, duration=6.0, fps=30.0, render_width=None):
+def extract_pdf(source: Path, output: Path, *, pages=None, duration=6.0, fps=30.0, render_width=None,
+                long_edge=LONG_EDGE):
     with open_artboards(source) as document:
         indexes = list(range(len(document))) if pages is None else [n - 1 for n in pages]
         if any(n >= len(document) or n < 0 for n in indexes):
@@ -134,5 +134,6 @@ def extract_pdf(source: Path, output: Path, *, pages=None, duration=6.0, fps=30.
         results = []
         for index in indexes:
             root = output if len(indexes) == 1 else output / f"p{index + 1:02d}"
-            results.append(export_page(document, index, root, duration=duration, fps=fps, render_width=render_width))
+            results.append(export_page(document, index, root, duration=duration, fps=fps, render_width=render_width,
+                                       long_edge=long_edge))
         return results
