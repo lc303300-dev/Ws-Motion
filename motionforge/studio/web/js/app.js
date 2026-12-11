@@ -2,8 +2,8 @@ import { ViewportSocket, api, projectId } from "./ws.js?v=7";
 import { Gizmo } from "./gizmo.js";
 import { Timeline } from "./timeline.js?v=4";
 import { inspector, transformAt, transformPatch } from "./inspector.js?v=2";
-import { RAMPlayer } from "./ram_player.js?v=2";
-import { GPUPlayer } from "./gpu_player.js?v=2";
+import { RAMPlayer } from "./ram_player.js?v=3";
+import { GPUPlayer } from "./gpu_player.js?v=4";
 import { SourceInspector } from "./media.js?v=2";
 
 const $ = id => document.getElementById(id);
@@ -102,7 +102,7 @@ function stepPrecache() {
   const startFrame = frameAt(time);
   if (end <= 0 || startFrame >= end) return;
   const quality = previewQuality.disabled ? "quarter" : previewQuality.value;
-  const chunkSize = quality === "sharp" ? 4 : 8;
+  const chunkSize = quality === "sharp" ? 8 : 16;
   const next = nextUncachedRange(cachedRanges, startFrame, end, chunkSize);
   if (!next) return;
   precache.startFrame = startFrame;
@@ -127,8 +127,10 @@ function setTime(seconds) {
   timeline.setTime(time);
 }
 
-function qualityLabel(scale) {
+function qualityLabel(metadata) {
+  const scale = metadata.scale;
   if (scale === 1) return "全分辨率";
+  if (metadata.settled) return "视口清晰";
   if (scale >= .5) return "半分辨率";
   if (scale >= .25) return "1/4 分辨率";
   return "1/8 分辨率";
@@ -144,12 +146,12 @@ function draw(image, metadata, playing = false) {
   canvas.dataset.scale = metadata.scale;
   canvas.dataset.revision = metadata.revision;
   canvas.dataset.serverMs = metadata.serverMs;
-  const info = `${metadata.width} × ${metadata.height}  ·  ${playing ? "播放预览" : qualityLabel(metadata.scale)}`;
+  const info = `${metadata.width} × ${metadata.height}  ·  ${playing ? "播放预览" : qualityLabel(metadata)}`;
   if ($("preview-info").textContent !== info) $("preview-info").textContent = info;
   if (playing) { setTime(metadata.t); return; }
   probe = metadata.hitBoxes;
   gizmo.update(probe, selected, main().width, main().height);
-  if (metadata.scale === 1 && !gizmo.drag && document.activeElement?.tagName !== "INPUT"
+  if ((metadata.settled || metadata.scale === 1) && !gizmo.drag && document.activeElement?.tagName !== "INPUT"
       && document.activeElement?.tagName !== "TEXTAREA") refreshInspector();
 }
 
@@ -170,13 +172,18 @@ function applyGpuFrame(metadata, playing = false) {
 const connectViewport = () => new ViewportSocket({
   frame: async (meta, blob) => {
     if (isGpu()) return;
-    if (meta.ram) { if (meta.revision === project.revision) ram.accept(meta, blob); return; }
+    if (meta.ram) {
+      if (meta.revision === project.revision) {
+        ram.accept(meta, blob, previewQuality.disabled ? "quarter" : previewQuality.value);
+      }
+      return;
+    }
     if (meta.requestId !== latest) return;
     try {
       const bitmap = await createImageBitmap(blob);
       if (meta.requestId === latest && meta.revision === project.revision) {
         draw(bitmap, meta);
-        if (meta.scale === 1 && !ram.session) schedulePrecache(120);
+        if ((meta.settled || meta.scale === 1) && !ram.session) schedulePrecache(120);
       }
       bitmap.close();
     } catch (error) { status(error.message, true); }
@@ -235,7 +242,9 @@ function renderFull() {
     gpu.renderFrame(time, { playing: false });
     return;
   }
-  latest = socket.send({ cmd: "seek", t: time, scale: 1, revision: project.revision });
+  const dpr = window.devicePixelRatio || 1;
+  const maxEdge = Math.min(2560, Math.max(960, Math.ceil(Math.max(stage.clientWidth, stage.clientHeight) * dpr)));
+  latest = socket.send({ cmd: "seek", t: time, scale: 1, maxEdge, revision: project.revision });
 }
 
 function patchTransform(id, changes) {

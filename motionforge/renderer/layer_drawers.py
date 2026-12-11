@@ -12,7 +12,8 @@ from motionforge.core.text_shaper import blob_for
 from motionforge.renderer.fx import color
 
 
-SAMPLING = skia.SamplingOptions(skia.FilterMode.kLinear)
+SAMPLING = (skia.SamplingOptions(skia.FilterMode.kLinear, skia.MipmapMode.kLinear)
+            if hasattr(skia, "MipmapMode") else skia.SamplingOptions(skia.FilterMode.kLinear))
 CAPS = {"butt": skia.Paint.kButt_Cap, "round": skia.Paint.kRound_Cap, "square": skia.Paint.kSquare_Cap}
 JOINS = {"miter": skia.Paint.kMiter_Join, "round": skia.Paint.kRound_Join, "bevel": skia.Paint.kBevel_Join}
 

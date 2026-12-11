@@ -110,6 +110,10 @@ class VideoClip:
         return self.cached_image
 
 
+def needs_web_proxy(source: Path) -> bool:
+    return _has_alpha(source) or source.suffix.lower() not in {".mp4", ".m4v", ".webm"}
+
+
 def generate_proxy(source: Path, directory: Path):
     """Resize the long edge to at most 960 px and preserve the input timeline.
 
@@ -128,6 +132,40 @@ def generate_proxy(source: Path, directory: Path):
     args = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(source), "-map", "0:v:0", "-an",
             "-vf", scale, "-fps_mode", "passthrough", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "1",
             "-crf", "20", "-preset", "fast", "-threads", "3", str(temporary)]
+    try:
+        subprocess.run(args, check=True, capture_output=True, encoding="utf-8", errors="replace")
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return path
+
+
+def generate_alpha_web_proxy(source: Path, directory: Path) -> Path | None:
+    """Encode an alpha-channel video as VP9 WebM (yuva420p) for browser GPU preview."""
+    if not _has_alpha(source):
+        return None
+    stat = source.stat()
+    digest = hashlib.sha256(
+        f"alpha-webm:{source.resolve()}:{stat.st_size}:{stat.st_mtime_ns}".encode("utf-8")
+    ).hexdigest()[:24]
+    path = directory / f"{digest}.alpha.webm"
+    if path.is_file():
+        return path
+    directory.mkdir(parents=True, exist_ok=True)
+    temporary = directory / f"{digest}.{uuid.uuid4().hex}.tmp.webm"
+    scale = (
+        "scale=w='if(gte(iw,ih),min(iw,960),-2)':h='if(gte(iw,ih),-2,min(ih,960))',"
+        "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuva420p"
+    )
+    args = [
+        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+        "-i", str(source), "-map", "0:v:0", "-an",
+        "-vf", scale, "-fps_mode", "passthrough",
+        "-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p",
+        "-auto-alt-ref", "0", "-g", "1", "-crf", "24", "-b:v", "0",
+        "-deadline", "realtime", "-cpu-used", "5", "-threads", "4",
+        str(temporary),
+    ]
     try:
         subprocess.run(args, check=True, capture_output=True, encoding="utf-8", errors="replace")
         os.replace(temporary, path)

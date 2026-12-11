@@ -13,6 +13,7 @@ import numpy as np
 import skia
 import uvicorn
 
+from motionforge.core.media_video import generate_alpha_web_proxy
 from motionforge.renderer.skia_engine import Renderer
 from motionforge.schema.project import load_project
 from motionforge.studio.server import create_app
@@ -47,6 +48,25 @@ def _write_sample_mp4(path: Path, width: int = 160, height: int = 90):
             container.mux(packet)
 
 
+def _write_sample_alpha_mov(path: Path, width: int = 120, height: int = 80):
+    with av.open(str(path), mode="w") as container:
+        stream = container.add_stream("qtrle", rate=10)
+        stream.width = width
+        stream.height = height
+        stream.pix_fmt = "argb"
+        for i in range(3):
+            arr = np.zeros((height, width, 4), dtype=np.uint8)
+            arr[:, :, 0] = 200
+            arr[10:60, 10:100, 1] = 220
+            arr[10:60, 10:100, 2] = 170
+            arr[10:60, 10:100, 3] = 50 + i * 40
+            frame = av.VideoFrame.from_ndarray(arr, format="argb")
+            for packet in stream.encode(frame):
+                container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+
+
 class PreviewGpuApiTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="mf-gpu-test-")
@@ -58,6 +78,7 @@ class PreviewGpuApiTests(unittest.TestCase):
 
         _write_sample_png(self.assets_dir / "card.png")
         _write_sample_mp4(self.assets_dir / "bg.mp4")
+        _write_sample_alpha_mov(self.assets_dir / "stroke.mov")
 
         spec = {
             "schemaVersion": "1.0",
@@ -75,6 +96,7 @@ class PreviewGpuApiTests(unittest.TestCase):
             "assets": {
                 "card-img": {"type": "image", "src": "assets/card.png"},
                 "bg-vid": {"type": "video", "src": "assets/bg.mp4", "fps": 10, "duration": 0.4},
+                "alpha-vid": {"type": "video", "src": "assets/stroke.mov", "fps": 10, "duration": 0.3},
             },
             "compositions": {
                 "main": {
@@ -177,6 +199,16 @@ class PreviewGpuApiTests(unittest.TestCase):
         with urllib.request.urlopen(f"{base}{vid['proxyUrl']}", timeout=5) as resp:
             self.assertEqual(resp.status, 200)
             self.assertGreater(len(resp.read()), 100)
+
+        alpha_vid = project_data["assets"]["alpha-vid"]
+        with urllib.request.urlopen(f"{base}{alpha_vid['proxyUrl']}", timeout=10) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.headers.get_content_type(), "video/webm")
+            self.assertGreater(len(resp.read()), 100)
+
+        generated = generate_alpha_web_proxy(self.assets_dir / "stroke.mov", self.project_dir / ".cache/proxy")
+        self.assertIsNotNone(generated)
+        self.assertTrue(generated.name.endswith(".alpha.webm"))
 
         with urllib.request.urlopen(f"{base}/api/preview/bake?comp=main&layer=headline&scale=1.0", timeout=5) as resp:
             self.assertEqual(resp.status, 200)

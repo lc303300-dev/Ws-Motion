@@ -1,6 +1,7 @@
-const CHUNK_FRAMES = 8;
-const MAX_BUFFER_FRAMES = 64;
-const MAX_BUFFER_BYTES = 64 * 1024 ** 2;
+const CHUNK_FRAMES = 16;
+const MAX_BUFFER_FRAMES = 128;
+const MAX_BUFFER_BYTES = 128 * 1024 ** 2;
+const MAX_BLOB_CACHE_BYTES = 96 * 1024 ** 2;
 
 export class RAMPlayer {
   constructor(paint, status, end) {
@@ -8,8 +9,27 @@ export class RAMPlayer {
     this.status = status;
     this.end = end;
     this.audioCache = new Map();
+    this.blobCache = new Map();
+    this.blobBytes = 0;
     this.session = null;
     this.sources = [];
+  }
+
+  _cacheBlob(revision, quality, index, meta, blob) {
+    if (revision == null || !quality || !Number.isInteger(index)) return;
+    const key = `${revision}:${quality}:${index}`;
+    const prev = this.blobCache.get(key);
+    if (prev) {
+      this.blobBytes -= prev.size;
+      this.blobCache.delete(key);
+    }
+    this.blobCache.set(key, { blob, meta, size: blob.size });
+    this.blobBytes += blob.size;
+    while (this.blobBytes > MAX_BLOB_CACHE_BYTES && this.blobCache.size > 0) {
+      const [oldestKey, oldest] = this.blobCache.entries().next().value;
+      this.blobCache.delete(oldestKey);
+      this.blobBytes -= oldest.size;
+    }
   }
 
   begin(send, project, position, quality) {
@@ -25,10 +45,11 @@ export class RAMPlayer {
       const bytes = 4 * Math.max(1, Math.round(width * scale)) * Math.max(1, Math.round(height * scale));
       frameBudget = Math.min(frameBudget, Math.floor(MAX_BUFFER_BYTES / bytes));
     }
-    const capacity = Math.min(frameBudget, Math.max(CHUNK_FRAMES, Math.ceil(fps * 1.5)));
-    const preroll = Math.min(Math.ceil(fps * .75), Math.ceil(capacity / 2));
-    const chunkFrames = quality === "sharp" ? 4 : CHUNK_FRAMES;
-    const session = { send, fps, duration, end, capacity, preroll, chunkFrames, quality, position: start, available: start,
+    const capacity = Math.min(frameBudget, Math.max(CHUNK_FRAMES, Math.ceil(fps * 2.5)));
+    const preroll = Math.min(Math.ceil(fps * .5), Math.ceil(capacity / 2));
+    const chunkFrames = quality === "sharp" ? 8 : CHUNK_FRAMES;
+    const session = { send, fps, duration, end, capacity, preroll, chunkFrames, quality,
+      revision: project.revision, position: start, available: start,
       bitmaps: new Map(), request: null, clockStart: null, audio: null };
     this.session = session;
     this.status("正在缓冲预览…");
@@ -72,11 +93,43 @@ export class RAMPlayer {
     const stop = Math.min(session.end, start + session.chunkFrames, session.position + session.capacity);
     if (session.request || start === stop) return;
     if (stop - start < session.chunkFrames && stop < session.end && start - session.position > session.preroll) return;
+
+    const cached = [];
+    for (let idx = start; idx < stop; idx++) {
+      const key = `${session.revision}:${session.quality}:${idx}`;
+      const hit = this.blobCache.get(key);
+      if (!hit) break;
+      this.blobCache.delete(key);
+      this.blobCache.set(key, hit);
+      cached.push([idx, hit]);
+    }
+    if (cached.length > 0) {
+      const hitStop = start + cached.length;
+      const localId = `local:${start}`;
+      session.request = { id: localId, start, stop: hitStop, pending: new Map() };
+      Promise.all(cached.map(([idx, hit]) =>
+        createImageBitmap(hit.blob).then(image => {
+          if (this.session !== session) image.close();
+          else session.bitmaps.set(idx, [image, hit.meta]);
+        })
+      )).then(() => {
+        if (this.session !== session || session.request?.id !== localId) return;
+        session.available = hitStop;
+        session.request = null;
+        this.playWhenReady(session);
+        this.pump(session);
+      }).catch(error => {
+        if (this.session === session) this.fail(error.message);
+      });
+      return;
+    }
+
     const id = session.send({ cmd: "ram_preview", frameStart: start, frameEnd: stop, quality: session.quality });
     session.request = { id, start, stop, pending: new Map() };
   }
 
-  accept(meta, blob) {
+  accept(meta, blob, quality) {
+    this._cacheBlob(meta.revision, quality || this.session?.quality, meta.frameIndex, meta, blob);
     const session = this.session, batch = session?.request;
     if (batch?.id !== meta.requestId) return;
     const index = meta.frameIndex;

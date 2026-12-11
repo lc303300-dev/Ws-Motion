@@ -52,6 +52,8 @@ class Renderer:
         self.videos = {}
         self.source_video_sizes = {}
         self.images = {}
+        self.scaled_images = OrderedDict()
+        self._current_target_edge = None
         self.filtered_images = {}
         self.filters = {}
         self.buffers = {}
@@ -77,6 +79,7 @@ class Renderer:
         if self.project.assets != project.assets:
             self.close()
             self.images.clear()
+            self.scaled_images.clear()
             self.filtered_images.clear()
         if self.project.meta.renderCanvas != project.meta.renderCanvas:
             self.buffers.clear()
@@ -143,15 +146,20 @@ class Renderer:
             canvas.clear(clear)
         if skip == len(comp.layers):
             return surface, boxes
-        # Keep design units undistorted when an output uses a different aspect ratio.
-        with saved(canvas):
-            canvas.translate((width - comp.width * factor) / 2, (height - comp.height * factor) / 2)
-            canvas.scale(factor, factor)
-            if self.playback and boxes is None:
-                self._playback_composition(canvas, composition, comp, t, width, height)
-            else:
-                self._composition(canvas, composition, comp, t, boxes, (composition,), skip=skip)
-        return surface, boxes
+        prev_edge = self._current_target_edge
+        self._current_target_edge = max(width, height)
+        try:
+            # Keep design units undistorted when an output uses a different aspect ratio.
+            with saved(canvas):
+                canvas.translate((width - comp.width * factor) / 2, (height - comp.height * factor) / 2)
+                canvas.scale(factor, factor)
+                if self.playback and boxes is None:
+                    self._playback_composition(canvas, composition, comp, t, width, height)
+                else:
+                    self._composition(canvas, composition, comp, t, boxes, (composition,), skip=skip)
+            return surface, boxes
+        finally:
+            self._current_target_edge = prev_edge
 
     @staticmethod
     def _static_layers(comp):
@@ -225,6 +233,33 @@ class Renderer:
                 raise ValueError(f"cannot decode image asset: {path}")
             self.images[asset_id] = image.makeRasterImage()
         return self.images[asset_id]
+
+    def preview_image(self, asset_id: str, target_edge: int | None = None) -> tuple[skia.Image, tuple[int, int]]:
+        full = self.image(asset_id)
+        original = (full.width(), full.height())
+        if self.preview and target_edge:
+            orig_max = max(original)
+            cap = min(orig_max, max(512, target_edge if self.playback else target_edge * 2))
+            cap = math.ceil(cap / 64) * 64
+            if orig_max > cap * 1.25:
+                key = (asset_id, cap)
+                scaled = self.scaled_images.get(key)
+                if scaled is None:
+                    ratio = cap / orig_max
+                    sw = max(1, round(original[0] * ratio))
+                    sh = max(1, round(original[1] * ratio))
+                    surface = skia.Surface(sw, sh)
+                    canvas = surface.getCanvas()
+                    canvas.clear(skia.ColorTRANSPARENT)
+                    canvas.drawImageRect(full, skia.Rect.MakeWH(*original), skia.Rect.MakeWH(sw, sh), SAMPLING)
+                    scaled = surface.makeImageSnapshot()
+                    self.scaled_images[key] = scaled
+                    if len(self.scaled_images) > 256:
+                        self.scaled_images.popitem(last=False)
+                else:
+                    self.scaled_images.move_to_end(key)
+                return scaled, original
+        return full, original
 
     def clip(self, layer, layer_path):
         if layer_path not in self.videos:
@@ -349,8 +384,7 @@ class Renderer:
         if kind in {"image", "video"}:
             fit = layer.fit or ("cover" if kind == "video" else "native")
             if kind == "image":
-                image = self.image(layer.assetId)
-                original = image.width(), image.height()
+                image, original = self.preview_image(layer.assetId, self._current_target_edge)
             else:
                 clip = self.clip(layer, layer_path)
                 local_time = max(0, layer.mediaStart + (t - layer.start) * layer.playbackRate)
@@ -382,7 +416,7 @@ class Renderer:
         if kind == "text":
             if layer.sourceInk and layer.source_positions and not layer.textAnimator and not layer.shimmer:
                 ink = layer.sourceInk
-                image = self.image(ink.assetId)
+                image, _ = self.preview_image(ink.assetId, self._current_target_edge)
 
                 def draw_ink(canvas):
                     canvas.translate(ink.x, ink.y)

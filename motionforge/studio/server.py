@@ -4,6 +4,7 @@ import asyncio
 import base64
 import gc
 import hashlib
+import importlib
 import json
 import math
 import os
@@ -31,7 +32,13 @@ from starlette.staticfiles import StaticFiles
 
 from motionforge.ae.runner import ae_export_supported, ensure_ae_idle, resolve_ae
 from motionforge.core.font_registry import FontRegistry
-from motionforge.core.media_video import generate_proxy, probe_video_size
+from motionforge.core import media_video as _media_video
+if not hasattr(_media_video, "generate_alpha_web_proxy"):
+    importlib.reload(_media_video)
+generate_alpha_web_proxy = _media_video.generate_alpha_web_proxy
+generate_proxy = _media_video.generate_proxy
+needs_web_proxy = _media_video.needs_web_proxy
+probe_video_size = _media_video.probe_video_size
 from motionforge.export.ffmpeg_pipe import frame_count, render_project
 from motionforge.export.verify import verify
 from motionforge.io import atomic_json, project_delivery_directory
@@ -45,9 +52,10 @@ from motionforge.studio.state import Conflict, ProjectStore
 
 WEB = Path(__file__).resolve().parent / "web"
 TASKS = WEB.parents[2] / "tasks"
-RAM_CHUNK_FRAMES = 8
-RAM_CACHE_BYTES = 32 * 1024 * 1024
-RAM_CACHE_FRAMES = 2048
+RAM_CHUNK_FRAMES = 16
+RAM_CACHE_BYTES = 256 * 1024 * 1024
+RAM_CACHE_FRAMES = 4096
+RAM_WORKERS = min(4, max(2, (os.cpu_count() or 4) // 4))
 BAKE_CACHE_BYTES = 64 * 1024 * 1024
 BAKE_CACHE_ITEMS = 512
 RAM_QUALITIES = {"eighth": (.125, 240, 70), "quarter": (.25, 480, 75), "half": (.5, 960, 82),
@@ -233,6 +241,8 @@ class StudioProject:
         self.store = ProjectStore(path)
         self.root = self.store.path.parent
         self.proxies = {}
+        self.web_proxies = {}
+        self.proxy_lock = Lock()
         self.attempted_proxies = set()
         self.bake_lock = Lock()
         self.bake_renderer = None
@@ -263,6 +273,56 @@ def task_projects(tasks):
     return projects
 
 
+def changed_time_intervals(old_project, new_project) -> list[tuple[float, float]] | None:
+    if old_project is None:
+        return None
+    if (old_project.meta.model_dump(exclude={"title"}) != new_project.meta.model_dump(exclude={"title"})
+            or old_project.fonts != new_project.fonts
+            or old_project.assets != new_project.assets):
+        return None
+    old_extra = {k: v for k, v in old_project.compositions.items() if k != "main"}
+    new_extra = {k: v for k, v in new_project.compositions.items() if k != "main"}
+    if old_extra != new_extra:
+        return None
+    old_main = old_project.compositions["main"]
+    new_main = new_project.compositions["main"]
+    if (old_main.width, old_main.height, old_main.duration) != (new_main.width, new_main.height, new_main.duration):
+        return None
+    old_by_id = {layer.id: (idx, layer) for idx, layer in enumerate(old_main.layers)}
+    new_by_id = {layer.id: (idx, layer) for idx, layer in enumerate(new_main.layers)}
+    affected = {lid for lid in old_by_id.keys() | new_by_id.keys() if old_by_id.get(lid) != new_by_id.get(lid)}
+    if not affected:
+        return []
+    children = {}
+    for comp in (old_main, new_main):
+        for layer in comp.layers:
+            if layer.parent is not None:
+                children.setdefault(layer.parent, set()).add(layer.id)
+    queue = list(affected)
+    while queue:
+        parent_id = queue.pop()
+        for child_id in children.get(parent_id, ()):
+            if child_id not in affected:
+                affected.add(child_id)
+                queue.append(child_id)
+    duration = new_main.duration
+    intervals = []
+    for lid in affected:
+        for mapping in (old_by_id, new_by_id):
+            entry = mapping.get(lid)
+            if entry is not None:
+                layer = entry[1]
+                intervals.append((layer.start, layer.out if layer.out is not None else duration))
+    intervals.sort()
+    merged: list[tuple[float, float]] = []
+    for start, end in intervals:
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
 class Viewport:
     def __init__(self, root, proxies):
         self.root = root
@@ -271,8 +331,11 @@ class Viewport:
         self.closed = False
         self.renderers = {}
         self.ram_identity = None
+        self.ram_project = None
         self.ram_frames = OrderedDict()
         self.ram_bytes = 0
+        self.ram_pool = ThreadPoolExecutor(max_workers=RAM_WORKERS, thread_name_prefix="motionforge-ram")
+        self.ram_workers = {}
 
     def close(self):
         with self.lock:
@@ -280,17 +343,46 @@ class Viewport:
             for _, renderer in self.renderers.values():
                 renderer.close()
             self.renderers.clear()
+            for worker_lock, _, worker_renderer in self.ram_workers.values():
+                with worker_lock:
+                    if worker_renderer is not None:
+                        worker_renderer.close()
+            self.ram_workers.clear()
             self.ram_frames.clear()
             self.ram_bytes = 0
+            self.ram_project = None
+        self.ram_pool.shutdown(wait=False, cancel_futures=True)
+
+    def _sync_ram_cache(self, project, revision, identity):
+        if self.ram_identity is None or self.ram_identity[1] != identity:
+            self.ram_frames.clear()
+            self.ram_bytes = 0
+        elif self.ram_identity[0] != revision:
+            intervals = changed_time_intervals(self.ram_project, project)
+            if intervals is None:
+                self.ram_frames.clear()
+                self.ram_bytes = 0
+            else:
+                pad = 1.0 / project.meta.fps
+                for idx in list(self.ram_frames):
+                    t = idx / project.meta.fps
+                    if any(a - pad <= t <= b + pad for a, b in intervals):
+                        _, removed = self.ram_frames.pop(idx)
+                        self.ram_bytes -= len(removed)
+                for idx, (meta, binary) in list(self.ram_frames.items()):
+                    self.ram_frames[idx] = ({**meta, "revision": revision}, binary)
+        self.ram_identity = (revision, identity)
+        self.ram_project = project
 
     def ram_ranges(self):
-        ranges = []
-        for index in sorted(self.ram_frames):
-            if ranges and ranges[-1][1] == index:
-                ranges[-1][1] += 1
-            else:
-                ranges.append([index, index + 1])
-        return ranges
+        with self.lock:
+            ranges = []
+            for index in sorted(self.ram_frames):
+                if ranges and ranges[-1][1] == index:
+                    ranges[-1][1] += 1
+                else:
+                    ranges.append([index, index + 1])
+            return ranges
 
     def ram_frame(self, project, revision, index, quality="quarter"):
         size = project.meta.renderCanvas
@@ -299,32 +391,124 @@ class Viewport:
         t = index / project.meta.fps
         return self.frame(project, revision, t, scale, boxes=False, ram_index=index, ram_quality=quality)
 
-    def frame(self, project, revision, t, scale, *, boxes=True, ram_index=None, ram_quality=None):
+    def ram_batch(self, project, revision, start: int, stop: int, quality: str) -> list[tuple[dict, bytes]]:
+        size = project.meta.renderCanvas
+        ratio, video_edge, jpeg_quality = RAM_QUALITIES[quality]
+        scale = min(ratio, video_edge / max(size.width, size.height))
+        proxy_paths = {} if quality == "sharp" else {
+            name: self.proxies[asset.src] for name, asset in project.assets.items()
+            if asset.type == "video" and self.proxies.get(asset.src)
+        }
+        identity = quality, tuple(proxy_paths.items())
+        fps = project.meta.fps
+        comp = project.compositions["main"]
+
+        with self.lock:
+            if self.closed:
+                raise RuntimeError("Viewport closed")
+            self._sync_ram_cache(project, revision, identity)
+            hits = {}
+            misses = []
+            for idx in range(start, stop):
+                if idx in self.ram_frames:
+                    self.ram_frames.move_to_end(idx)
+                    meta, binary = self.ram_frames[idx]
+                    hits[idx] = ({**meta, "serverMs": 0.0}, binary)
+                else:
+                    misses.append(idx)
+
+        if misses:
+            worker_count = min(RAM_WORKERS, len(misses))
+            chunk_size = math.ceil(len(misses) / worker_count)
+            chunks = [misses[i * chunk_size:(i + 1) * chunk_size] for i in range(worker_count)]
+
+            def render_chunk(slot, indices):
+                with self.lock:
+                    if self.closed:
+                        raise RuntimeError("Viewport closed")
+                    slot_entry = self.ram_workers.get(slot)
+                    if slot_entry is None:
+                        slot_entry = [Lock(), None, None]
+                        self.ram_workers[slot] = slot_entry
+                slot_lock, old_id, renderer = slot_entry
+                rendered = []
+                with slot_lock:
+                    if renderer is None or old_id != identity:
+                        if renderer is not None:
+                            renderer.close()
+                        renderer = Renderer(project, self.root, preview=True, proxy_paths=proxy_paths,
+                                            playback_edge=video_edge)
+                        slot_entry[1] = identity
+                        slot_entry[2] = renderer
+                    else:
+                        renderer.replace_project(project)
+                    for idx in indices:
+                        t0 = time.perf_counter()
+                        t = idx / fps
+                        surface, _ = renderer.render(t, scale=scale, collect_boxes=False)
+                        encoded = surface.makeImageSnapshot().encodeToData(skia.kJPEG, jpeg_quality)
+                        if encoded is None:
+                            raise RuntimeError("Skia preview compression failed")
+                        w, h = surface.width(), surface.height()
+                        factor = min(w / comp.width, h / comp.height)
+                        meta = {
+                            "type": "frame", "revision": revision, "t": t, "scale": scale, "width": w, "height": h,
+                            "mime": "image/jpeg", "hitBoxes": [],
+                            "designBox": [(w - comp.width * factor) / 2, (h - comp.height * factor) / 2, factor],
+                            "frameIndex": idx,
+                            "serverMs": round((time.perf_counter() - t0) * 1000, 2),
+                        }
+                        rendered.append((idx, meta, bytes(encoded)))
+                return rendered
+
+            futures = [self.ram_pool.submit(render_chunk, slot, indices) for slot, indices in enumerate(chunks) if indices]
+            results = [item for future in futures for item in future.result()]
+            with self.lock:
+                if self.closed:
+                    raise RuntimeError("Viewport closed")
+                if self.ram_identity == (revision, identity):
+                    for idx, meta, binary in results:
+                        if idx in self.ram_frames:
+                            _, old_bin = self.ram_frames.pop(idx)
+                            self.ram_bytes -= len(old_bin)
+                        self.ram_frames[idx] = (meta, binary)
+                        self.ram_bytes += len(binary)
+                    while self.ram_bytes > RAM_CACHE_BYTES or len(self.ram_frames) > RAM_CACHE_FRAMES:
+                        _, (_, removed) = self.ram_frames.popitem(last=False)
+                        self.ram_bytes -= len(removed)
+                for idx, meta, binary in results:
+                    hits[idx] = (meta, binary)
+
+        return [hits[idx] for idx in range(start, stop)]
+
+    def frame(self, project, revision, t, scale, *, boxes=True, ram_index=None, ram_quality=None, max_edge=None):
         with self.lock:
             if self.closed:
                 raise RuntimeError("Viewport closed")
             return self._render_frame(project, revision, t, scale, boxes=boxes,
-                                      ram_index=ram_index, ram_quality=ram_quality)
+                                      ram_index=ram_index, ram_quality=ram_quality, max_edge=max_edge)
 
-    def _render_frame(self, project, revision, t, scale, *, boxes=True, ram_index=None, ram_quality=None):
+    def _render_frame(self, project, revision, t, scale, *, boxes=True, ram_index=None, ram_quality=None,
+                      max_edge=None):
         start = time.perf_counter()
-        proxy_paths = {} if scale == 1 or ram_quality == "sharp" else {
+        orig_scale = scale
+        if ram_index is None and max_edge is not None:
+            clamped_edge = min(4096, max(240, max_edge))
+            rc = project.meta.renderCanvas
+            scale = min(scale, clamped_edge / max(rc.width, rc.height))
+        proxy_paths = {} if orig_scale == 1 or ram_quality == "sharp" else {
             name: self.proxies[asset.src] for name, asset in project.assets.items()
             if asset.type == "video" and self.proxies.get(asset.src)
         }
         identity = ram_quality, tuple(proxy_paths.items())
         if ram_index is not None:
-            cache_identity = revision, identity
-            if self.ram_identity != cache_identity:
-                self.ram_frames.clear()
-                self.ram_bytes = 0
-                self.ram_identity = cache_identity
+            self._sync_ram_cache(project, revision, identity)
             if ram_index in self.ram_frames:
                 self.ram_frames.move_to_end(ram_index)
                 metadata, binary = self.ram_frames[ram_index]
                 return {**metadata, "serverMs": round((time.perf_counter() - start) * 1000, 2)}, binary
-        renderer_key = "ram" if ram_index is not None else scale
-        _, video_edge, jpeg_quality = RAM_QUALITIES[ram_quality] if ram_quality else (None, None, 85)
+        renderer_key = "ram" if ram_index is not None else round(scale, 4)
+        _, video_edge, jpeg_quality = RAM_QUALITIES[ram_quality] if ram_quality else (None, None, 92 if orig_scale == 1 else 85)
         old_identity, renderer = self.renderers.get(renderer_key, (None, None))
         if renderer is None or old_identity != identity:
             if renderer is not None:
@@ -335,7 +519,7 @@ class Viewport:
         else:
             renderer.replace_project(project)
         surface, bounds = renderer.render(t, scale=scale, collect_boxes=boxes)
-        png = scale == 1 and ram_quality is None
+        png = bool(project.meta.transparent) and orig_scale == 1 and ram_quality is None
         encoded = surface.makeImageSnapshot().encodeToData(skia.kPNG if png else skia.kJPEG, jpeg_quality)
         if encoded is None:
             raise RuntimeError("Skia preview compression failed")
@@ -343,6 +527,7 @@ class Viewport:
         comp = project.compositions["main"]
         factor = min(w / comp.width, h / comp.height)
         metadata = {"type": "frame", "revision": revision, "t": t, "scale": scale, "width": w, "height": h,
+                    "settled": orig_scale == 1 and ram_quality is None,
                     "mime": "image/png" if png else "image/jpeg", "hitBoxes": bounds or [],
                     "designBox": [(w - comp.width * factor) / 2, (h - comp.height * factor) / 2, factor],
                     "serverMs": round((time.perf_counter() - start) * 1000, 2)}
@@ -422,6 +607,10 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                         proxy = await asyncio.to_thread(generate_proxy, source, item.root / ".cache/proxy")
                         if proxy is not None:
                             item.proxies[asset.src] = proxy
+                        else:
+                            web_proxy = await asyncio.to_thread(generate_alpha_web_proxy, source, item.root / ".cache/proxy")
+                            if web_proxy is not None:
+                                item.web_proxies[asset.src] = web_proxy
                     except (OSError, ValueError, RuntimeError):
                         continue
                     except Exception as error:
@@ -966,10 +1155,34 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
             proxy_path = item.proxies.get(asset.src)
             if proxy_path is not None and proxy_path.is_file():
                 return FileResponse(proxy_path, media_type="video/mp4", headers=headers)
+            web_proxy = item.web_proxies.get(asset.src)
+            if web_proxy is not None and web_proxy.is_file():
+                return FileResponse(web_proxy, media_type="video/webm", headers=headers)
         try:
-            return FileResponse(resolve_asset(item.root, asset.src), headers=headers)
+            source = resolve_asset(item.root, asset.src)
         except (OSError, ValueError) as error:
             raise HTTPException(404, "Asset unavailable") from error
+        if asset.type == "video" and needs_web_proxy(source):
+            try:
+                with item.proxy_lock:
+                    proxy_path = item.proxies.get(asset.src)
+                    if proxy_path is not None and proxy_path.is_file():
+                        return FileResponse(proxy_path, media_type="video/mp4", headers=headers)
+                    web_proxy = item.web_proxies.get(asset.src)
+                    if web_proxy is not None and web_proxy.is_file():
+                        return FileResponse(web_proxy, media_type="video/webm", headers=headers)
+                    proxy_dir = item.root / ".cache/proxy"
+                    proxy = generate_proxy(source, proxy_dir)
+                    if proxy is not None:
+                        item.proxies[asset.src] = proxy
+                        return FileResponse(proxy, media_type="video/mp4", headers=headers)
+                    web_proxy = generate_alpha_web_proxy(source, proxy_dir)
+                    if web_proxy is not None:
+                        item.web_proxies[asset.src] = web_proxy
+                        return FileResponse(web_proxy, media_type="video/webm", headers=headers)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass
+        return FileResponse(source, headers=headers)
 
     def _cache_bake(item, key, payload, byte_len):
         if key in item.bake_cache:
@@ -1098,9 +1311,17 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                         t = float(command.get("t", 0))
                         if not math.isfinite(t):
                             raise ValueError("preview time must be finite")
+                        raw_edge = command.get("maxEdge")
+                        max_edge = None
+                        if raw_edge is not None:
+                            edge_val = float(raw_edge)
+                            if not math.isfinite(edge_val) or edge_val <= 0:
+                                raise ValueError("maxEdge must be finite and positive")
+                            max_edge = int(round(edge_val))
                         if kind == "preview_patch":
                             project, revision = store.temporary(command.get("operations", []), previous)
-                        result = asyncio.to_thread(viewport.frame, project, revision, min(last, max(0.0, t)), scale)
+                        result = asyncio.to_thread(viewport.frame, project, revision, min(last, max(0.0, t)), scale,
+                                                   max_edge=max_edge)
                         await transmit(result, command)
                     elif kind == "ram_preview":
                         chunked = "frameStart" in command or "frameEnd" in command
@@ -1113,16 +1334,20 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                             start, stop = command.get("frameStart"), command.get("frameEnd")
                             if (type(start) is not int or type(stop) is not int or not 0 <= start < stop <= total
                                     or stop - start > RAM_CHUNK_FRAMES):
-                                raise ValueError("RAM preview requires up to 8 consecutive project frames")
+                                raise ValueError(f"RAM preview requires up to {RAM_CHUNK_FRAMES} consecutive project frames")
+                            frames = await asyncio.to_thread(viewport.ram_batch, project, revision, start, stop, quality)
+                            req_id = command.get("requestId")
+                            for meta, binary in frames:
+                                await ws.send_json({**meta, "requestId": req_id, "ram": True})
+                                await ws.send_bytes(binary)
                         else:
                             start = max(0, round(float(command.get("tStart", 0)) * fps))
                             stop = min(total, math.ceil(float(command.get("tEnd", last)) * fps))
                             if not 0 <= start < stop or (stop - start) / fps > 20:
                                 raise ValueError("RAM preview requires a 0–20 second segment inside the project")
-                        for i in range(start, stop):
-                            result = (asyncio.to_thread(viewport.ram_frame, project, revision, i, quality) if chunked
-                                      else asyncio.to_thread(viewport.frame, project, revision, i / fps, .5, boxes=False))
-                            await transmit(result, command, ram=True)
+                            for i in range(start, stop):
+                                result = asyncio.to_thread(viewport.frame, project, revision, i / fps, .5, boxes=False)
+                                await transmit(result, command, ram=True)
                         message = {"type": "ram_done", "requestId": command.get("requestId"), "frames": stop - start}
                         if chunked:
                             message.update(revision=revision, quality=quality, ranges=viewport.ram_ranges())
