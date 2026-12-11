@@ -1,6 +1,6 @@
 # MotionForge 工作区
 
-项目根目录为本仓库。施工顺序和验收标准以用户提供的架构蓝图 `architecture_blueprint.md` 为准，先完整阅读第 0 节。换机后使用维护者提供的可访问副本。
+项目根目录为本仓库。施工顺序和验收标准以仓库内的架构蓝图 [architecture_blueprint.md](architecture_blueprint.md) 为准，先完整阅读第 0 节。
 
 - 使用 Python 3.11 和原生零构建网页。After Effects 原生构建使用 ExtendScript，调度与验帧使用 Python。项目无 Node.js/npm 依赖。
 - `OpenMotionWork` 与 `OpenMotion` 是只读来源。按 [README](README.md) 配置本机素材库路径。所有新代码、缓存、迁移副本和产物写入本工作区。执行旧脚本前先迁移所需代码并检查其输出目录。
