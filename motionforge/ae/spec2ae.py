@@ -1,12 +1,16 @@
 """Compile MotionForge 1.0 into the native ExtendScript builder's manifest."""
 
 import hashlib
+import io
 import math
 import os
 import re
 import shutil
 import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+from queue import SimpleQueue
+from threading import Lock
 
 import av
 import numpy as np
@@ -98,6 +102,80 @@ def basis(matrix):
             Transform(rotation=angle(right)))
 
 
+def _has_keyed_transform(transform: Transform) -> bool:
+    return any(isinstance(value, Keys) for value in (
+        transform.x, transform.y, transform.scale, transform.rotation, transform.opacity, transform.skew
+    ))
+
+
+def _layer_local_content_is_static(layer: Layer) -> bool:
+    if layer.type not in {"text", "shape", "image", "solid"} or layer.textAnimator is not None:
+        return False
+    if layer.shimmer and layer.shimmer.enabled and isinstance(layer.shimmer.progress, Keys):
+        return False
+    if layer.trim and any(isinstance(val, Keys) for val in (layer.trim.start, layer.trim.end, layer.trim.offset)):
+        return False
+    return True
+
+
+def _layer_is_static_in_comp(layer: Layer, comp: Composition) -> bool:
+    if layer.type in {"video", "precomp"} or layer.textAnimator is not None:
+        return False
+    if layer.shimmer and layer.shimmer.enabled and isinstance(layer.shimmer.progress, Keys):
+        return False
+    if layer.trim and any(isinstance(val, Keys) for val in (layer.trim.start, layer.trim.end, layer.trim.offset)):
+        return False
+    by_id = {item.id: item for item in comp.layers}
+    visited = set()
+    current = layer
+    while current is not None and current.id not in visited:
+        visited.add(current.id)
+        if _has_keyed_transform(current.transform):
+            return False
+        current = by_id.get(current.parent) if current.parent is not None else None
+    return True
+
+
+def _layer_animation_end(layer: Layer, comp: Composition) -> float | None:
+    if layer.type in {"video", "precomp"} or layer.textAnimator is not None:
+        return None
+    end_t = layer.start
+    if layer.shimmer and layer.shimmer.enabled and isinstance(layer.shimmer.progress, Keys):
+        if layer.shimmer.progress.loop:
+            return None
+        end_t = max(end_t, layer.shimmer.progress.k[-1].t)
+    if layer.trim:
+        for val in (layer.trim.start, layer.trim.end, layer.trim.offset):
+            if isinstance(val, Keys):
+                if val.loop:
+                    return None
+                end_t = max(end_t, val.k[-1].t)
+    by_id = {item.id: item for item in comp.layers}
+    visited = set()
+    current = layer
+    while current is not None and current.id not in visited:
+        visited.add(current.id)
+        xf = current.transform
+        for val in (xf.x, xf.y, xf.scale, xf.rotation, xf.opacity, xf.skew):
+            if isinstance(val, Keys):
+                if val.loop:
+                    return None
+                end_t = max(end_t, val.k[-1].t)
+        current = by_id.get(current.parent) if current.parent is not None else None
+    return end_t
+
+
+def _encode_fast_png(surface: skia.Surface) -> bytes:
+    w, h = surface.width(), surface.height()
+    buf = bytearray(w * h * 4)
+    info = skia.ImageInfo.Make(w, h, skia.kRGBA_8888_ColorType, skia.kUnpremul_AlphaType)
+    if not surface.readPixels(info, buf, w * 4):
+        return bytes(surface.makeImageSnapshot().encodeToData(skia.kPNG, 90))
+    bio = io.BytesIO()
+    Image.frombuffer("RGBA", (w, h), buf, "raw", "RGBA", 0, 1).save(bio, format="PNG", compress_level=1)
+    return bio.getvalue()
+
+
 class Compiler:
     def __init__(self, project: Project, root: Path, output: Path):
         self.source_project = project
@@ -111,6 +189,7 @@ class Compiler:
         self.fonts = {}
         self.media = {}
         self.layer_progress = None
+        self._sprite_renderer = None
 
     def copied(self, asset_id):
         if asset_id in self.media:
@@ -335,10 +414,34 @@ class Compiler:
             common.update(t="text", **self.native_text(layer))
         return common
 
+    def bake_static_sprite(self, layer: Layer, comp: Composition, comp_cid: str, *, cache_key="",
+                           parent_override=None, transform_override=None):
+        digest = hashlib.sha256((cache_key + "sprite:" + layer.model_dump_json()).encode("utf-8")).hexdigest()[:20]
+        directory = self.output / "assets" / ("baked-" + digest)
+        directory.mkdir(parents=True, exist_ok=True)
+        if self._sprite_renderer is None:
+            self._sprite_renderer = Renderer(self.project, self.root)
+        png_bytes, (left, top, _, _) = self._sprite_renderer.bake_layer_sprite(
+            comp_cid, layer.id, scale=1.0, apply_masks=True, fast_png=True
+        )
+        (directory / "f_00000.png").write_bytes(png_bytes)
+        in_f = layer.start * self.fps
+        out_f = (layer.out if layer.out is not None else comp.duration) * self.fps
+        xf = transform_override if transform_override is not None else layer.transform
+        parent = parent_override if parent_override is not None else layer.parent
+        fields = transform_fields(xf, self.fps)
+        fields["org"] = (xf.anchor[0] - left, xf.anchor[1] - top)
+        self.notes.append(f"{layer.id}: static PNG sprite in {directory.name}.")
+        return {"t": "seq", "k": layer.id, "label": layer.name or layer.id,
+                "labelColor": self._label_color(layer),
+                "dir": directory.relative_to(self.output).as_posix(),
+                "pngs": 1, "seqFps": self.fps, "startF": math.floor(in_f), "inF": in_f, "outF": out_f,
+                "parent": parent, "enabled": layer.enabled, **fields}
+
     def bake(self, layer: Layer, comp: Composition, *, cache_key=""):
         digest = hashlib.sha256((cache_key + layer.model_dump_json()).encode("utf-8")).hexdigest()[:20]
         directory = self.output / "assets" / ("baked-" + digest)
-        directory.mkdir(exist_ok=True)
+        directory.mkdir(parents=True, exist_ok=True)
         # Preserve every parent transform in the isolated rendering.
         parents = set()
         index = {item.id: item for item in comp.layers}
@@ -353,18 +456,92 @@ class Compiler:
         meta = self.project.meta.model_copy(update={"renderCanvas": self.project.meta.renderCanvas.model_copy(update=canvas)})
         isolated = self.project.model_copy(update={"compositions": {**self.project.compositions, "bake": baked_comp},
                                                   "meta": meta})
-        count = frame_count(comp.duration, self.fps)
-        with Renderer(isolated, self.root) as renderer:
-            for index in range(count):
-                surface, _ = renderer.render(index / self.fps, alpha=True, composition="bake")
-                image = surface.makeImageSnapshot().encodeToData(skia.kPNG, 100)
-                (directory / f"f_{index:05d}.png").write_bytes(bytes(image))
-                if self.layer_progress:
-                    self.layer_progress((index + 1) / count)
-        self.notes.append(f"{layer.id}: explicit PNG fallback, {count} frames in {directory.name}.")
+        total_frames = frame_count(comp.duration, self.fps)
+        in_f = max(0, math.floor(layer.start * self.fps))
+        out_f = min(total_frames, math.ceil((layer.out if layer.out is not None else comp.duration) * self.fps))
+        span = max(1, out_f - in_f)
+
+        if _layer_is_static_in_comp(layer, comp):
+            with Renderer(isolated, self.root) as renderer:
+                surface, _ = renderer.render(in_f / self.fps, alpha=True, composition="bake")
+                (directory / "f_00000.png").write_bytes(_encode_fast_png(surface))
+            if self.layer_progress:
+                self.layer_progress(1.0)
+            self.notes.append(f"{layer.id}: static PNG fallback (1 frame) in {directory.name}.")
+            return {"t": "seq", "k": layer.id, "label": layer.name or layer.id, "labelColor": 11,
+                    "dir": directory.relative_to(self.output).as_posix(),
+                    "pngs": 1, "seqFps": self.fps, "startF": in_f, "inF": in_f, "outF": out_f,
+                    **transform_fields(Transform(), self.fps)}
+
+        anim_end = _layer_animation_end(layer, comp)
+        active_span = min(span, max(1, math.ceil(anim_end * self.fps) - in_f + 1)) if anim_end is not None else span
+        workers = min(6, max(1, os.cpu_count() or 4)) if active_span >= 8 else 1
+        if workers == 1:
+            with Renderer(isolated, self.root) as renderer:
+                last_bytes = b""
+                for idx in range(active_span):
+                    surface, _ = renderer.render((in_f + idx) / self.fps, alpha=True, composition="bake")
+                    last_bytes = _encode_fast_png(surface)
+                    (directory / f"f_{idx:05d}.png").write_bytes(last_bytes)
+                    if self.layer_progress:
+                        self.layer_progress((idx + 1) / span)
+                for idx in range(active_span, span):
+                    (directory / f"f_{idx:05d}.png").write_bytes(last_bytes)
+                if self.layer_progress and active_span < span:
+                    self.layer_progress(1.0)
+        else:
+            slots = [[Lock(), None] for _ in range(workers)]
+            free = SimpleQueue()
+            for slot_idx in range(workers):
+                free.put(slot_idx)
+            chunk_size = max(1, math.ceil(active_span / workers))
+            slices = [range(s, min(active_span, s + chunk_size)) for s in range(0, active_span, chunk_size)]
+
+            def bake_slice(indices):
+                slot_idx = free.get()
+                try:
+                    slot_lock, r = slots[slot_idx]
+                    with slot_lock:
+                        if r is None:
+                            r = Renderer(isolated, self.root)
+                            slots[slot_idx][1] = r
+                        tail_data = None
+                        for idx in indices:
+                            surface, _ = r.render((in_f + idx) / self.fps, alpha=True, composition="bake")
+                            png_data = _encode_fast_png(surface)
+                            (directory / f"f_{idx:05d}.png").write_bytes(png_data)
+                            if idx == active_span - 1:
+                                tail_data = png_data
+                    return len(indices), tail_data
+                finally:
+                    free.put(slot_idx)
+
+            done_count = 0
+            tail_bytes = None
+            try:
+                with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="mf-ae-bake") as pool:
+                    for fut in as_completed([pool.submit(bake_slice, sl) for sl in slices]):
+                        cnt, maybe_tail = fut.result()
+                        done_count += cnt
+                        if maybe_tail is not None:
+                            tail_bytes = maybe_tail
+                        if self.layer_progress:
+                            self.layer_progress(done_count / span)
+                if tail_bytes is not None and active_span < span:
+                    for idx in range(active_span, span):
+                        (directory / f"f_{idx:05d}.png").write_bytes(tail_bytes)
+                    if self.layer_progress:
+                        self.layer_progress(1.0)
+            finally:
+                for slot_lock, r in slots:
+                    with slot_lock:
+                        if r is not None:
+                            r.close()
+
+        self.notes.append(f"{layer.id}: explicit PNG fallback, {span} frames in {directory.name}.")
         return {"t": "seq", "k": layer.id, "label": layer.name or layer.id, "labelColor": 11,
                 "dir": directory.relative_to(self.output).as_posix(),
-                "pngs": count, "seqFps": self.fps, "inF": 0, "outF": count,
+                "pngs": span, "seqFps": self.fps, "startF": in_f, "inF": in_f, "outF": out_f,
                 **transform_fields(Transform(), self.fps)}
 
     def compile(self, *, progress=None):
@@ -384,36 +561,41 @@ class Compiler:
         root = "__motionforge_output" if wrapped else "main"
         while wrapped and root in self.project.compositions:
             root += "_"
-        for cid, comp in self.project.compositions.items():
-            nodes = []
-            layers = []
-            for layer in comp.layers:
-                self.layer_progress = (lambda fraction, done=done: progress(done + fraction, total)) if progress else None
-                record = self.layer(layer, comp, cid, nodes)
-                if record is not None:
-                    layers.append(record)
+        try:
+            for cid, comp in self.project.compositions.items():
+                nodes = []
+                layers = []
+                for layer in comp.layers:
+                    self.layer_progress = (lambda fraction, done=done: progress(done + fraction, total)) if progress else None
+                    record = self.layer(layer, comp, cid, nodes)
+                    if record is not None:
+                        layers.append(record)
+                    done += 1
+                    if progress:
+                        progress(done, total)
+                self.layer_progress = None
+                filename = "comp/" + hashlib.sha256(cid.encode("utf-8")).hexdigest()[:20] + ".json"
+                atomic_json(self.output / filename, {"layers": layers, "nodes": nodes, "clips": []}, ascii_only=True)
+                info = self.comp_meta.get(cid)
+                if cid == root:
+                    label, folder = "Output" if wrapped else (self.project.meta.title or "Master"), "master"
+                elif flat and cid == "main":
+                    label, folder = "主画面", "components"
+                elif info:
+                    label, folder = info.label, info.folder
+                else:
+                    label, folder = cid, "components"
+                comp_records.append({"cid": cid, "label": label, "folder": folder, "hideShy": True,
+                                     "parent": cid != root, "file": filename,
+                                     "w": comp.width, "h": comp.height, "frames": frame_count(comp.duration, self.fps),
+                                     "bg": bg if cid == root else "rgba(0,0,0,0)"})
                 done += 1
                 if progress:
                     progress(done, total)
-            self.layer_progress = None
-            filename = "comp/" + hashlib.sha256(cid.encode("utf-8")).hexdigest()[:20] + ".json"
-            atomic_json(self.output / filename, {"layers": layers, "nodes": nodes, "clips": []}, ascii_only=True)
-            info = self.comp_meta.get(cid)
-            if cid == root:
-                label, folder = "Output" if wrapped else (self.project.meta.title or "Master"), "master"
-            elif flat and cid == "main":
-                label, folder = "主画面", "components"
-            elif info:
-                label, folder = info.label, info.folder
-            else:
-                label, folder = cid, "components"
-            comp_records.append({"cid": cid, "label": label, "folder": folder, "hideShy": True,
-                                 "parent": cid != root, "file": filename,
-                                 "w": comp.width, "h": comp.height, "frames": frame_count(comp.duration, self.fps),
-                                 "bg": bg if cid == root else "rgba(0,0,0,0)"})
-            done += 1
-            if progress:
-                progress(done, total)
+        finally:
+            if self._sprite_renderer is not None:
+                self._sprite_renderer.close()
+                self._sprite_renderer = None
         if wrapped:
             factor = min(target.width / main.width, target.height / main.height)
             fit = Transform(x=(target.width - main.width * factor) / 2, y=(target.height - main.height * factor) / 2,

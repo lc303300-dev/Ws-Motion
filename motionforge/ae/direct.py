@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from py_aep import AlphaMode, FootageItem, ImportOptions, KeyframeEase, KeyframeInterpolationType as Interpolation, new, parse
 
-from motionforge.ae.spec2ae import Compiler
+from motionforge.ae.spec2ae import Compiler, _layer_local_content_is_static, basis
 from motionforge.io import project_delivery_directory
 
 
@@ -22,6 +22,15 @@ class DirectCompiler(Compiler):
         self.baked.append(layer.name or layer.id)
         return super().bake(layer, comp, cache_key=self.bake_run + str(len(self.baked)))
 
+    def bake_static(self, layer, comp, comp_cid, *, parent_override=None, transform_override=None):
+        self.baked.append(layer.name or layer.id)
+        return super().bake_static_sprite(
+            layer, comp, comp_cid,
+            cache_key=self.bake_run + str(len(self.baked)),
+            parent_override=parent_override,
+            transform_override=transform_override,
+        )
+
     def layer(self, layer, comp, comp_cid, nodes):
         native_nodes = []
         entry = super().layer(layer, comp, comp_cid, native_nodes)
@@ -32,10 +41,23 @@ class DirectCompiler(Compiler):
                            for key in track.get("k", ()))
                            for record in records for name in ("px", "py", "scale", "rot", "op")
                            if (track := record.get(name)))
-        if entry and (unsupported or entry["t"] in {"text", "vsvg"} or entry.get("fit") == "cover"
-                      or entry.get("loop") or entry.get("rate", 1) != 1):
+        if entry and (unsupported or entry["t"] in {"text", "vsvg"}
+                      or entry.get("loop") or entry.get("rate", 1) <= 0):
             if any(child.parent == layer.id for child in comp.layers):
                 raise ValueError(f"「{layer.name or layer.id}」有子图层且使用了直写暂不支持的属性，请使用旧版导出引擎。")
+            if (_layer_local_content_is_static(layer) and layer.transform.skew == 0
+                    and not any(track.get("loop") or any(len(key) > 2 and isinstance(key[2], dict) and key[2].get("fx")
+                                for key in track.get("k", ()))
+                                for name in ("px", "py", "scale", "rot", "op")
+                                if (track := entry.get(name)))):
+                kept_nodes = [node for node in native_nodes if node["k"] != layer.id + "::text-origin"]
+                if layer.baseMatrix is not None:
+                    nodes.extend(kept_nodes)
+                    tail_xf = basis(layer.baseMatrix)[1].model_copy(update={"opacity": layer.transform.opacity})
+                    return self.bake_static(layer, comp, comp_cid,
+                                            parent_override=layer.id + "::basis",
+                                            transform_override=tail_xf)
+                return self.bake_static(layer, comp, comp_cid)
             return self.bake(layer, comp)
         if unsupported:
             raise ValueError(f"「{layer.name or layer.id}」的空对象动画需要旧版导出引擎。")
@@ -146,7 +168,10 @@ def write_aep(manifest, compiled, output, progress, before_publish=None):
             if kind == "comp":
                 layer = comp.add(comps[entry["cid"]])
                 layer.collapse_transformation = entry["collapse"]
-                layer.start_time = entry["startF"] / fps - entry.get("mediaStart", 0)
+                rate = entry.get("rate", 1)
+                if rate != 1:
+                    layer.stretch = 100.0 / rate
+                layer.start_time = entry["startF"] / fps - entry.get("mediaStart", 0) / rate
             elif kind in {"image", "video"}:
                 layer = comp.add(footage(entry["src"], entry["assetName"], video=kind == "video"))
                 sx, sy = entry["w"] / entry["nw"], entry["h"] / entry["nh"]
@@ -155,8 +180,15 @@ def write_aep(manifest, compiled, output, progress, before_publish=None):
                     multiplier = (min(sx, sy),) * 2
                     offset = ((entry["nw"] * multiplier[0] - entry["w"]) / 2,
                               (entry["nh"] * multiplier[1] - entry["h"]) / 2)
+                elif entry["fit"] == "cover":
+                    multiplier = (max(sx, sy),) * 2
+                    offset = ((entry["nw"] * multiplier[0] - entry["w"]) / 2,
+                              (entry["nh"] * multiplier[1] - entry["h"]) / 2)
                 if kind == "video":
-                    layer.start_time = entry["inF"] / fps - entry["mediaStart"]
+                    rate = entry.get("rate", 1)
+                    if rate != 1:
+                        layer.stretch = 100.0 / rate
+                    layer.start_time = entry["inF"] / fps - entry["mediaStart"] / rate
                     layer.audio_enabled = False
             elif kind == "box":
                 width, height = entry["size"]["v"]
@@ -167,6 +199,8 @@ def write_aep(manifest, compiled, output, progress, before_publish=None):
                     **op, "k": [[frame, [value[0] * alpha], *ease] for frame, value, *ease in op["k"]]}}
             elif kind == "seq":
                 layer = comp.add(footage(entry["dir"] + "/f_00000.png", entry["label"], entry["pngs"] > 1))
+                if entry["pngs"] > 1 and entry.get("startF"):
+                    layer.start_time = entry["startF"] / fps
             else:
                 raise ValueError(f"「{entry['label']}」需要旧版导出引擎。")
             layer.in_point = round(entry["inF"], 6) / fps

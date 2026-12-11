@@ -466,7 +466,8 @@ class Renderer:
                 canvas.restore()
         canvas.restore()
 
-    def bake_layer_sprite(self, composition: str, layer_id: str, *, scale: float = 1.0) -> tuple[bytes, tuple[float, float, float, float]]:
+    def bake_layer_sprite(self, composition: str, layer_id: str, *, scale: float = 1.0,
+                          apply_masks: bool = False, fast_png: bool = False) -> tuple[bytes, tuple[float, float, float, float]]:
         comp = self.project.compositions[composition]
         layer = next((item for item in comp.layers if item.id == layer_id), None)
         if layer is None:
@@ -483,6 +484,17 @@ class Renderer:
         margin = (2 + math.ceil(sum(2 * (e.radius if e.radius is not None else e.blur) + abs(e.distance)
                                     for e in layer.effects))) if layer.effects else 2
         l, t, r, b = bounds
+        if apply_masks and layer.masks and not layer.effects:
+            for mask in layer.masks:
+                if not mask.inverted:
+                    mb = skia_path(mask.path).computeTightBounds()
+                    if not mb.isEmpty():
+                        l = max(l, mb.left())
+                        t = max(t, mb.top())
+                        r = min(r, mb.right())
+                        b = min(b, mb.bottom())
+            r = max(l + 1.0, r)
+            b = max(t + 1.0, b)
         left = math.floor(l - margin)
         top = math.floor(t - margin)
         right = max(left + 1, math.ceil(r + margin))
@@ -496,7 +508,21 @@ class Renderer:
         canvas.clear(skia.ColorTRANSPARENT)
         canvas.scale(sx, sy)
         canvas.translate(-left, -top)
+        if apply_masks and layer.masks:
+            for mask in layer.masks:
+                operation = skia.ClipOp.kDifference if mask.inverted else skia.ClipOp.kIntersect
+                canvas.clipPath(skia_path(mask.path), operation, True)
         self._draw_with_effects(canvas, layer, bounds, content)
+        if fast_png:
+            buf = bytearray(pw * ph * 4)
+            info = skia.ImageInfo.Make(pw, ph, RGBA, STRAIGHT)
+            if surface.readPixels(info, buf, pw * 4):
+                import io
+                from PIL import Image
+
+                bio = io.BytesIO()
+                Image.frombuffer("RGBA", (pw, ph), buf, "raw", "RGBA", 0, 1).save(bio, format="PNG", compress_level=1)
+                return bio.getvalue(), (float(left), float(top), float(right), float(bottom))
         encoded = surface.makeImageSnapshot().encodeToData(skia.kPNG, 90)
         if encoded is None:
             raise RuntimeError("Skia sprite bake failed")

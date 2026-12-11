@@ -738,6 +738,7 @@
     function seqLayer(comp, L, dur) {
       var item = L.pngs > 1 ? importFile(L.dir + "/f_00000.png", { seq: true, fps: L.seqFps, folder: fSeq }) : importFile(L.dir + "/f_00000.png", { folder: fSeq });
       var layer = comp.layers.add(item);
+      if (L.pngs > 1 && L.startF) layer.startTime = L.startF / FPS;
       if (L.pngs > 1 && L.seq && L.seq.length) {
         // a frame that holds reuses its PNG: Time Remap maps each sequence frame to its PNG; keys only where the step changes.
         // After Effects' two default keys are overwritten in place, never removed (removing them can loop forever)
