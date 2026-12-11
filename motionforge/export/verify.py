@@ -31,7 +31,7 @@ def difference(a, b):
 
 
 def verify(path: Path, project=None, *, still=None, motion=None, reference=None, reference_time=None, out_dir=None,
-           ink_background=None, ink_boxes=None):
+           ink_background=None, ink_boxes=None, progress=None):
     started = time.perf_counter()
     metadata = probe(path)
     video = next((stream for stream in metadata["streams"] if stream["codec_type"] == "video"), None)
@@ -87,6 +87,8 @@ def verify(path: Path, project=None, *, still=None, motion=None, reference=None,
                     prev = current if active else None
                 else:
                     prev = None
+                if progress:
+                    progress(count, expected)
         except av.error.FFmpegError as error:
             decode_error = str(error)
 

@@ -10,7 +10,9 @@
   function sec() { return ((new Date().getTime() - T0) / 1000).toFixed(1) + "s"; }
   function writeFile(p, s, mode) { var f = new File(p); f.encoding = "UTF-8"; f.open(mode || "w"); f.write(s); f.close(); }
   function log(s) { writeFile(OUT + "ae_build_log.txt", "[" + sec() + "] " + s + "\n", "a"); }
-  function status(s) { writeFile(OUT + "ae_status.txt", "[" + sec() + "] " + s); }
+  function status(s, progress) {
+    writeFile(OUT + "ae_status.txt", "[" + sec() + "] " + s + (progress === undefined ? "" : "\nprogress=" + progress.toFixed(5)));
+  }
   function readJSON(p) {
     var f = new File(p); f.encoding = "UTF-8";
     if (!f.open("r")) throw new Error("Cannot read " + p);
@@ -778,7 +780,7 @@
     var totals = { layers: 0, failed: 0 };
     for (var cj = 0; cj < M.comps.length; cj++) {
       var meta = M.comps[cj], comp = COMP[meta.cid], C = readJSON(OUT + meta.file), dur = comp.duration;
-      status(meta.cid + ": building");
+      status(meta.cid + ": building", cj / M.comps.length);
       var bgc = cssRGB(meta.bg);
       if (bgc && bgc.a > 0.01) {
         var solid = comp.layers.addSolid(bgc.c, meta.label + " background", comp.width, comp.height, 1, dur);
@@ -789,7 +791,8 @@
       var made = {}, order = [], nl = C.layers.length, failed = 0;
       for (var i = 0; i < nl; i++) {
         var L = C.layers[i], outL = null, tl = new Date().getTime();
-        status(meta.cid + ": layer " + (i + 1) + "/" + nl + " (" + L.t + ") " + L.k);
+        status(meta.cid + ": layer " + (i + 1) + "/" + nl + " (" + L.t + ") " + L.k,
+               (cj + i / Math.max(1, nl + (C.nodes || []).length + 1)) / M.comps.length);
         try {
           if (L.t === "box") {
             var bl = boxLayer(comp, L);
@@ -910,7 +913,7 @@
       var NODES = C.nodes || [], nullL = {}, npar = 0;
       for (var nd = 0; nd < NODES.length; nd++) {
         var N = NODES[nd];
-        status(meta.cid + ": null " + N.k);
+        status(meta.cid + ": null " + N.k, (cj + (nl + nd) / (nl + NODES.length + 1)) / M.comps.length);
         var nl0 = comp.layers.addNull(dur);
         nl0.name = N.label || "group";
         try { nl0.source.parentFolder = fSolids; } catch (eS) {}
@@ -974,21 +977,33 @@
       $.gc();
     }
     var rootComp = COMP[M.root];
+    rootComp.openInViewer();
     if (CFG.frames) {
-      var opts = ["\u5e26\u6709 Alpha \u7684 TIFF \u5e8f\u5217 ", "TIFF Sequence with Alpha"];
-      for (var vi = 0; vi < CFG.indices.length; vi++) {
-        var sample = proj.renderQueue.items.add(rootComp), om = sample.outputModule(1), available = om.templates;
+      // Save the deliverable before adding machine-specific verification settings.
+      proj.save();
+      try {
+        var opts = ["\u5e26\u6709 Alpha \u7684 TIFF \u5e8f\u5217", "TIFF Sequence with Alpha"];
         var sampleTemplate = "";
-        for (var op = 0; op < opts.length && !sampleTemplate; op++) for (var it = 0; it < available.length; it++) {
-          if (opts[op] === available[it]) sampleTemplate = available[it];
+        for (var vi = 0; vi < CFG.indices.length; vi++) {
+          var sample = proj.renderQueue.items.add(rootComp), om = sample.outputModule(1);
+          if (!sampleTemplate) {
+            var available = om.templates;
+            for (var op = 0; op < opts.length && !sampleTemplate; op++) for (var it = 0; it < available.length; it++) {
+              if (opts[op] === available[it].replace(/^\s+|\s+$/g, "")) sampleTemplate = available[it];
+            }
+            for (var ti = 0; ti < available.length && !sampleTemplate; ti++) {
+              if (/^\s*[^_]*\bTIFF\b/i.test(available[ti])) sampleTemplate = available[ti];
+            }
+            if (!sampleTemplate) throw new Error("No lossless TIFF output-module template: " + available.join(", "));
+          }
+          om.applyTemplate(sampleTemplate);
+          om.file = new File(CFG.frames + "/sample-" + CFG.indices[vi] + "-[#####].tif");
+          sample.timeSpanStart = CFG.indices[vi] / FPS;
+          sample.timeSpanDuration = 1 / FPS;
         }
-        if (!sampleTemplate) throw new Error("No lossless TIFF output-module template: " + available.join(", "));
-        om.applyTemplate(sampleTemplate);
-        om.file = new File(CFG.frames + "/sample-" + CFG.indices[vi] + "-[#####].tif");
-        sample.timeSpanStart = CFG.indices[vi] / FPS;
-        sample.timeSpanDuration = 1 / FPS;
-      }
-      log("verification template: " + sampleTemplate + " (" + CFG.indices.length + " single frames)");
+        proj.save(new File(CFG.verificationAep));
+        log("verification template: " + sampleTemplate + " (" + CFG.indices.length + " single frames)");
+      } catch (eVerify) { log("VERIFICATION UNAVAILABLE: " + eVerify.toString()); }
     } else if (CFG.movie) {
       var job = proj.renderQueue.items.add(rootComp), output = job.outputModule(1), list = output.templates;
       var selected = "", options = ["H.264 - \u5339\u914d\u6e32\u67d3\u8bbe\u7f6e - 40 Mbps", "H.264 - Match Render Settings - 40 Mbps",
@@ -999,8 +1014,7 @@
       output.file = new File(CFG.movie);
       log("output template: " + selected);
     }
-    rootComp.openInViewer();
-    proj.save();
+    if (!CFG.frames) proj.save();
     var audit = [], counts = { trim: 0, text: 0, shimmer: 0, animators: 0, audio: 0, precomp: 0, shy: 0, comps: 0, keyframes: [] };
     function walk(group) {
       if (group.matchName === "ADBE Vector Filter - Trim") counts.trim++;

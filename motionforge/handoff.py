@@ -1,0 +1,185 @@
+"""Read-only task lookup and handoff from the files already on disk."""
+
+import json
+import re
+import unicodedata
+from pathlib import Path
+from urllib.parse import unquote
+
+
+TASKS = Path(__file__).resolve().parents[1] / "tasks"
+BRIEF_LIMIT = 4500
+TIMELINE_LIMIT = 16
+LEDGER_ROW = re.compile(r"^\|\s*[^|]+\|\s*(.*?)\s*\|\s*\[[^\]]*\]\(([^)]+)\)\s*\|")
+
+
+def _name_key(value):
+    return "".join(char for char in unicodedata.normalize("NFKC", value).casefold() if char.isalnum())
+
+
+def _read_json(path, issues):
+    try:
+        value = json.loads(path.read_text(encoding="utf-8-sig"))
+        if not isinstance(value, dict):
+            raise ValueError("expected a JSON object")
+        return value
+    except (OSError, ValueError) as error:
+        issues.append(f"{path.name}: {error}")
+        return {}
+
+
+def _read_brief(path, issues):
+    try:
+        return path.read_text(encoding="utf-8-sig").strip()
+    except (OSError, ValueError) as error:
+        issues.append(f"{path.name}: {error}")
+        return ""
+
+
+def _ledger_titles(tasks):
+    titles = {}
+    ledger = tasks / "TASKS.local.md"
+    if ledger.is_file():
+        for line in ledger.read_text(encoding="utf-8-sig").splitlines():
+            match = LEDGER_ROW.match(line)
+            if match:
+                title, link = match.groups()
+                target = (tasks / unquote(link.removeprefix("<").removesuffix(">"))).resolve()
+                task = target.parent if target.name == "00-brief.md" else target
+                titles.setdefault(task, []).append(title.replace("\\|", "|"))
+    return titles
+
+
+def _timeline(spec):
+    meta = spec.get("meta", {})
+    main = spec.get("compositions", {}).get("main", {})
+    layers = main.get("layers", [])
+    duration = main.get("duration", meta.get("duration"))
+    sections = {}
+    for layer in layers:
+        group = layer.get("group")
+        layer_id = layer.get("id")
+        key = ("group", group.split("/", 1)[0]) if group else ("layer", layer_id)
+        section = sections.setdefault(key, {
+            key[0]: key[1],
+            "start": layer.get("in", 0),
+            "end": layer.get("out") or duration,
+            "exampleLayerIds": [],
+        })
+        section["start"] = min(section["start"], layer.get("in", 0))
+        end = layer.get("out") or duration
+        if end is not None:
+            section["end"] = max(section["end"] or end, end)
+        if not group and layer.get("name"):
+            section["name"] = layer["name"]
+        if len(section["exampleLayerIds"]) < 2:
+            section["exampleLayerIds"].append(layer_id)
+    ordered = sorted(sections.values(), key=lambda section: section["start"])
+    return {
+        "title": meta.get("title"),
+        "duration": meta.get("duration"),
+        "fps": meta.get("fps", 30),
+        "designCanvas": meta.get("designCanvas"),
+        "renderCanvas": meta.get("renderCanvas"),
+        "mainLayerCount": len(layers),
+        "audioTrackCount": len(spec.get("audio", {}).get("tracks", [])),
+        "timeline": ordered[:TIMELINE_LIMIT],
+        "omittedTimelineEntries": max(0, len(ordered) - TIMELINE_LIMIT),
+    }
+
+
+def handoff(query: str, tasks: Path = TASKS):
+    """Return either one task's context or a list of matches requiring disambiguation."""
+    tasks = tasks.resolve()
+    lookup = _name_key(query)
+    if not lookup:
+        raise ValueError("provide a project name or task ID")
+
+    ledger_titles = _ledger_titles(tasks)
+    roots = [path for path in tasks.glob("*") if not path.name.startswith("_")]
+    roots.extend(path for path in tasks.glob("_archive/*/*") if not path.name.startswith("_"))
+    exact, partial = [], []
+    for root in sorted(roots):
+        if not root.is_dir() or not root.resolve().is_relative_to(tasks):
+            continue
+        manifest_path = root / "task.json"
+        spec_path = root / "project/spec.json"
+        brief_path = root / "00-brief.md"
+        if not any(path.is_file() for path in (manifest_path, spec_path, brief_path)):
+            continue
+        issues = []
+        manifest = _read_json(manifest_path, issues) if manifest_path.is_file() else {}
+        spec = _read_json(spec_path, issues) if spec_path.is_file() else {}
+        project_key = root.relative_to(tasks).as_posix()
+        meta = spec.get("meta")
+        spec_title = meta.get("title") if isinstance(meta, dict) else None
+        ledger_names = ledger_titles.get(root.resolve(), [])
+        title = manifest.get("title") or next(iter(ledger_names), None) or spec_title
+        if not title and brief_path.is_file():
+            heading = re.search(r"^# +(.+)$", _read_brief(brief_path, issues), re.MULTILINE)
+            if heading:
+                title = heading[1].strip()
+        title = title or root.name
+        aliases = manifest.get("aliases", [])
+        if not isinstance(aliases, list):
+            aliases = []
+            issues.append("task.json: aliases must be an array of strings")
+        names = [project_key, root.name, manifest.get("id"), title, spec_title, *ledger_names, *aliases]
+        keys = {_name_key(name) for name in names if isinstance(name, str)} - {""}
+        summary = {"title": title, "key": project_key, "status": manifest.get("status")}
+        candidate = (summary, root, manifest, spec, issues)
+        if query.strip().replace("\\", "/") == project_key:
+            exact = [candidate]
+            break
+        if lookup in keys:
+            exact.append(candidate)
+        elif any(lookup in key for key in keys):
+            partial.append(candidate)
+
+    matches = exact or partial
+    if len(matches) != 1:
+        return {
+            "result": "ambiguous" if matches else "not_found",
+            "query": query,
+            "matches": [summary for summary, *_ in matches],
+        }
+
+    summary, root, manifest, spec, issues = matches[0]
+    paths = {}
+    for name, relative in {
+        "brief": "00-brief.md",
+        "task": "task.json",
+        "spec": "project/spec.json",
+        "intake": "02-work/intake.json",
+        "references": "01-ref",
+        "work": "02-work",
+        "delivery": "04-deliver",
+    }.items():
+        path = root / relative
+        paths[name] = str(path) if path.exists() else None
+    brief = _read_brief(Path(paths["brief"]), issues) if paths["brief"] else ""
+    intake = _read_json(Path(paths["intake"]), issues) if paths["intake"] else {}
+    history = manifest.get("history", [])
+    try:
+        project = _timeline(spec) if spec else None
+    except (TypeError, AttributeError, KeyError, ValueError) as error:
+        project = None
+        issues.append(f"spec.json timeline: {error}")
+    return {
+        "result": "found",
+        "task": summary,
+        "directory": str(root),
+        "paths": paths,
+        "project": project,
+        "confirmedIntake": {
+            key: intake[key]
+            for key in ("confirmed", "backgroundMode", "videoBackground", "duration", "ratio", "audio")
+            if key in intake
+        } if intake.get("confirmed") is True else None,
+        "recentHistory": history[-3:] if isinstance(history, list) else [],
+        "recordedExports": manifest.get("exports", []),
+        "recordedAeExports": manifest.get("ae_exports", []),
+        "brief": brief[:BRIEF_LIMIT],
+        "briefTruncated": len(brief) > BRIEF_LIMIT,
+        "issues": issues,
+    }

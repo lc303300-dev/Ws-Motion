@@ -66,14 +66,21 @@ export function transformPatch(layer, index, t, fps, changed) {
   return [{ op: "add", path: `/compositions/main/layers/${index}/transform`, value: transform }];
 }
 
-export function inspector(dom, layer, index, t, duration, warnings, callbacks) {
+export function inspector(dom, layer, index, t, duration, warnings, callbacks, audio) {
   dom.content.replaceChildren();
-  dom.type.textContent = layer?.type || "";
+  dom.type.textContent = audio?.group || layer?.type || "";
   dom.warnings.hidden = true;
+  if (audio) {
+    const title = document.createElement("h2");
+    title.className = "layer-name";
+    title.textContent = audio.comment || audio.id;
+    dom.content.append(title);
+    return;
+  }
   if (!layer) {
     const empty = document.createElement("p");
     empty.className = "empty";
-    empty.textContent = "选择图层查看属性。";
+    empty.textContent = "选择图层或音轨查看属性。";
     dom.content.append(empty);
     return;
   }

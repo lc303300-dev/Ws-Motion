@@ -1,4 +1,4 @@
-"""Stdio MCP server exposing windowless MotionForge Studio Lite lifecycle tools."""
+"""Stdio MCP server for MotionForge projects and Studio Lite lifecycle tools."""
 
 import importlib
 import json
@@ -13,9 +13,39 @@ os.chdir(ROOT)
 
 import motionforge.__main__ as mf_main
 import motionforge.studio.server as studio_server
+from motionforge.studio.api_settings import APISettings, CATEGORIES
 
 
 TOOLS = [
+    {
+        "name": "wsmotion_api_settings_read",
+        "description": "Discover the local Dreamina CLI and read the workspace API pool and video/image/audio selections. Returns key presence, never key values.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "wsmotion_api_settings_update",
+        "description": (
+            "Manage the same API settings as Studio Lite. Save creates a profile without id or updates a profile by id. "
+            "Select uses a compatible pool id, or null to clear. Test checks read-only connectivity by id. Delete removes by id. "
+            "Direct users to Studio Settings to enter private keys. Omit apiKey to keep an existing key."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "required": ["action"],
+            "additionalProperties": False,
+            "properties": {
+                "action": {"enum": ["save", "select", "test", "delete"]},
+                "id": {"type": ["string", "null"], "description": "Pool profile identifier."},
+                "name": {"type": "string", "description": "Display name for save."},
+                "kind": {"enum": ["atlas", "http"], "description": "Provider type for save."},
+                "categories": {"type": "array", "items": {"enum": list(CATEGORIES)}, "description": "Supported categories for save."},
+                "category": {"enum": list(CATEGORIES), "description": "Category for select."},
+                "baseUrl": {"type": "string", "description": "HTTPS base URL for a custom HTTP provider."},
+                "testPath": {"type": "string", "description": "Read-only GET path under the base URL for a custom HTTP provider."},
+                "apiKey": {"type": "string", "description": "Optional for save. An empty string clears the stored key."},
+            },
+        },
+    },
     {
         "name": "wsmotion_project_validate",
         "description": (
@@ -60,7 +90,7 @@ TOOLS = [
     {
         "name": "wsmotion_studio_start",
         "description": (
-            "Start or reuse the background MotionForge Studio Lite server on 127.0.0.1 for human user preview/delivery, "
+            "Start MotionForge Studio Lite in a visible terminal or reuse its existing foreground instance, "
             "verify target project loadability via API, and return the user delivery URL. "
             "Do NOT open this URL in a browser unless modifying Studio Web UI code."
         ),
@@ -78,7 +108,7 @@ TOOLS = [
     },
     {
         "name": "wsmotion_studio_restart",
-        "description": "Restart the background Studio Lite server with the latest code.",
+        "description": "Restart Studio Lite with the latest code in its visible terminal.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -99,7 +129,7 @@ TOOLS = [
     },
     {
         "name": "wsmotion_studio_stop",
-        "description": "Gracefully stop the background Studio Lite server.",
+        "description": "Gracefully stop the Studio Lite server.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -111,6 +141,10 @@ TOOLS = [
 
 
 def _call_tool(name: str, args: dict):
+    if name == "wsmotion_api_settings_read":
+        return APISettings().read()
+    if name == "wsmotion_api_settings_update":
+        return APISettings().execute(args)
     importlib.reload(studio_server)
     importlib.reload(mf_main)
     port = int(args.get("port", 8765))
@@ -132,7 +166,7 @@ def _call_tool(name: str, args: dict):
             args.get("project"),
             port=port,
             replace=name == "wsmotion_studio_restart" or bool(args.get("replace", False)),
-            detach=True,
+            open_terminal=True,
         )
         base_url, separator, query = studio["url"].partition("?")
         api_ready = False

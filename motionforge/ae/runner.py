@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from motionforge.ae.spec2ae import Compiler
-from motionforge.io import atomic_text, project_delivery_directory
+from motionforge.io import atomic_json, atomic_text, project_delivery_directory
 from motionforge.schema import load_project
 
 
@@ -43,9 +43,17 @@ def resolve_ae(support_files: Path | None = None):
         preferred = adobe / "Adobe After Effects 2025/Support Files"
         roots = [preferred, *(path / "Support Files" for path in sorted(adobe.glob("Adobe After Effects *"), reverse=True))]
     for root in roots:
-        if (root / "AfterFX.exe").is_file() and (root / "aerender.exe").is_file():
-            return root / "AfterFX.exe", root / "aerender.exe"
-    raise FileNotFoundError("AfterFX.exe and aerender.exe were not found. Set MOTIONFORGE_AE_SUPPORT.")
+        afterfx, aerender = root / "AfterFX.exe", root / "aerender.exe"
+        if afterfx.is_file():
+            return afterfx, aerender if aerender.is_file() else None
+    raise FileNotFoundError("未找到 After Effects。请安装 Windows 版 AE，或将 MOTIONFORGE_AE_SUPPORT 指向 AE 的 Support Files 目录。")
+
+
+def ensure_ae_idle():
+    processes = capture(["tasklist", "/FO", "CSV", "/NH"], check=True, timeout=10).stdout
+    names = {row[0].casefold() for row in csv.reader(processes.splitlines()) if row}
+    if names & {"afterfx.exe", "afterfx.com", "aerender.exe"}:
+        raise RuntimeError("After Effects 正在运行。请保存并退出 AE 后重试导出。")
 
 
 @contextmanager
@@ -63,12 +71,9 @@ def engine_lock():
         try:
             msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
         except OSError as error:
-            raise RuntimeError("Another MotionForge After Effects build is running") from error
+            raise RuntimeError("已有 MotionForge AE 导出正在运行。请等当前任务结束后重试。") from error
         try:
-            processes = capture(["tasklist", "/FO", "CSV", "/NH"], check=True).stdout
-            names = {row[0].casefold() for row in csv.reader(processes.splitlines()) if row}
-            if names & {"afterfx.exe", "afterfx.com", "aerender.exe"}:
-                raise RuntimeError("After Effects is already running. The native builder needs a cold session.")
+            ensure_ae_idle()
             yield
         finally:
             lock.seek(0)
@@ -86,40 +91,58 @@ def build_project(spec: Path, *, inspect=False, compile_only=False, support_file
     project = project_override or load_project(spec)
     compiler = Compiler(project, spec.parent, output)
     if compile_only:
-        compiler.compile()
+        compiler.compile(progress=(lambda n, total: progress("packaging", n, total)) if progress else None)
         return {"manifest": str(output / "manifest.json"), "stage": "compiled"}
     afterfx, aerender = resolve_ae(support_files)
     with engine_lock():
-        compiler.compile()
+        if progress:
+            progress("packaging")
+        compiler.compile(progress=(lambda n, total: progress("packaging", n, total)) if progress else None)
         if progress:
             progress("building")
-        if inspect:
-            from motionforge.ae.verify_ae import sample_points, verify_ae
+        indices = None
+        if inspect and aerender:
+            from motionforge.ae.verify_ae import sample_points
 
             indices = sample_points(project)
-        else:
-            indices = None
-        result = execute(output, afterfx, aerender if inspect else None, indices)
+        result, queue = execute(output, afterfx, indices, progress=progress)
         if inspect:
             if progress:
-                progress("comparing")
-            result["verification"] = verify_ae(spec, Path(result["frames"]))
+                progress("sampling-ae")
+            try:
+                if not aerender:
+                    raise FileNotFoundError("AE 安装目录缺少 aerender.exe。")
+                if not queue.is_file():
+                    raise RuntimeError(f"AE 未能创建对帧队列。详见 {result['log']}")
+                from motionforge.ae.verify_ae import verify_ae
+
+                samples = (lambda n, total: progress("sampling-ae", n, total)) if progress else None
+                result.update(aerender_frames(aerender, queue, queue.parent, len(indices), progress=samples))
+                if progress:
+                    progress("comparing")
+                comparisons = (lambda n, total: progress("comparing", n, total)) if progress else None
+                result["verification"] = verify_ae(spec, queue.parent, project=project, progress=comparisons)
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                result["verification"] = {"pass": False, "error": str(error)}
+            report = queue.parent / "verification.json"
+            atomic_json(report, result["verification"])
+            result["verification"]["report"] = str(report)
         return result
 
 
-def execute(output, afterfx, aerender, indices):
+def execute(output, afterfx, indices, *, progress=None):
     token = uuid.uuid4().hex[:12]
     temporary = output / (f".build-{token}.aep")
     project = output / "project.aep"
     status = output / "ae_status.txt"
     wrapper = output / "run_build.jsx"
-    verify_dir = output / "verify"
-    verify_dir.mkdir(exist_ok=True)
-    frames = verify_dir / ("render-" + token)
-    if aerender:
-        frames.mkdir()
+    frames = output / "verify" / ("render-" + token)
+    queue = frames / "queue.aep"
+    if indices:
+        frames.mkdir(parents=True)
     config = {"out": output.as_posix(), "aep": temporary.as_posix(), "intoOpen": False, "srgb": True,
-              "frames": frames.as_posix() if aerender else None, "indices": indices}
+              "frames": frames.as_posix() if indices else None,
+              "verificationAep": queue.as_posix() if indices else None, "indices": indices}
     status.unlink(missing_ok=True)
     atomic_text(wrapper, "$.global.MOTIONFORGE = " + json.dumps(config) + ";\n" +
                 "$.evalFile(new File(" + json.dumps(BUILDER.as_posix()) + "));\n" +
@@ -128,6 +151,7 @@ def execute(output, afterfx, aerender, indices):
     start = time.perf_counter()
     process = subprocess.Popen([str(afterfx), "-r", str(wrapper)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                encoding="utf-8")
+    last_progress = -1
     try:
         while time.perf_counter() - start < 240:
             if status.is_file():
@@ -140,6 +164,17 @@ def execute(output, afterfx, aerender, indices):
                     raise RuntimeError(f"AE build {latest}. See {output / 'ae_build_log.txt'}")
                 if "] DONE" in latest and temporary.is_file():
                     break
+                if progress:
+                    _, _, fraction = latest.rpartition("\nprogress=")
+                    try:
+                        fraction = float(fraction)
+                    except ValueError:
+                        fraction = -1
+                    if last_progress < fraction <= 1:
+                        progress("building", fraction, 1)
+                        last_progress = fraction
+            if process.poll() not in (None, 0):
+                raise RuntimeError(f"After Effects 提前退出（{process.returncode}）。详见 {status}")
             time.sleep(.25)
         else:
             raise TimeoutError(f"AfterFX did not finish. See {status}")
@@ -148,25 +183,47 @@ def execute(output, afterfx, aerender, indices):
         except subprocess.TimeoutExpired:
             # Only the cold process started here can be stopped, after DONE confirms the AEP is saved.
             process.terminate()
-            process.wait(timeout=15)
+            try:
+                process.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
         os.replace(temporary, project)
         built = round(time.perf_counter() - start, 3)
         result = {"aep": str(project), "manifest": str(output / "manifest.json"), "buildSeconds": built,
                   "audit": str(output / "native_audit.txt"), "log": str(output / "ae_build_log.txt")}
-        if aerender:
-            result.update(aerender_frames(aerender, project, frames, len(indices)))
-        return result
+        return result, queue
     finally:
-        if process.poll() is not None:
-            temporary.unlink(missing_ok=True)
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+        temporary.unlink(missing_ok=True)
 
 
-def aerender_frames(aerender, aep, frames, expected):
+def aerender_frames(aerender, aep, frames, expected, *, progress=None):
     start = time.perf_counter()
-    result = capture([str(aerender), "-project", str(aep)], timeout=300)
-    log = frames.parent / "aerender.log"
-    atomic_text(log, result.stdout + "\n" + result.stderr)
-    rendered = [path for path in frames.iterdir() if path.suffix.casefold() in {".tif", ".tiff"} and path.stat().st_size]
-    if result.returncode != 0 or len(rendered) != expected:
-        raise RuntimeError(f"aerender produced {len(rendered)}/{expected} frames ({result.returncode}). See {log}")
+    log = frames / "aerender.log"
+    def completed():
+        return sum(1 for path in frames.iterdir() if path.suffix.casefold() in {".tif", ".tiff"} and path.stat().st_size)
+
+    with log.open("w", encoding="utf-8") as transcript, subprocess.Popen(
+        [str(aerender), "-project", str(aep)], stdout=transcript, stderr=subprocess.STDOUT, encoding="utf-8"
+    ) as process:
+        try:
+            while process.poll() is None:
+                if time.perf_counter() - start >= 300:
+                    raise TimeoutError(f"AE 对帧渲染超时。详见 {log}")
+                if progress:
+                    progress(completed(), expected)
+                time.sleep(.25)
+        finally:
+            if process.poll() is None:
+                process.kill()
+    rendered = completed()
+    if process.returncode != 0 or rendered != expected:
+        raise RuntimeError(f"aerender produced {rendered}/{expected} frames ({process.returncode}). See {log}")
     return {"frames": str(frames), "renderSeconds": round(time.perf_counter() - start, 3)}

@@ -15,25 +15,29 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from pathlib import Path
 from threading import Lock
+from typing import Literal
 from urllib.parse import quote, urlsplit
 from uuid import uuid4
 
 import skia
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field, ValidationError
+from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import FileResponse
 from starlette.staticfiles import StaticFiles
 
-from motionforge.ae.runner import ae_export_supported
+from motionforge.ae.runner import ae_export_supported, ensure_ae_idle, resolve_ae
 from motionforge.core.font_registry import FontRegistry
 from motionforge.core.media_video import generate_proxy
-from motionforge.export.ffmpeg_pipe import FORMATS, frame_count, render_project
+from motionforge.export.ffmpeg_pipe import frame_count, render_project
 from motionforge.export.verify import verify
 from motionforge.io import atomic_json, project_delivery_directory
 from motionforge.knowledge import case_asset, search
 from motionforge.renderer.skia_engine import Renderer
-from motionforge.schema.project import read_spec, resolve_asset
+from motionforge.schema.project import Canvas, read_spec, resolve_asset
+from motionforge.studio.api_settings import APISettings, SettingsError
+from motionforge.studio.media_import import import_name, place_import, probe_import
 from motionforge.studio.state import Conflict, ProjectStore
 
 
@@ -43,6 +47,23 @@ RAM_CHUNK_FRAMES = 8
 RAM_CACHE_BYTES = 32 * 1024 * 1024
 RAM_CACHE_FRAMES = 2048
 RAM_QUALITIES = {"quarter": (.25, 480, 75), "half": (.5, 960, 82), "sharp": (1.0, 1440, 90)}
+EXPORT_PHASES = {
+    "video": {"rendering": (0, .86), "finalizing": (.86, .90), "verifying": (.90, .99)},
+    "direct": {"packaging": (0, .65), "writing-aep": (.65, .95), "checking-aep": (.95, .99)},
+    "legacy": {"packaging": (0, .18), "building": (.18, .73), "sampling-ae": (.73, .92), "comparing": (.92, .99)},
+}
+EXPORT_FINISHED = {"done", "failed"}
+
+
+def export_job_snapshot(job, now):
+    result = {key: value for key, value in job.items() if not key.startswith("_")}
+    progress = job["progress"]
+    start, updated = job.get("_started"), job.get("_advanced")
+    eta = None
+    if (job["status"] == "rendering" and job.get("measuring") and progress >= .04
+            and start is not None and updated is not None and updated - start >= 1 and now - updated <= 8):
+        eta = max(1, math.ceil((updated - start) / progress * (1 - progress) - (now - updated)))
+    return {**result, "etaSeconds": eta}
 
 
 class Revision(BaseModel):
@@ -54,12 +75,30 @@ class Patch(Revision):
 
 
 class Export(Revision):
-    format: str
+    format: Literal["mp4", "mov", "aep", "ae"]
+    resolution: Literal["native", "720", "1080", "1440", "2160"] = "native"
+    bitrateMbps: float = Field(default=25, ge=1, le=200)
+    engine: Literal["direct", "legacy"] | None = None
+
+
+def export_canvas(project, resolution):
+    if resolution == "native":
+        return project
+    base = project.meta.designCanvas
+    scale = int(resolution) / min(base.width, base.height)
+    canvas = Canvas(width=max(2, round(base.width * scale / 2) * 2),
+                    height=max(2, round(base.height * scale / 2) * 2))
+    return project.model_copy(update={"meta": project.meta.model_copy(update={"renderCanvas": canvas})})
 
 
 class OpenExport(BaseModel):
     relPath: str
     action: str = "folder"
+
+
+class DeleteExport(BaseModel):
+    relPath: str
+    mtime: float
 
 
 class DeleteProject(BaseModel):
@@ -75,9 +114,12 @@ def list_exports(project_root: Path):
         if not file.is_file() or file.name.startswith((".", "_")):
             continue
         suffix = file.suffix.lower()
-        if suffix not in {".mp4", ".mov", ".webm"}:
+        if suffix not in {".mp4", ".mov"}:
             continue
-        stat = file.stat()
+        try:
+            stat = file.stat()
+        except FileNotFoundError:
+            continue
         entries.append({
             "relPath": file.relative_to(deliver).as_posix(),
             "path": str(file),
@@ -86,17 +128,23 @@ def list_exports(project_root: Path):
             "mtime": stat.st_mtime,
             "size": stat.st_size,
         })
-    ae_dir = deliver / "after-effects"
-    if ae_dir.is_dir():
+    for directory, engine in (("after-effects/direct", "direct"), ("after-effects", "legacy")):
+        ae_dir = deliver / directory
+        if not ae_dir.is_dir():
+            continue
         for file in ae_dir.iterdir():
             if not file.is_file() or file.name.startswith((".", "_")) or file.suffix.lower() != ".aep":
                 continue
-            stat = file.stat()
+            try:
+                stat = file.stat()
+            except FileNotFoundError:
+                continue
             entries.append({
                 "relPath": file.relative_to(deliver).as_posix(),
                 "path": str(file),
                 "name": file.name,
-                "format": "ae",
+                "format": "aep",
+                "engine": engine,
                 "mtime": stat.st_mtime,
                 "size": stat.st_size,
             })
@@ -134,6 +182,13 @@ def is_isolated_desktop():
     info.cb = ctypes.sizeof(info)
     ctypes.windll.kernel32.GetStartupInfoW(ctypes.byref(info))
     return bool(info.lpDesktop and info.lpDesktop.lower().startswith("exebox-"))
+
+
+def is_foreground_terminal():
+    return (
+        all(stream is not None and stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr))
+        and not is_isolated_desktop()
+    )
 
 
 def open_local_target(target: Path, action: str):
@@ -366,6 +421,7 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
 
     app = FastAPI(title="MotionForge Studio Lite", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "[::1]"])
+    api_settings = APISettings()
 
     def state(item, key):
         store = item.store
@@ -385,21 +441,50 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
         with job_lock:
             jobs[job_id].update(values)
 
-    def export_job(job_id, item, project, kind):
+    def export_job(job_id, item, project, kind, engine, bitrate):
+        phases = EXPORT_PHASES[engine or "video"]
+
+        def report(phase, completed=None, total=None):
+            low, high = phases[phase]
+            measured = completed is not None and bool(total) and completed < total
+            value = low if completed is None else low + (high - low) * min(1, completed / max(1, total))
+            with job_lock:
+                job = jobs[job_id]
+                previous = job["progress"]
+                if value > previous:
+                    job["_advanced"] = time.monotonic()
+                job.update(phase=phase, progress=max(previous, value), measuring=measured,
+                           completed=completed, total=total)
+
         try:
-            stage(job_id, status="rendering", progress=0)
-            if kind == "ae":
+            stage(job_id, status="rendering", _started=time.monotonic())
+            if kind == "aep" and engine == "direct":
+                from motionforge.ae.direct import export_direct
+
+                result = export_direct(project, item.root, progress=report)
+                stage(job_id, status="done", progress=1, render=result,
+                      verification={"pass": True, "kind": "structure"})
+                return
+            if kind == "aep":
                 from motionforge.ae.runner import build_project
 
                 result = build_project(item.store.path, inspect=True, project_override=project,
-                                       progress=lambda label: stage(job_id, phase=label))
+                                       progress=report)
+                result["engine"] = "legacy"
                 inspection = result["verification"]
+                warning = None
+                if not inspection["pass"]:
+                    warning = inspection.get("error", "AE 与 Studio 对帧发现差异。")
+                stage(job_id, status="done", progress=1, render=result, verification=inspection, warning=warning)
+                return
             else:
                 path = project_delivery_directory(item.root) / f"studio.{kind}"
-                result = render_project(project, item.root, path,
-                                        progress=lambda n, total: stage(job_id, progress=n / total))
-                stage(job_id, status="verifying")
-                inspection = verify(path, project)
+                report("rendering")
+                result = render_project(project, item.root, path, bitrate_mbps=bitrate,
+                                        progress=lambda n, total: report("rendering", n, total) if n < total
+                                        else report("finalizing"))
+                report("verifying")
+                inspection = verify(path, project, progress=lambda n, total: report("verifying", n, total))
                 atomic_json(path.with_suffix(".verify.json"), inspection)
             stage(job_id, status="done" if inspection["pass"] else "failed", progress=1,
                   render=result, verification=inspection)
@@ -424,11 +509,30 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
     def index():
         return FileResponse(WEB / "index.html")
 
+    @app.get("/settings")
+    def settings_page():
+        return FileResponse(WEB / "settings.html", headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/settings")
+    def read_api_settings():
+        return api_settings.read()
+
+    @app.post("/api/settings")
+    async def update_api_settings(request: Request):
+        try:
+            data = await request.json()
+        except ValueError:
+            raise HTTPException(400, "无效的 API 设置请求。") from None
+        try:
+            return await run_in_threadpool(api_settings.execute, data)
+        except SettingsError as error:
+            raise HTTPException(400, str(error)) from None
+
     @app.get("/api/health")
     def health():
         return {"service": "motionforge-studio", "pid": os.getpid(), "signature": signature,
                 "tasksRoot": str(tasks), "initialSpec": str(initial.store.path), "isolatedDesktop": is_isolated_desktop(),
-                "hasConsole": has_console(), "canRestart": restart is not None,
+                "hasConsole": has_console(), "foreground": is_foreground_terminal(), "canRestart": restart is not None,
                 "aeExportSupported": ae_export_supported()}
 
     @app.post("/api/shutdown")
@@ -573,6 +677,55 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
         except (ValidationError, ValueError) as error:
             raise HTTPException(422, str(error)) from error
 
+    @app.post("/api/assets/import")
+    async def import_asset(request: Request, filename: str, revision: int,
+                           project: str | None = None, start: float | None = None):
+        item = workspace(project)
+        if request.headers.get("content-type") != "application/octet-stream":
+            raise HTTPException(415, "请选择本地媒体文件上传。")
+        try:
+            name, kind = import_name(filename)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
+        asset_id = f"media-{uuid4().hex}"
+        directory = (item.root / "assets" / "imports" / asset_id).resolve()
+        if not directory.is_relative_to(item.root.resolve()):
+            raise HTTPException(422, "素材导入目录必须位于项目内。")
+        size, committed = 0, False
+        path = directory / name
+        directory.mkdir(parents=True)
+        try:
+            with path.open("xb") as output:
+                async for chunk in request.stream():
+                    size += len(chunk)
+                    if size > 1024 ** 3:
+                        raise HTTPException(413, "单个素材最多支持 1 GB。")
+                    await run_in_threadpool(output.write, chunk)
+            source = path.relative_to(item.root.resolve()).as_posix()
+            asset = await run_in_threadpool(probe_import, path, kind, source)
+            with item.store.lock:
+                target = f"/assets/{asset_id}" if "assets" in item.store.document else "/assets"
+                value = asset.model_dump(exclude_none=True)
+                if target == "/assets":
+                    value = {asset_id: value}
+                operations = [{"op": "add", "path": target, "value": value}]
+                if start is not None:
+                    operations.append(place_import(item.store.document, asset_id, asset, name, start))
+                item.store.edit(operations, revision)
+                committed = True
+            result = {**state(item, project), "importedAssetId": asset_id}
+            if start is not None:
+                result["importedClip"] = {"id": asset_id, "audio": kind == "audio"}
+            return result
+        except Conflict as error:
+            raise HTTPException(409, str(error)) from error
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
+        finally:
+            if not committed:
+                path.unlink(missing_ok=True)
+                directory.rmdir()
+
     def history(body, backwards, project):
         item = workspace(project)
         try:
@@ -595,19 +748,41 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
         document, revision = item.store.snapshot()
         if body.revision is not None and body.revision != revision:
             raise HTTPException(409, "Refresh before exporting an older project revision.")
-        if body.format not in FORMATS and body.format != "ae":
-            raise HTTPException(422, "Unsupported format")
-        if body.format == "ae" and not ae_export_supported():
-            raise HTTPException(422, "After Effects 原生导出暂仅支持 Windows，Mac 端已禁用此功能")
+        kind = "aep" if body.format == "ae" else body.format
+        engine = None
+        if kind == "aep":
+            engine = body.engine or ("legacy" if body.format == "ae" else "direct")
+        try:
+            document = export_canvas(document, body.resolution)
+        except ValidationError as error:
+            raise HTTPException(422, "此画幅超出所选分辨率的输出尺寸范围。") from error
+        if engine == "legacy":
+            try:
+                resolve_ae()
+                ensure_ae_idle()
+            except FileNotFoundError as error:
+                raise HTTPException(422, str(error)) from None
+            except RuntimeError as error:
+                raise HTTPException(409 if ae_export_supported() else 422, str(error)) from None
+            except subprocess.SubprocessError as error:
+                raise HTTPException(503, f"无法检查本机 AE 进程：{error}") from None
         job_id = uuid4().hex
         with job_lock:
-            jobs[job_id] = {"status": "queued", "format": body.format, "revision": revision, "jobId": job_id,
+            jobs[job_id] = {"status": "queued", "format": kind, "revision": revision, "jobId": job_id,
                             "progress": 0, "projectId": initial_id if project is None else project}
-            finished = [key for key, value in jobs.items() if value["status"] in {"done", "failed"}]
+            finished = [key for key, value in jobs.items() if value["status"] in EXPORT_FINISHED]
             for key in finished[:-40]:
                 jobs.pop(key)
-        worker.submit(export_job, job_id, item, document, body.format)
+        worker.submit(export_job, job_id, item, document, kind, engine, body.bitrateMbps)
         return {"jobId": job_id}
+
+    @app.get("/api/export/latest")
+    def latest_export(project: str | None = None):
+        key = initial_id if project is None else project
+        with job_lock:
+            recent = [job for job in reversed(jobs.values()) if job["projectId"] == key]
+            job = next((job for job in recent if job["status"] not in EXPORT_FINISHED), recent[0] if recent else None)
+            return {"job": export_job_snapshot(job, time.monotonic()) if job else None}
 
     @app.get("/api/export/{job_id}")
     def export_status(job_id: str, project: str | None = None):
@@ -615,11 +790,43 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
         with job_lock:
             if job_id not in jobs or jobs[job_id]["projectId"] != key:
                 raise HTTPException(404, "Export job not found")
-            return dict(jobs[job_id])
+            return export_job_snapshot(jobs[job_id], time.monotonic())
 
     @app.get("/api/exports")
     def exports_list(project: str | None = None):
         return {"exports": list_exports(workspace(project).root)}
+
+    @app.post("/api/exports/delete")
+    def delete_export(body: DeleteExport, project: str | None = None):
+        project_root = workspace(project).root
+        deliver = project_delivery_directory(project_root).resolve()
+        project_key = initial_id if project is None else project
+        with job_lock:
+            if any(job["projectId"] == project_key and job["status"] not in EXPORT_FINISHED
+                   for job in jobs.values()):
+                raise HTTPException(409, "该项目正在导出，请等导出完成后再删除文件")
+            current = next((entry for entry in list_exports(project_root) if entry["relPath"] == body.relPath), None)
+            if current is None:
+                raise HTTPException(404, "找不到该导出文件")
+            target = Path(current["path"])
+            if target.resolve() != target:
+                raise HTTPException(403, "不能删除链接指向的文件")
+            if current["mtime"] != body.mtime:
+                raise HTTPException(409, "该导出文件已更新，请关闭弹窗后重新选择")
+            trash = deliver / ".trash" / uuid4().hex
+            if trash.resolve() != trash:
+                raise HTTPException(403, "无法使用此项目的导出回收目录")
+            try:
+                trash.mkdir(parents=True)
+                destination = trash / target.name
+                target.rename(destination)
+            except OSError as error:
+                raise HTTPException(409, "无法删除导出文件，请关闭正在使用该文件的程序后重试") from error
+            for job_id, job in list(jobs.items()):
+                render = job.get("render") or {}
+                if job["projectId"] == project_key and str(target) in (render.get("aep"), render.get("output")):
+                    jobs.pop(job_id)
+        return {"exports": list_exports(project_root), "trashPath": str(destination)}
 
     @app.post("/api/exports/open")
     def open_export_item(body: OpenExport, project: str | None = None):

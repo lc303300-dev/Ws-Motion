@@ -1,0 +1,40 @@
+.settings-layout { max-width: 990px; margin: auto; padding: 26px 20px; }
+.settings-layout h1 { margin: 0 0 16px; font-size: 26px; }
+.settings-layout h2, dialog h2 { margin: 0; font-size: 17px; }
+.settings-controls { display: grid; gap: 14px; border: 0; padding: 0; margin: 0; min-inline-size: 0; }
+.settings-panel { border: 1px solid var(--border); border-radius: 8px; background: var(--panel); padding: 16px; }
+.settings-panel > p { margin: 6px 0 14px; }
+.settings-heading, .settings-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.settings-heading { justify-content: space-between; }
+.route-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.route-grid label, #provider-form > label:not(.inline-field), #http-fields label { display: grid; gap: 5px; min-width: 0; }
+.route-grid select, #provider-form input:not([type="checkbox"]) { width: 100%; }
+.provider-row {
+  display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap;
+  min-width: 0; gap: 10px; padding: 12px 0; border-top: 1px solid var(--border);
+}
+.provider-row:last-child { padding-bottom: 0; }
+.provider-row > div:first-child { flex: 1 1 210px; overflow-wrap: anywhere; display: grid; gap: 3px; }
+.provider-result { flex-basis: 100%; margin: 0; }
+.settings-status { margin: 10px 0; color: var(--muted); }
+[data-error="true"] { color: var(--danger); }
+[data-ok="true"] { color: var(--accent); }
+.settings-actions button { white-space: nowrap; }
+dialog {
+  width: min(450px, calc(100vw - 28px)); max-height: calc(100dvh - 28px); padding: 19px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: inherit;
+}
+dialog::backdrop { background: #090d12b8; }
+#provider-form, #http-fields { display: grid; gap: 12px; }
+#provider-form input:not([type="checkbox"]) { padding: 7px 9px; }
+.category-options { border: 1px solid var(--border); border-radius: 5px; margin: 0; padding: 6px 8px 8px; }
+.category-options label, .inline-field { display: inline-flex; align-items: center; gap: 4px; margin-right: 10px; }
+.category-options input, .inline-field input { accent-color: var(--accent); }
+#atlas-help, #form-error { margin: 0; }
+#atlas-help a { color: var(--accent); white-space: nowrap; }
+.dialog-actions { justify-content: flex-end; }
+.danger-button { color: var(--danger); }
+@media (max-width: 600px) {
+  .settings-layout { padding: 16px 12px; }
+  .route-grid { grid-template-columns: 1fr; }
+}

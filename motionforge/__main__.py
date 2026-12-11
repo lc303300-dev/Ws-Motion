@@ -210,41 +210,6 @@ def _wait_port_closed(port, timeout=4.0):
     return not _port_open(port)
 
 
-def _find_studio_pid(port):
-    import os
-    import subprocess
-
-    if os.name == "nt":
-        script = (
-            f"$pids = Get-NetTCPConnection -LocalPort {port} -State Listen -ErrorAction SilentlyContinue "
-            "| Select-Object -ExpandProperty OwningProcess -Unique; "
-            "foreach ($p in $pids) { "
-            "$proc = Get-CimInstance Win32_Process -Filter \"ProcessId=$p\" -ErrorAction SilentlyContinue; "
-            "if ($proc -and $proc.CommandLine -match 'motionforge' -and $proc.CommandLine -match 'studio') { $p } "
-            "}"
-        )
-        res = subprocess.run(["powershell", "-NoProfile", "-Command", script],
-                             capture_output=True, encoding="utf-8", timeout=5)
-        for line in res.stdout.splitlines():
-            if line.strip().isdigit():
-                return int(line.strip())
-    else:
-        try:
-            res = subprocess.run(["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-t"],
-                                 capture_output=True, encoding="utf-8", timeout=5)
-            for line in res.stdout.splitlines():
-                if not line.strip().isdigit():
-                    continue
-                pid = int(line.strip())
-                cmd = subprocess.run(["ps", "-p", str(pid), "-o", "command="],
-                                     capture_output=True, encoding="utf-8", timeout=5).stdout
-                if "motionforge" in cmd and "studio" in cmd:
-                    return pid
-        except (OSError, subprocess.SubprocessError):
-            pass
-    return None
-
-
 def _http_json(url, *, method="GET"):
     from urllib.error import HTTPError
     from urllib.request import Request, urlopen
@@ -260,21 +225,10 @@ def _http_json(url, *, method="GET"):
         return err.code, None
 
 
-def _is_legacy_studio(port):
-    from urllib.error import HTTPError
-    from urllib.request import urlopen
-
-    try:
-        with urlopen(f"http://127.0.0.1:{port}/", timeout=2.0) as resp:
-            return "MotionForge Studio Lite" in resp.read(4096).decode("utf-8", errors="ignore")
-    except (HTTPError, OSError):
-        return False
-
-
 RESTART_EXIT_CODE = 75
 
 
-def _wait_health(port, timeout=6.0, process=None):
+def _wait_health(port, timeout=6.0, process=None, previous_pid=None):
     import time
 
     deadline = time.monotonic() + timeout
@@ -283,7 +237,8 @@ def _wait_health(port, timeout=6.0, process=None):
             break
         try:
             code, info = _http_json(f"http://127.0.0.1:{port}/api/health")
-            if code == 200 and isinstance(info, dict) and info.get("service") == "motionforge-studio":
+            if (code == 200 and isinstance(info, dict) and info.get("service") == "motionforge-studio"
+                    and (previous_pid is None or info.get("pid") != previous_pid)):
                 return info
         except OSError:
             pass
@@ -313,26 +268,46 @@ def resolve_studio_target(project=None):
     return target, project_id, TASKS
 
 
-def _ensure_stdio_log(tasks_dir: Path):
-    if sys.stdout is not None and sys.stderr is not None:
-        return
-    log_path = tasks_dir / "_cache" / "studio.log"
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    stream = log_path.open("a", encoding="utf-8", buffering=1)
-    if sys.stdout is None:
-        sys.stdout = stream
-    if sys.stderr is None:
-        sys.stderr = stream
+def _open_studio_terminal(target: Path, port: int, tasks_dir: Path):
+    import shlex
+
+    from motionforge.studio.server import is_isolated_desktop
+
+    root = Path(__file__).resolve().parents[1]
+    exe = Path(sys.executable)
+    args = ["-m", "motionforge", "studio", str(target), "--port", str(port)]
+    if os.name == "nt" and not is_isolated_desktop():
+        startup = subprocess.STARTUPINFO()
+        startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startup.wShowWindow = 1  # SW_SHOWNORMAL
+        return subprocess.Popen([str(exe.with_name("python.exe")), *args], cwd=root, startupinfo=startup,
+                                creationflags=subprocess.CREATE_NEW_CONSOLE)
+    if sys.platform == "darwin":
+        cache = tasks_dir / "_cache"
+        cache.mkdir(exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=cache, suffix=".command", delete=False,
+                                         mode="w", encoding="utf-8") as stream:
+            launcher = Path(stream.name)
+            stream.write("#!/bin/sh\n"
+                         f"rm -f -- {shlex.quote(str(launcher))}\n"
+                         f"cd {shlex.quote(str(root))} || exit 1\n"
+                         f"exec {shlex.join([str(exe), *args])}\n")
+        try:
+            launcher.chmod(0o700)
+            subprocess.run(["open", "-a", "Terminal", str(launcher)], check=True,
+                           capture_output=True, encoding="utf-8", timeout=8)
+        except (OSError, subprocess.SubprocessError):
+            launcher.unlink(missing_ok=True)
+            raise
+        return None
+    command = subprocess.list2cmdline([str(exe), *args]) if os.name == "nt" else shlex.join([str(exe), *args])
+    raise RuntimeError(f"当前会话无法打开可见终端。请在本机终端运行 {command}")
 
 
-def ensure_studio(project=None, *, port: int = 8765, replace: bool = False, detach: bool = False):
-    import os
-    import signal
-    import subprocess
-    import time
+def ensure_studio(project=None, *, port: int = 8765, replace: bool = False, open_terminal: bool = False):
     from urllib.parse import quote
 
-    from motionforge.studio.server import has_console, is_isolated_desktop, studio_signature
+    from motionforge.studio.server import studio_signature
 
     target, project_id, tasks_dir = resolve_studio_target(project)
     if not 1 <= port <= 65535:
@@ -340,190 +315,84 @@ def ensure_studio(project=None, *, port: int = 8765, replace: bool = False, deta
     try:
         validation = validate_project(target)
     except (OSError, ValueError) as error:
-        template = tasks_dir / "_template" / "project"
+        template = tasks_dir / "_template/project"
         call = "& " if os.name == "nt" else ""
         raise RuntimeError(
             f"无法加载 Studio Lite 项目 {target}\n{error}\n"
-            f'可显式启动空白模板：{call}"{sys.executable}" -m motionforge studio "{template}" --port {port} --detach'
+            f'可显式启动空白模板：{call}"{sys.executable}" -m motionforge studio "{template}" --port {port}'
         ) from error
     query = "" if project_id == "." else f"?project={quote(project_id, safe='')}"
-    base_url = f"http://127.0.0.1:{port}/{query}"
-    details = {"url": base_url, "projectId": project_id, "validation": validation}
+    base_url = f"http://127.0.0.1:{port}"
+    details = {"url": f"{base_url}/{query}", "projectId": project_id, "validation": validation}
 
     if _port_open(port):
         try:
-            code, info = _http_json(f"http://127.0.0.1:{port}/api/health")
+            code, info = _http_json(f"{base_url}/api/health")
         except OSError:
             code, info = None, None
         if code == 200 and isinstance(info, dict) and info.get("service") == "motionforge-studio":
-            same_code = info.get("signature") == studio_signature()
-            same_tasks = Path(info.get("tasksRoot", "")).resolve() == tasks_dir.resolve()
+            if Path(info.get("tasksRoot", "")).resolve() != tasks_dir.resolve():
+                raise RuntimeError(f"端口 {port} 上运行着另一工作区的 Studio Lite，请指定备用端口。")
+            foreground = info.get("foreground") is True
             same_initial = project_id != "." or info.get("initialSpec") == str(target)
-            upgrade_from_sandbox = bool(info.get("isolatedDesktop")) and not is_isolated_desktop()
-            upgrade_to_console = (info.get("hasConsole") is not True) and (detach or has_console())
-            if same_code and same_tasks and same_initial and not replace and not upgrade_from_sandbox and not upgrade_to_console:
+            if foreground and same_initial and info.get("signature") == studio_signature() and not replace:
                 return {"action": "reused", **details, "health": info}
-            host_terminal_running = info.get("isolatedDesktop") is False
-            if host_terminal_running and is_isolated_desktop() and same_initial and not replace and not upgrade_to_console:
-                if info.get("canRestart") and same_tasks:
-                    try:
-                        _http_json(f"http://127.0.0.1:{port}/api/restart", method="POST")
-                        time.sleep(0.25)
-                        restarted = _wait_health(port, 8.0)
-                        if restarted and restarted.get("signature") == studio_signature():
-                            return {"action": "restarted", **details, "health": restarted}
-                    except OSError:
-                        pass
-                return {"action": "reused_host", **details, "health": info}
-            if info.get("canRestart") and same_tasks and same_initial and not upgrade_from_sandbox:
-                try:
-                    _http_json(f"http://127.0.0.1:{port}/api/restart", method="POST")
-                    time.sleep(0.25)
-                    restarted = _wait_health(port, 8.0)
-                    if restarted and restarted.get("signature") == studio_signature():
+            if foreground and same_initial and info.get("canRestart"):
+                code, response = _http_json(f"{base_url}/api/restart", method="POST")
+                if code == 200 and response and response.get("restarting"):
+                    restarted = _wait_health(port, 15.0, previous_pid=info["pid"])
+                    if restarted and restarted.get("foreground") and restarted.get("signature") == studio_signature():
                         return {"action": "restarted", **details, "health": restarted}
-                except OSError:
-                    pass
-            try:
-                _http_json(f"http://127.0.0.1:{port}/api/shutdown", method="POST")
-            except OSError:
-                pass
-            if not _wait_port_closed(port, 4.0) and isinstance(info.get("pid"), int):
-                try:
-                    os.kill(info["pid"], signal.SIGTERM)
-                except OSError:
-                    pass
-                _wait_port_closed(port, 3.0)
-        elif _is_legacy_studio(port):
-            pid = _find_studio_pid(port)
-            if pid is not None:
-                try:
-                    os.kill(pid, signal.SIGTERM)
-                except OSError:
-                    pass
-                _wait_port_closed(port, 4.0)
+                    raise RuntimeError(f"Studio Lite 未能在原终端重启，请查看端口 {port} 的终端输出。")
+            _http_json(f"{base_url}/api/shutdown", method="POST")
+            _wait_port_closed(port, 6.0)
         if _port_open(port):
-            raise RuntimeError(f"端口 {port} 仍被占用。请通过 --port 或 MCP 的 port 参数指定备用端口。")
+            raise RuntimeError(f"端口 {port} 仍被占用，请通过 --port 或 MCP 的 port 参数指定备用端口。")
 
-    if not detach:
-        return {"action": "serve", **details, "target": target, "tasks": tasks_dir}
-
-    exe = Path(sys.executable)
-    options = {}
-    env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
-    if os.name == "nt":
-        python_exe = exe.with_name("python.exe")
-        if python_exe.is_file():
-            exe = python_exe
-        options["creationflags"] = subprocess.CREATE_NEW_CONSOLE
-        env["MOTIONFORGE_STUDIO_CONSOLE"] = "1"
-    else:
-        options["start_new_session"] = True
-
-    log_dir = tasks_dir / "_cache"
-    log_dir.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(prefix=f"studio-{port}-", suffix=".log", dir=log_dir, delete=False) as log_file:
-        log_path = Path(log_file.name)
-        try:
-            process = subprocess.Popen(
-                [str(exe), "-m", "motionforge", "studio", str(target), "--port", str(port)],
-                cwd=str(Path(__file__).resolve().parents[1]),
-                env=env,
-                stdin=subprocess.DEVNULL,
-                stdout=log_file,
-                stderr=subprocess.STDOUT,
-                close_fds=True,
-                **options,
-            )
-        except OSError as error:
-            raise RuntimeError(f"无法启动 Studio Lite 子进程：{error}\n日志：{log_path}") from error
-    health = _wait_health(port, 10.0, process=process)
-    if health is None:
-        exit_code = process.poll()
-        reason = "启动超时" if exit_code is None else f"子进程已退出，退出码 {exit_code}"
-        with log_path.open("rb") as stream:
-            stream.seek(max(0, log_path.stat().st_size - 8192))
-            output = stream.read().decode("utf-8", errors="replace").strip()
-        raise RuntimeError(
-            f"Studio Lite {reason}（端口 {port}）\n日志：{log_path}\n{output}\n"
-            "如端口受限或被占用，请通过 --port 或 MCP 的 port 参数指定备用端口。"
-        )
-    return {"action": "started", **details, "health": health, "logPath": str(log_path)}
-
-
-class StudioConsoleStream:
-    def __init__(self, log, console):
-        self.log = log
-        self.console = console
-
-    def write(self, text):
-        written = self.log.write(text)
-        self.log.flush()
-        self.console.write(text)
-        self.console.flush()
-        return written
-
-    def flush(self):
-        self.log.flush()
-        self.console.flush()
-
-    def isatty(self):
-        return self.console.isatty()
+    if not open_terminal:
+        return {"action": "serve", **details, "target": target}
+    process = _open_studio_terminal(target, port, tasks_dir)
+    health = _wait_health(port, 15.0, process=process)
+    if not health or not health.get("foreground"):
+        raise RuntimeError(f"Studio Lite 未能在可见终端启动，请查看端口 {port} 的终端输出。")
+    return {"action": "started", **details, "health": health}
 
 
 def studio_command(args):
-    import os
-    import subprocess
     import uvicorn
 
-    from motionforge.studio.server import TASKS, create_app, is_isolated_desktop
+    from motionforge.studio.server import create_app, is_foreground_terminal
 
-    _ensure_stdio_log(TASKS)
-    if os.name == "nt" and os.environ.get("MOTIONFORGE_STUDIO_CONSOLE") == "1":
-        try:
-            console = open("CONOUT$", "w", encoding="utf-8")
-        except OSError:
-            pass  # The redirected log is still available without an attached console.
-        else:
-            sys.stdout = StudioConsoleStream(sys.stdout, console)
-            sys.stderr = StudioConsoleStream(sys.stderr, console)
+    if not args.detach and not is_foreground_terminal():
+        raise RuntimeError("Studio Lite 需要在可见终端中运行。请打开终端，或使用 MCP 启动工具。")
     if not args.serve:
-        try:
-            result = ensure_studio(args.project, port=args.port, replace=args.replace, detach=args.detach)
-        except RuntimeError as error:
-            print(error)
-            return 1
-        if result["action"] != "serve":
-            labels = {
-                "started": "Studio Lite 已在后台启动",
-                "reused": "Studio Lite 已在运行，直接复用",
-                "restarted": "Studio Lite 已在宿主机进程热更新并复用",
-                "reused_host": "Studio Lite 已在宿主机运行（保留桌面打开能力），当前直接复用",
-            }
-            print(f"{labels.get(result['action'], 'Studio Lite 已就绪')}：{result['url']}")
-            if result.get("logPath"):
-                print(f"日志：{result['logPath']}")
+        result = ensure_studio(args.project, port=args.port, replace=args.replace, open_terminal=args.detach)
+        if result["action"] == "reused":
+            print(f"Studio Lite 已在可见终端运行：{result['url']}", flush=True)
+            return 0
+        if result["action"] == "restarted":
+            print(f"Studio Lite 已在原终端重启：{result['url']}", flush=True)
+            return 0
+        if result["action"] == "started":
+            print(result["url"], flush=True)
             return 0
         target = result["target"]
-    else:
-        target, _, _ = resolve_studio_target(args.project)
-
-    if not args.serve and not is_isolated_desktop():
         if os.name == "nt":
-            try:
-                import ctypes
+            import ctypes
 
-                ctypes.windll.kernel32.SetConsoleTitleW(f"MotionForge Studio Lite - http://127.0.0.1:{args.port}")
-            except Exception:
-                pass
-            print(f"MotionForge Studio Lite: http://127.0.0.1:{args.port}/ (按 Ctrl+C 或关闭此窗口即可退出)")
+            ctypes.windll.kernel32.SetConsoleTitleW(f"MotionForge Studio Lite - 127.0.0.1:{args.port}")
+        print(f"Studio Lite: {result['url']}（按 Ctrl+C 或关闭终端退出）", flush=True)
+        cmd = [sys.executable, "-m", "motionforge", "studio", str(target), "--port", str(args.port), "--serve"]
         while True:
-            cmd = [sys.executable, "-m", "motionforge", "studio", str(target), "--port", str(args.port), "--serve"]
-            proc = subprocess.run(cmd)
-            if proc.returncode != RESTART_EXIT_CODE:
-                return proc.returncode
+            try:
+                process = subprocess.run(cmd)
+            except KeyboardInterrupt:
+                return 130
+            if process.returncode != RESTART_EXIT_CODE:
+                return process.returncode
             _wait_port_closed(args.port, 4.0)
 
+    target, _, _ = resolve_studio_target(args.project)
     holder = {"restart": False}
 
     def trigger_shutdown():
@@ -534,7 +403,7 @@ def studio_command(args):
         holder["restart"] = True
         trigger_shutdown()
 
-    app = create_app(target, shutdown=trigger_shutdown, restart=trigger_restart if args.serve else None)
+    app = create_app(target, shutdown=trigger_shutdown, restart=trigger_restart)
     use_colors = bool(sys.stdout and getattr(sys.stdout, "isatty", lambda: False)())
     config = uvicorn.Config(app, host="127.0.0.1", port=args.port, use_colors=use_colors,
                             ws="websockets-sansio", ws_per_message_deflate=False, log_level="info")
@@ -646,9 +515,20 @@ def dsh_check_command(args):
     return int(not (available and result.get("smokePassed", True)))
 
 
+def handoff_command(args):
+    from motionforge.handoff import handoff
+
+    result = handoff(args.project)
+    report(result)
+    return {"found": 0, "not_found": 1, "ambiguous": 2}[result["result"]]
+
+
 def parser():
     app = argparse.ArgumentParser(prog="motionforge", description=__doc__)
     commands = app.add_subparsers(dest="command", required=True)
+    resume = commands.add_parser("handoff", help="Find a task by project name and read its handoff context")
+    resume.add_argument("project", help="Project name, alias, or task ID")
+    resume.set_defaults(handler=handoff_command)
     render = commands.add_parser("render", help="Render MP4, ProRes 4444 MOV, or VP9 Alpha WebM")
     render.add_argument("project", type=Path)
     render.add_argument("-o", "--output", type=Path)
@@ -695,11 +575,11 @@ def parser():
     ae_verify.add_argument("project", type=Path)
     ae_verify.add_argument("movie", type=Path)
     ae_verify.set_defaults(handler=verify_ae_command)
-    studio = commands.add_parser("studio", help="Serve the zero-build local Studio Lite editor")
+    studio = commands.add_parser("studio", help="Serve Studio Lite in a visible terminal")
     studio.add_argument("project", nargs="?", help="Task ID, project directory, or spec.json path")
     studio.add_argument("--port", type=int, default=8765)
     studio.add_argument("--replace", action="store_true", help="Replace an existing Studio Lite instance on this port")
-    studio.add_argument("--detach", action="store_true", help="Start or reuse Studio Lite independently and exit")
+    studio.add_argument("--detach", action="store_true", help="Open or reuse a visible Studio Lite terminal and exit")
     studio.add_argument("--serve", action="store_true", help=argparse.SUPPRESS)
     studio.set_defaults(handler=studio_command)
     extract = commands.add_parser("extract", help="Extract editable Illustrator, PDF or PSD data")

@@ -110,6 +110,7 @@ class Compiler:
         self.notes = [*self.project.aeOnlyHints, *restructure_notes]
         self.fonts = {}
         self.media = {}
+        self.layer_progress = None
 
     def copied(self, asset_id):
         if asset_id in self.media:
@@ -334,8 +335,8 @@ class Compiler:
             common.update(t="text", **self.native_text(layer))
         return common
 
-    def bake(self, layer: Layer, comp: Composition):
-        digest = hashlib.sha256(layer.model_dump_json().encode("utf-8")).hexdigest()[:20]
+    def bake(self, layer: Layer, comp: Composition, *, cache_key=""):
+        digest = hashlib.sha256((cache_key + layer.model_dump_json()).encode("utf-8")).hexdigest()[:20]
         directory = self.output / "assets" / ("baked-" + digest)
         directory.mkdir(exist_ok=True)
         # Preserve every parent transform in the isolated rendering.
@@ -356,19 +357,24 @@ class Compiler:
         with Renderer(isolated, self.root) as renderer:
             for index in range(count):
                 surface, _ = renderer.render(index / self.fps, alpha=True, composition="bake")
-                image = surface.makeImageSnapshot().encodeToData(skia.kPNG)
+                image = surface.makeImageSnapshot().encodeToData(skia.kPNG, 100)
                 (directory / f"f_{index:05d}.png").write_bytes(bytes(image))
+                if self.layer_progress:
+                    self.layer_progress((index + 1) / count)
         self.notes.append(f"{layer.id}: explicit PNG fallback, {count} frames in {directory.name}.")
         return {"t": "seq", "k": layer.id, "label": layer.name or layer.id, "labelColor": 11,
                 "dir": directory.relative_to(self.output).as_posix(),
                 "pngs": count, "seqFps": self.fps, "inF": 0, "outF": count,
                 **transform_fields(Transform(), self.fps)}
 
-    def compile(self):
+    def compile(self, *, progress=None):
         self.output.mkdir(parents=True, exist_ok=True)
         (self.output / "assets").mkdir(exist_ok=True)
         (self.output / "comp").mkdir(exist_ok=True)
         comp_records, audio = [], []
+        total = (sum(len(comp.layers) + 1 for comp in self.project.compositions.values())
+                 + len(self.project.audio.tracks) + 1)
+        done = 0
         bg = "rgba(0,0,0,0)" if self.project.meta.transparent else "rgb(" + ",".join(
             str(channel) for channel in bytes.fromhex(self.project.meta.backgroundColor[1:7])) + ")"
         main = self.project.compositions["main"]
@@ -380,7 +386,16 @@ class Compiler:
             root += "_"
         for cid, comp in self.project.compositions.items():
             nodes = []
-            layers = [record for layer in comp.layers if (record := self.layer(layer, comp, cid, nodes)) is not None]
+            layers = []
+            for layer in comp.layers:
+                self.layer_progress = (lambda fraction, done=done: progress(done + fraction, total)) if progress else None
+                record = self.layer(layer, comp, cid, nodes)
+                if record is not None:
+                    layers.append(record)
+                done += 1
+                if progress:
+                    progress(done, total)
+            self.layer_progress = None
             filename = "comp/" + hashlib.sha256(cid.encode("utf-8")).hexdigest()[:20] + ".json"
             atomic_json(self.output / filename, {"layers": layers, "nodes": nodes, "clips": []}, ascii_only=True)
             info = self.comp_meta.get(cid)
@@ -396,6 +411,9 @@ class Compiler:
                                  "parent": cid != root, "file": filename,
                                  "w": comp.width, "h": comp.height, "frames": frame_count(comp.duration, self.fps),
                                  "bg": bg if cid == root else "rgba(0,0,0,0)"})
+            done += 1
+            if progress:
+                progress(done, total)
         if wrapped:
             factor = min(target.width / main.width, target.height / main.height)
             fit = Transform(x=(target.width - main.width * factor) / 2, y=(target.height - main.height * factor) / 2,
@@ -415,12 +433,17 @@ class Compiler:
                               "assetName": self.copied(entry.assetId)["assetName"],
                               "label": entry.id, "labelColor": 9, "precomp": "SFX" if entry.group == "SFX" else None,
                               **entry.model_dump(), "vol": 10 ** (entry.gainDb / 20)})
+            done += 1
+            if progress:
+                progress(done, total)
         project_title = re.sub(r"[\\/]+", " ", self.project.meta.title or "MotionForge").strip() or "MotionForge"
         manifest = {"project": project_title, "root": root, "fps": self.fps, "comps": comp_records,
                     "duration": self.project.meta.duration, "fonts": list(self.fonts.values()), "audio": audio,
                     "width": target.width, "height": target.height}
         atomic_json(self.output / "manifest.json", manifest, ascii_only=True)
         atomic_text(self.output / "export_report.txt", "\n".join(dict.fromkeys(self.notes)) + "\n" if self.notes else "Native export\n")
+        if progress:
+            progress(total, total)
         return manifest
 
 

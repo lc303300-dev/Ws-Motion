@@ -61,8 +61,8 @@ def samples(source, ids):
                     break
 
 
-def verify_ae(spec: Path, movie: Path, *, points=8):
-    project = load_project(spec)
+def verify_ae(spec: Path, movie: Path, *, points=8, project=None, progress=None):
+    project = project or load_project(spec)
     fps = project.meta.fps
     ids = sample_points(project, points)
     width, height = project.meta.renderCanvas.width, project.meta.renderCanvas.height
@@ -89,12 +89,15 @@ def verify_ae(spec: Path, movie: Path, *, points=8):
                 thumb = Image.fromarray(pixels).resize((thumb_w, thumb_h), Image.Resampling.LANCZOS)
                 sheet.paste(thumb, (col * thumb_w, y + 25))
             rows.append(score)
+            if progress:
+                progress(len(rows), len(ids))
             if len(rows) == len(ids):
                 break
-    compare_path = movie.parent / "compare.png"
+    report_dir = movie if movie.is_dir() else movie.parent
+    compare_path = report_dir / "compare.png"
     sheet.save(compare_path)
     mean = sum(row["ssim"] for row in rows) / len(rows) if rows else 0.0
     result = {"pass": len(rows) == len(ids) and mean >= .96, "meanSSIM": round(mean, 6),
               "threshold": .96, "points": rows, "compare": str(compare_path)}
-    atomic_json(movie.parent / "compare.json", result)
+    atomic_json(report_dir / "compare.json", result)
     return result

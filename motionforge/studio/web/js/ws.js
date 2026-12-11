@@ -54,7 +54,25 @@ export async function api(path, data) {
   const response = await fetch(`/api/${path}${projectQuery}`, data === undefined ? { cache: "no-store" } : {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data),
   });
+  return readResponse(response);
+}
+
+export async function uploadAsset(file, revision, start) {
+  const query = new URLSearchParams(projectQuery);
+  query.set("filename", file.name);
+  query.set("revision", revision);
+  query.set("start", start);
+  return readResponse(await fetch(`/api/assets/import?${query}`, {
+    method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file,
+  }));
+}
+
+async function readResponse(response) {
   const result = await response.json();
-  if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : JSON.stringify(result.detail));
+  if (!response.ok) {
+    const error = new Error(typeof result.detail === "string" ? result.detail : JSON.stringify(result.detail));
+    error.status = response.status;
+    throw error;
+  }
   return result;
 }

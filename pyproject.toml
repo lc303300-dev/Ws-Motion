@@ -16,6 +16,7 @@ dependencies = [
     "opencv-python-headless==5.1.0.95",
     "pillow==13.0.0",
     "pydantic==2.14.4",
+    "py-aep==0.21.0",
     "PyMuPDF==1.28.2",
     "skia-python==144.1",
     "uharfbuzz==0.57.0",

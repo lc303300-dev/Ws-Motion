@@ -64,6 +64,14 @@ def read_approval(path):
             prompt = shot.get("prompt")
             if not plan["videoBackground"] or not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 3400:
                 raise ValueError(f"{page} 的生成需要用户授权和有效镜头提示词")
+            for field in ("model", "resolution"):
+                if field in shot and not isinstance(shot[field], str):
+                    raise ValueError(f"{page} 的 {field} 须采用即梦 CLI 模型目录中的参数")
+                if field in shot and not re.fullmatch(r"[a-zA-Z0-9_.-]+", shot[field]):
+                    raise ValueError(f"{page} 的 {field} 须采用即梦 CLI 模型目录中的参数")
+            if "lastFrame" in shot and (not isinstance(shot["lastFrame"], str)
+                    or not re.fullmatch(r"[\w-]+\.(?:png|jpe?g)", shot["lastFrame"], re.IGNORECASE)):
+                raise ValueError(f"{page} 的 lastFrame 须为画板素材目录下的 PNG 或 JPEG 文件名")
         if "creditCeiling" in shot and (type(shot["creditCeiling"]) is not int or shot["creditCeiling"] <= 0):
             raise ValueError(f"{page} 的积分上限须为用户批准的正整数")
         if "start" in shot and (type(shot["start"]) not in (int, float)
@@ -105,7 +113,7 @@ def run_json(args, deadline):
     except subprocess.TimeoutExpired:
         raise BackgroundError("命令等待已到时限") from None
     try:
-        response = json.loads(process.stdout)
+        response = json.loads(process.stdout.strip() or process.stderr)
     except ValueError:
         raise BackgroundError(f"{Path(args[0]).name} 未返回 JSON（退出码 {process.returncode}）") from None
     if not isinstance(response, dict):
@@ -211,6 +219,9 @@ def generate(plan, gfx_dir, work_dir, title, duration, fps, budget, *, project_a
             source = folder / "bg_pure.png"
             if not source.is_file() or meta.get("mode") == "single_layer_fallback":
                 return result(page, "fallback", reason="没有可安全分离的独立底图")
+            last_frame = shots[page].get("lastFrame")
+            if last_frame and not (folder / last_frame).is_file():
+                return result(page, "fallback", reason="没有找到已指定的尾帧")
         except (ValueError, OSError):
             return result(page, "fallback", reason="无法读取画板底图")
         return None
@@ -224,11 +235,21 @@ def generate(plan, gfx_dir, work_dir, title, duration, fps, budget, *, project_a
         target.parent.mkdir(parents=True, exist_ok=True)
         state_path = root / f"{page}.json"
         shot = shots[page]
+        model = shot.get("model", MODEL)
+        resolution = shot.get("resolution", RESOLUTION)
+        sources = [("image", source)]
+        if "lastFrame" in shot:
+            sources.append(("last-image", source.with_name(shot["lastFrame"])))
         state = {"projectId": project, "submitId": str(uuid5(NAMESPACE_URL, f"{project}/{page}/run"))}
         try:
             with source.open("rb") as image_file:
                 digest = hashlib.file_digest(image_file, "sha256")
-            digest.update(json.dumps([MODEL, ratio, duration, shot["prompt"]], ensure_ascii=False).encode("utf-8"))
+            digest.update(json.dumps([model, ratio, duration, shot["prompt"]], ensure_ascii=False).encode("utf-8"))
+            if resolution != RESOLUTION:
+                digest.update(resolution.encode("utf-8"))
+            if len(sources) == 2:
+                with sources[1][1].open("rb") as last_file:
+                    digest.update(hashlib.file_digest(last_file, "sha256").digest())
             fingerprint = digest.hexdigest()
             if state_path.exists():
                 state = read_json(state_path)
@@ -237,36 +258,44 @@ def generate(plan, gfx_dir, work_dir, title, duration, fps, budget, *, project_a
                 if state.get("input") != fingerprint:
                     raise BackgroundError("已提交的镜头参数发生变化，保留原提交并使用本地运镜")
             if not target.exists():
-                if not state.get("submissionStarted"):
+                if not state.get("submissionStarted") and not state.get("creditPending"):
                     def key(kind):
                         return str(uuid5(NAMESPACE_URL, f"{project}/{page}/{kind}"))
 
-                    image = node_id(key("image"))
                     video = node_id(key("video"))
-                    resource = key("source")
-                    cli("resource", "upload", "--project-id", project, "--resource-id", resource,
-                        "--file", str(source), "--type", "image")
-                    cli("node", "create", "image", "--project-id", project, "--node-id", image,
-                        "--update-id", key("image-update"), "--submit-id", key("image-import"),
-                        "--resource-id", resource, "--import-kind", "local_upload", "--title", f"{page} 底图")
-                    state.update({"imageNodeId": image, "videoNodeId": video, "input": fingerprint,
-                                  "submissionStarted": True})
+                    image_nodes = []
+                    for kind, path in sources:
+                        image = node_id(key(kind))
+                        resource = key("source" if kind == "image" else "last-source")
+                        cli("resource", "upload", "--project-id", project, "--resource-id", resource,
+                            "--file", str(path), "--type", "image")
+                        label = "首帧" if kind == "image" else "尾帧"
+                        cli("node", "create", "image", "--project-id", project, "--node-id", image,
+                            "--update-id", key(f"{kind}-update"), "--submit-id", key(f"{kind}-import"),
+                            "--resource-id", resource, "--import-kind", "local_upload", "--title", f"{page} {label}")
+                        image_nodes.append(image)
+                    refs = [arg for image in image_nodes for arg in ("--ref", f"node:{image}")]
+                    prompt = f"以 {{{{node:{image_nodes[0]}}}}} 为首帧。"
+                    if len(image_nodes) == 2:
+                        prompt += f"以 {{{{node:{image_nodes[1]}}}}} 为尾帧。"
+                    state.update({"imageNodeId": image_nodes[0], "videoNodeId": video, "input": fingerprint})
+                    if len(image_nodes) == 2:
+                        state["lastImageNodeId"] = image_nodes[1]
+                    cli("node", "create", "video", "--project-id", project, "--node-id", video,
+                        "--update-id", key("video-update"), "--title", f"{page} 视频底图",
+                        "--model", model, "--mode", "first_last_frame", *refs,
+                        "--ratio", ratio, "--duration", str(max(4, math.ceil(duration))),
+                        "--resolution", resolution, "--count", "1", "--prompt", prompt + shot["prompt"])
                     save_json(state_path, state)
-                    limit = shot.get("creditCeiling")
-                    approval = ["--credit-ceiling", str(limit)] if limit is not None else []
-                    try:
-                        cli("node", "create", "video", "--project-id", project, "--node-id", video,
-                            "--update-id", key("video-update"), "--submit-id", state["submitId"],
-                            "--title", f"{page} 视频底图", "--model", MODEL, "--mode", "first_last_frame",
-                            "--ref", f"node:{image}", "--ratio", ratio, "--duration", str(max(4, math.ceil(duration))),
-                            "--resolution", RESOLUTION, "--count", "1",
-                            "--prompt", f"以 {{{{node:{image}}}}} 为首帧。{shot['prompt']}", "--run", *approval)
-                    except BackgroundError as exc:
-                        state["submitError"] = str(exc)
-                        if exc.minimum_credit is not None or "confirmation_required" in str(exc):
-                            state["creditPending"] = True
-                            state["minimumCreditCeiling"] = exc.minimum_credit
-                        save_json(state_path, state)
+                    quote = cli("node", "quote", "--project-id", project, "--node-id", video)
+                    if quote.get("confirmationRequired") or shot.get("creditCeiling") is not None:
+                        state.update(creditPending=True, minimumCreditCeiling=quote.get("totalMaxCredits"))
+                    else:
+                        state["submissionStarted"] = True
+                    save_json(state_path, state)
+                    if not state.get("creditPending"):
+                        cli("node", "run", "--project-id", project, "--node-id", video,
+                            "--submit-id", state["submitId"])
 
                 if state.get("creditPending"):
                     limit = shot.get("creditCeiling")
@@ -290,6 +319,7 @@ def generate(plan, gfx_dir, work_dir, title, duration, fps, budget, *, project_a
                         raise BackgroundError("即梦未返回可用积分确认结果")
                     state.pop("creditPending")
                     state.pop("submitError", None)
+                    state["submissionStarted"] = True
                     save_json(state_path, state)
                     cli("node", "run", "--project-id", project, "--node-id", node,
                         "--submit-id", state["submitId"], "--credit-token", token)

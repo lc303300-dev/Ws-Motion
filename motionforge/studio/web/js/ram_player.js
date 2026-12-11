@@ -155,8 +155,10 @@ export class RAMPlayer {
   schedule(tracks, start, from, to) {
     const context = this.context;
     for (const [track, buffer] of tracks) {
-      const at = Math.max(from, track.start), end = Math.min(to, track.start + track.dur);
-      const offset = (track.mediaStart || 0) + at - track.start;
+      const trackStart = track.start ?? 0;
+      const trackEnd = trackStart + track.dur;
+      const at = Math.max(from, trackStart), end = Math.min(to, trackEnd);
+      const offset = (track.mediaStart ?? 0) + at - trackStart;
       const length = Math.min(end - at, buffer.duration - offset);
       if (length <= 0) continue;
       const when = start + at - from;
@@ -174,8 +176,8 @@ export class RAMPlayer {
           param.linearRampToValueAtTime(up ? value : 1 - value, when + time - at);
         }
       };
-      schedule(fadeIn.gain, track.start, track.start + (track.fadeIn || 0), true);
-      schedule(fadeOut.gain, track.start + track.dur - (track.fadeOut || 0), track.start + track.dur, false);
+      schedule(fadeIn.gain, trackStart, trackStart + (track.fadeIn ?? 0), true);
+      schedule(fadeOut.gain, trackEnd - (track.fadeOut ?? 0), trackEnd, false);
       audio.connect(gain).connect(fadeIn).connect(fadeOut).connect(context.destination);
       audio.start(when, offset, length);
       this.sources.push(audio);

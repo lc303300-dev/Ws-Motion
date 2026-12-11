@@ -6,6 +6,8 @@ MotionForge 在 Windows 上用 `spec.json` 驱动 Skia 渲染、Studio Lite 和�
 
 将 `Ws-Motion` 选为 Agent 工作区。Agent 按 [落盘规范](AGENTS.md#制作文件落盘) 在 `tasks/<YYYYMMDD-HHMM-slug>/` 为每项制作建目录，将需求、工程、素材和交付收在同一个任务下，并更新本机台账 `tasks/TASKS.local.md`。
 
+换一个 Agent 续作时，可以直接说「修改『观澜』，把主标题写完的时间提前 0.5 秒」。Agent 用 `python -m motionforge handoff "观澜"` 从本机任务文件读取 brief、当前工程规格、图层时间范围、历史与交付记录。名称有歧义时先确认是哪一个项目。接力依赖完整任务目录，跨机器时要先复制该目录。
+
 新片先核对资料，再在当前聊天调起一轮 [制作前选择题](AGENTS.md#制作前问答)，确认底图处理、时长、画幅、配乐和音效。用户提交选择后开始制作。
 
 制作任务默认交付可直接预览和编辑的 Studio Lite 项目链接。用户明确要求 MP4 或 AE 时，才从该项目导出对应文件。
@@ -23,7 +25,14 @@ $py = './.venv/Scripts/python.exe'
 & $py -m pip install -e .
 & $py scripts/configure_mcp.py
 & $py -m motionforge validate tasks/_template/project
-& $py -m motionforge studio tasks/_template/project --detach
+.\start-studio.bat tasks/_template/project
+```
+
+Windows 也可以双击 `start-studio.bat` 打开可见的命令行窗口。窗口显示地址和实时日志。按 Ctrl+C 或关闭窗口即可退出 Studio Lite。Agent 通过 MCP 启动时会打开独立的可见终端，已有的前台实例可直接复用。
+
+启动后可在另一个 PowerShell 窗口验收。
+
+```powershell
 Invoke-RestMethod 'http://127.0.0.1:8765/api/health'
 (Invoke-WebRequest 'http://127.0.0.1:8765/api/project').StatusCode
 ```
@@ -32,7 +41,7 @@ MCP 配置按本机路径生成到 `.mcp.json`、`.codex/config.toml` 和 `.agen
 
 ## DeepSeek Harness 插件
 
-本仓库同时是一个 DSH bundle（[`dsh/`](dsh/package.json)），与 ws-media 同构：把 `motionforge.studio.mcp_server` 以 stdio MCP 服务器注册到 DSH，并随包分发 `wsmotion-studio` 技能。安装后 Agent 直接拿到六个 `mcp__wsmotion__*` 工具，不必依赖客户端各自的 MCP 配置文件。
+本仓库同时是一个 DSH bundle（[`dsh/`](dsh/package.json)），与 ws-media 同构：把 `motionforge.studio.mcp_server` 以 stdio MCP 服务器注册到 DSH，并随包分发 `wsmotion-studio` 技能。安装后 Agent 直接拿到`mcp__wsmotion__*` 工具，不必依赖客户端各自的 MCP 配置文件。
 
 装进 DSH profile（Desktop 或 Web 的 Plugins 面板「Add plugin」选目录亦可）：
 
@@ -47,15 +56,15 @@ plugin_manager install_bundle  target: <仓库绝对路径>/dsh
 
 因为本包以 link 方式安装在 `<仓库>/dsh`，父目录就是仓库根，**默认无需任何配置**。把仓库整体挪走或改用非 link 安装时，设置 `WSMOTION_ROOT` 指向新位置即可。解释器优先取 `<仓库>/.venv` 下的 python，缺失时回退到 `PATH` 上的 `python` 并记一条警告。
 
-找不到仓库根时只记一条可执行的诊断并跳过注册，不抛异常：DSH 照常启动，只是不出现那六个工具。
+找不到仓库根时只记一条可执行的诊断并跳过注册，不抛异常：DSH 照常启动，只是不出现wsmotion 工具。
 
 DSH、Codex 和 Claude Code 三套入口可以并存：`.mcp.json`、`.codex/config.toml` 供各客户端直连，`dsh/` 供 DSH 走 bundle 安装。
 
-默认端口是 `8765`。如果 Windows 排除了该端口或端口已被占用，先用 `netsh interface ipv4 show excludedportrange protocol=tcp` 和 `Get-NetTCPConnection -State Listen` 检查端口，再显式指定一个可用端口。例如 `./start-studio.bat tasks/_template/project --port 18765`，或向 MCP 启动工具传入 `port: 18765`。使用命令返回的实际 URL 访问 Studio 和两个验收接口。后台失败时检查错误中列出的子进程输出和 `tasks/_cache/studio-<端口>-*.log`。
+默认端口是 `8765`。如果 Windows 排除了该端口或端口已被占用，先用 `netsh interface ipv4 show excludedportrange protocol=tcp` 和 `Get-NetTCPConnection -State Listen` 检查端口，再显式指定一个可用端口。例如 `./start-studio.bat tasks/_template/project --port 18765`，或向 MCP 启动工具传入 `port: 18765`。使用终端显示的实际 URL 访问 Studio 和两个验收接口。启动失败时查看终端输出。
 
 无参启动优先选最近的任务。换机时若选中缺素材的接力工程，启动错误会列出项目与素材路径，并给出显式启动空白模板的命令。接力验收须从原机复制完整任务目录，再对恢复后的工程运行 `validate`。
 
-macOS（需 Python 3.11 与 `brew install ffmpeg`；Mac 端暂禁用 After Effects 原生导出，其余预览、编辑、图片/视频导出功能均可用）：
+macOS（需 Python 3.11 与 `brew install ffmpeg`。AEP 的旧版引擎仅支持 Windows。）：
 
 ```bash
 python3.11 -m venv .venv
@@ -68,6 +77,16 @@ Studio 地址为 `http://127.0.0.1:8765`。左侧可折叠列表显示 `tasks/` 
 
 合成预览右上角可选 1/4、1/2 或清晰画质，长边上限分别为 480、960 和 1440 像素，默认使用 1/4。时间标尺的绿条标出当前画质已缓存的区段。首批画面缓冲后即可播放，后续帧随播放补充。暂停或拖动播放头停手后恢复全分辨率画面。
 
+## API 设置
+
+打开 Studio Lite 顶栏的「设置」进入 API 设置。先在「API 池」添加配置、填写 Key 并测试连接，再回到「分类选择」分别为视频、图片和音频挑选服务。下拉只显示 API 池中支持该分类的配置。检测到本机即梦 CLI 时会自动加入池，测试会检查本机登录状态和账号服务。
+
+需要 AI 配音或配乐时，推荐在 Atlas Cloud 创建自己的模型 API Key。在「添加 API」中选择 **Atlas Cloud**，粘贴 Key 并保存，点击「测试连接」后即可将这条配置选为音频接入。已配置 `ATLASCLOUD_API_KEY` 的用户也可直接保存 Atlas Cloud 配置，由进程环境提供 Key。 [Atlas Cloud 中文官网](https://www.atlascloud.ai/zh) · [API Keys 控制台](https://www.atlascloud.ai/console/api-keys)
+
+自定义服务支持 HTTPS、可选的 Bearer Key，以及供测试使用的只读 GET 路径。测试不会提交生成任务。分类选择供 Agent 工作流读取，实际生成由各自的 API 或 CLI 执行。已有音频素材可直接用于工程。 [Atlas Cloud 音频 API 文档](https://www.atlascloud.ai/docs/models/audio)
+
+配置和手动填写的 Key 保存在 Git 忽略的本机工作区数据库 `.motionforge/api-settings.sqlite3`。请将该数据库作为凭证文件保管。Agent 可使用 `wsmotion_api_settings_read` 读取配置及分类选择，用 `wsmotion_api_settings_update` 新增、编辑、切换、删除和测试配置。网页和 MCP 返回 Key 的配置状态，实际 Key 由设置表单录入。
+
 ## 本地 CLI
 
 从仓库内的黄金样例规范复建含图片、视频和音频的验收工程。生成与导出前，用 `Get-Command ffmpeg,ffprobe` 确认两个程序都在客户端使用的 `PATH` 上。黄金样例的中文字族为微软雅黑（Microsoft YaHei），回退字族为 Noto Sans SC。
@@ -79,13 +98,17 @@ $demo = 'tasks/golden'
 & $py -m motionforge validate "$demo/project"
 & $py -m motionforge contact-sheet "$demo/project"
 & $py -m motionforge snapshot "$demo/project" -o "$demo/project/.cache/preview.png"
-& $py -m motionforge studio "$demo/project" --detach
 & $py -m motionforge inspire --query '地图 科技' --top 5
+.\start-studio.bat "$demo/project"
 ```
 
 ### 按需导出
 
-在 Studio Lite 选定格式并点击「导出」，或按需要运行相应命令。
+Studio Lite 提供 MP4、透明 MOV 和 AEP。格式右侧的齿轮可选择分辨率，MP4 可调比特率，透明 MOV 使用带 Alpha 的 ProRes 4444。分辨率只影响导出，本次工程编辑继续使用项目自己的画布。
+
+AEP 的「导出引擎」默认使用 Python 直写。图像、视频、合成、基础变换和音轨可保留为 AE 图层。需要转换的图层会输出 PNG 序列并在导出状态中提示。选择「旧版（需要 After Effects）」可使用 ExtendScript 构建与 AE 对帧。Python 工程包在 `04-deliver/after-effects/direct/`，移交时复制 AEP 和同目录的素材。
+
+也可以按需要运行相应命令。命令行的 `export-ae` 使用旧版引擎。
 
 ```powershell
 & $py -m motionforge render "$demo/project" --format mp4
@@ -115,7 +138,7 @@ $task = 'tasks/golden'
 
 ### 逐画板底图
 
-逐画板底图命令使用包含 `pNN/spec.json` 的工程目录。开工记录的 `shots` 按画板编号设置 `static`、`camera` 或 `generate`，生成镜头还需要 `prompt`。使用即梦时，`--gfx` 指向含 `pNN/bg_pure.png` 和 `pNN/gfx.json` 的分层素材目录，默认采用 **2.0 Fast**（`seedance_2.0_fast_vip`）与 **720p** 分辨率。待确认积分会记录在报告中，获批后将该镜的 `creditCeiling` 写入方案并用相同工作目录续跑。成功素材回写工程，未取得生成素材的镜头可用本地运镜预览。
+逐画板底图命令使用包含 `pNN/spec.json` 的工程目录。开工记录的 `shots` 按画板编号设置 `static`、`camera` 或 `generate`，生成镜头还需要 `prompt`。使用即梦时，`--gfx` 指向含 `pNN/bg_pure.png` 和 `pNN/gfx.json` 的分层素材目录。将第二张图放在同一画板目录，填写镜头的 `lastFrame` 文件名即可传入首、尾两帧。所有即梦底图默认采用 **2.0 Fast**（`seedance_2.0_fast_vip`）与 **720p**，按明确要求可在单个镜头填写 `model` 或 `resolution`。待确认积分会记录在报告中，获批后将该镜的 `creditCeiling` 写入方案并用相同工作目录续跑。成功素材回写工程，未取得生成素材的镜头可用本地运镜预览。
 
 ```powershell
 & $py -m motionforge backgrounds "$task/02-work/artboards" --approval "$task/02-work/intake.json" --work "$task/02-work" --gfx "$task/02-work/gfx"

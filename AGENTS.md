@@ -8,9 +8,11 @@
 
 ## 任务与接力
 
-- 选中 `Ws-Motion` 后，从根目录 `TASKS.md` 进入本机台账 `tasks/TASKS.local.md`。接手时读目标任务的 `00-brief.md`、`task.json` 和 `project/spec.json`，核对交付件、用户习惯和当前阶段。
+- 用户说「修改『项目名称』」时，在 `Ws-Motion` 运行 `python -m motionforge handoff "项目名称"`（Windows 可用 `./.venv/Scripts/python.exe`）。命令只读，按任务名、Studio 工程名、台账名称、别名或任务 ID 查找在制及归档工程。若有多个候选，列出名称让用户选定。若找不到，查 `TASKS.md` 和本机台账。
+- 接手时用摘要核对当前阶段、已确认规格、工程位置、时间轴与已有交付。按本次修改打开涉及的图层、素材、脚本和验收报告。若摘要标记 brief 截断，读取原文补齐相关约束。仅收到项目名时，先说明已接手哪一个工程，再确认本次改动。续作沿用原制作决定和此前用户确认的约束。
 - 首次制作时，把 `tasks/_template/` 复制到 `tasks/<YYYYMMDD-HHMM-slug>/`，填写 brief 与 `task.json`，并登记到本机台账。台账首次使用时从 `TASKS.template.md` 初始化。从验收工程衍生创作时，也先建自己的任务目录并复制需要的工程文件和素材。
 - 精确版式保留原坐标与 `baseMatrix`。改字通过 FontRegistry 校验完整字体和回退链。用 `python -m motionforge` 校验并在 Studio Lite 预览，收工时更新该任务的 brief、`task.json` 和本机台账。
+- 每轮收工时在 brief 开头更新「当前接手状态」，写清当前成片状态、已确认且继续适用的约束、常改镜头时间和图层组或生成脚本、最近验收与下一步。涉及历史版本的过程放在后部。把用户常用的短名登记在 `task.json` 的 `aliases` 数组，工程实际参数以 `project/spec.json` 为准。
 
 ## 制作前问答
 
@@ -36,7 +38,7 @@
 
 ## 默认交付
 
-- **Agent 主导校验与交付（禁止无意义打开浏览器）**：每次制作或修改工程/后端源码后，Agent 应通过 `wsmotion_project_validate`（或 `python -m motionforge validate`）核验 schema、素材与字体，通过 `wsmotion_project_contact_sheet`（或 `python -m motionforge contact-sheet` / `snapshot`）生成关键时间点 Skia 拼图并用 `read_file` 直接看图验帧，再调用 `wsmotion_studio_start` / `wsmotion_studio_restart`（或 `--detach` CLI）确认 Studio Lite 后台服务及 `/api/project` 可正常加载，并在最终回复中直接提供面向用户的 Studio Lite Web 链接（`http://127.0.0.1:8765/?project=<任务目录名>`）。**Studio Lite Web 端是给用户预览和手调的界面——普通视频制作、修改 `spec.json` 或导出/渲染代码变更时，严禁唤起浏览器子代理去打开或点击 Web 页面；只有直接修改 `motionforge/studio/web/` 前端 UI 代码或排查前端界面 Bug 时，才允许使用浏览器验证。**
+- **Agent 主导校验与交付（禁止无意义打开浏览器）**：每次制作或修改工程/后端源码后，Agent 应通过 `wsmotion_project_validate`（或 `python -m motionforge validate`）核验 schema、素材与字体，通过 `wsmotion_project_contact_sheet`（或 `python -m motionforge contact-sheet` / `snapshot`）生成关键时间点 Skia 拼图并用 `read_file` 直接看图验帧，再调用 `wsmotion_studio_start` / `wsmotion_studio_restart`（或在可见终端运行 `python -m motionforge studio`）确认 Studio Lite 前台服务及 `/api/project` 可正常加载，并在最终回复中直接提供面向用户的 Studio Lite Web 链接（`http://127.0.0.1:8765/?project=<任务目录名>`）。**Studio Lite Web 端是给用户预览和手调的界面——普通视频制作、修改 `spec.json` 或导出/渲染代码变更时，严禁唤起浏览器子代理去打开或点击 Web 页面；只有直接修改 `motionforge/studio/web/` 前端 UI 代码或排查前端界面 Bug 时，才允许使用浏览器验证。**
 - 只有用户明确要求 MP4 或 AE 时，才输出其指定格式。Studio Lite 的预览和交付无需渲染 MP4 或启动 After Effects。制作多镜头或复杂组件时，应为图层标注 `group` 分层路径（如 `"04_爱马仕"`、`"05_府系进化/主文案文字组"`，逐字切片与实景序列必须成组），既保持 Studio Lite 单层可点选编辑，又让 AE 导出按连续区间安全拆分为局部时间轴的原生分镜与组件预合成，并将辅助空对象/遮罩自动 Shy 隐藏、按文件夹与色标整理。未标注 `group` 的多幕工程由编译器按前缀与 Z-order 区间兜底拆分；仅极简扁平工程保留「主画面」预合成。
 
 ## 制作文件落盘

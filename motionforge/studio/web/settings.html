@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>设置 · MotionForge</title>
+  <link rel="stylesheet" href="/static/style.css?v=2">
+  <link rel="stylesheet" href="/static/settings.css">
+  <script type="module" src="/static/js/settings.js"></script>
+</head>
+<body>
+  <header class="toolbar">
+    <a class="toolbar-link" id="studio-back" href="/">返回 Studio Lite</a>
+    <span class="toolbar-divider" aria-hidden="true"></span>
+    <strong>设置</strong>
+  </header>
+  <main class="settings-layout">
+    <h1>API 设置</h1>
+    <fieldset id="settings-controls" class="settings-controls" disabled>
+      <section class="settings-panel" aria-labelledby="route-heading">
+        <h2 id="route-heading">分类选择</h2>
+        <p class="minor">从 API 池中为每个分类指定接入。同一配置可以用于多个分类。</p>
+        <div class="route-grid">
+          <label>视频<select id="video"></select></label>
+          <label>图片<select id="image"></select></label>
+          <label>音频<select id="audio"></select></label>
+        </div>
+      </section>
+      <section class="settings-panel" aria-labelledby="pool-heading">
+        <div class="settings-heading">
+          <h2 id="pool-heading">API 池</h2>
+          <div class="settings-actions">
+            <button id="refresh" type="button">刷新检测</button>
+            <button id="add" class="primary" type="button">添加 API</button>
+          </div>
+        </div>
+        <p class="minor">在这里填写 API Key、编辑配置和测试连接。检测到的即梦 CLI 会自动加入。</p>
+        <div id="pool-list"></div>
+      </section>
+    </fieldset>
+    <p id="settings-status" class="settings-status" role="status" aria-live="polite">正在读取 API 设置…</p>
+  </main>
+
+  <dialog id="provider-dialog" aria-labelledby="provider-title">
+    <form id="provider-form" autocomplete="off">
+      <h2 id="provider-title">添加 API</h2>
+      <label>服务类型
+        <select id="kind">
+          <option value="atlas">Atlas Cloud</option>
+          <option value="http">自定义 HTTPS API</option>
+        </select>
+      </label>
+      <label>显示名称<input id="name" required maxlength="80"></label>
+      <fieldset class="category-options">
+        <legend>支持的分类</legend>
+        <label><input type="checkbox" name="categories" value="video"> 视频</label>
+        <label><input type="checkbox" name="categories" value="image"> 图片</label>
+        <label><input type="checkbox" name="categories" value="audio"> 音频</label>
+      </fieldset>
+      <div id="http-fields" hidden>
+        <label>API 地址<input id="base-url" type="url" maxlength="500" placeholder="https://example.com/v1"></label>
+        <label>只读测试路径<input id="test-path" maxlength="250" placeholder="/models"></label>
+      </div>
+      <label>API Key<input id="api-key" type="password" maxlength="4096" autocomplete="new-password"></label>
+      <label id="clear-key-label" class="inline-field" hidden><input id="clear-key" type="checkbox"> 清除已保存的 Key</label>
+      <p id="atlas-help" class="minor">
+        配音和配乐推荐使用 Atlas Cloud。请在控制台创建模型 API Key。
+        <a href="https://www.atlascloud.ai/zh" target="_blank" rel="noopener noreferrer">中文官网</a>
+        <a href="https://www.atlascloud.ai/console/api-keys" target="_blank" rel="noopener noreferrer">获取 API Key</a>
+      </p>
+      <p id="form-error" class="settings-status" role="alert" hidden></p>
+      <div class="settings-actions dialog-actions">
+        <button id="cancel" type="button">取消</button>
+        <button id="save" class="primary" type="submit">保存</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="remove-dialog" aria-labelledby="remove-title">
+    <form method="dialog">
+      <h2 id="remove-title">删除 API 配置</h2>
+      <p id="remove-description"></p>
+      <div class="settings-actions dialog-actions">
+        <button value="cancel" autofocus>取消</button>
+        <button class="danger-button" value="delete">删除</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

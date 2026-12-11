@@ -1,8 +1,9 @@
-import { ViewportSocket, api, projectId } from "./ws.js";
+import { ViewportSocket, api, projectId } from "./ws.js?v=7";
 import { Gizmo } from "./gizmo.js";
-import { Timeline } from "./timeline.js?v=2";
-import { inspector, transformAt, transformPatch } from "./inspector.js";
+import { Timeline } from "./timeline.js?v=4";
+import { inspector, transformAt, transformPatch } from "./inspector.js?v=2";
 import { RAMPlayer } from "./ram_player.js?v=2";
+import { SourceInspector } from "./media.js?v=2";
 
 const $ = id => document.getElementById(id);
 const stage = $("stage"), canvas = $("preview"), ctx = canvas.getContext("2d");
@@ -12,10 +13,19 @@ const savedQuality = localStorage.getItem(qualityPreference);
 if (Array.from(previewQuality.options).some(option => option.value === savedQuality)) previewQuality.value = savedQuality;
 const inspectorDom = { content: $("inspector-content"), type: $("layer-type"), warnings: $("font-notice") };
 let project, selected = null, time = 0, probe = [], latest = 0, ready = false;
+let selectedAudio = null;
 let settle, previewTimer, seekTimer, lastPreview = 0, exportTimer, editing, lastSeek = 0, socket;
 let chain = Promise.resolve();
 let cachedRanges = [];
 const precache = { timer: null, requestId: null, startFrame: 0 };
+const exportFormat = $("format"), exportOptions = $("export-options"), exportSettings = $("export-settings");
+const exportButton = $("export"), exportStatus = $("export-status"), exportMessage = $("export-message");
+const exportEta = $("export-eta"), exportProgress = $("export-progress");
+let displayedExportPath;
+const exportPreference = "motionforge.exportOptions";
+let exportPreferences = {};
+let legacyExportAvailable = true;
+try { exportPreferences = JSON.parse(localStorage.getItem(exportPreference)) || {}; } catch {}
 
 function status(message, error = false) {
   $("save-status").textContent = message;
@@ -215,7 +225,16 @@ const gizmo = new Gizmo($("gizmo"), {
 
 const timeline = new Timeline($("timeline"), {
   select, seek: (t, settled) => { if (ram.session) stop(); seek(t, settled); },
-  commit: operations => void commit(operations),
+  selectAudio,
+  commit: operations => {
+    if (ram.session) stop();
+    void commit(operations);
+  },
+});
+const sourceInspector = new SourceInspector({
+  status, time: () => time, confirm: confirmDelete,
+  commit: (operations, revision, selection, rethrow) => commit(operations, "spec/patch", { revision, selection, rethrow }),
+  import: request => queueEdit(() => request(project.revision), { rethrow: true, message: "已导入素材" }),
 });
 const ram = new RAMPlayer((bitmap, metadata) => draw(bitmap, metadata, true), note => {
   $("ram-status").textContent = note;
@@ -234,11 +253,12 @@ function stop() {
 }
 
 function select(id, keepTimeline = false, keepGizmo = false) {
-  if (!project || id === selected) return;
+  if (!project || (id === selected && selectedAudio === null)) return;
+  selectedAudio = null;
   selected = id;
   canvas.dataset.selected = selected || "";
   if (!keepTimeline) timeline.update(project.spec, selected);
-  else $("timeline").querySelectorAll("[data-layer]").forEach(el => el.classList.toggle("selected", el.dataset.layer === selected));
+  else timeline.setSelection(selected);
   if (!keepGizmo) gizmo.update(probe, selected, main().width, main().height);
   else {
     gizmo.selection = selected;
@@ -247,11 +267,90 @@ function select(id, keepTimeline = false, keepGizmo = false) {
   refreshInspector();
 }
 
+function selectAudio(id) {
+  selected = null;
+  selectedAudio = id;
+  canvas.dataset.selected = "";
+  timeline.setSelection(null, id);
+  gizmo.update(probe, null, main().width, main().height);
+  refreshInspector();
+}
+
+function selectedClip() {
+  const audio = selectedAudio !== null;
+  const list = audio ? project.spec.audio?.tracks ?? [] : main().layers;
+  const id = audio ? selectedAudio : selected;
+  const index = list.findIndex(clip => clip.id === id);
+  const path = audio ? "/audio/tracks" : "/compositions/main/layers";
+  return { audio, list, index, clip: list[index], path };
+}
+
+const clipActions = $("clip-actions");
+function updateClipActions({ clip, list, index, audio }) {
+  clipActions.hidden = !clip;
+  for (const button of clipActions.querySelectorAll("button")) {
+    const action = button.dataset.action;
+    button.disabled = !clip || (action === "raise" && (audio || index === list.length - 1))
+      || (action === "lower" && (audio || index === 0));
+    if (action === "raise" || action === "lower") button.hidden = audio;
+    if (action === "toggle") button.textContent = audio ? (clip?.enabled === false ? "取消静音" : "静音")
+      : (clip?.enabled === false ? "显示" : "隐藏");
+  }
+}
+
+function editClip(action) {
+  const { clip, audio, list, index, path } = selectedClip();
+  if (!clip) return;
+  const revision = project.revision, address = `${path}/${index}`;
+  const nameField = audio ? "comment" : "name";
+  const name = clip[nameField] || clip.id;
+  if (action === "rename") {
+    const dialog = $("rename-dialog"), input = $("rename-value");
+    input.value = name;
+    $("rename-title").textContent = audio ? "重命名音轨" : "重命名图层";
+    $("rename-form").onsubmit = event => {
+      event.preventDefault();
+      const value = input.value.trim();
+      if (!value) { input.focus(); return; }
+      dialog.close();
+      if (value !== name) void commit([{ op: "add", path: `${address}/${nameField}`, value }], "spec/patch", { revision });
+    };
+    dialog.showModal();
+    input.select();
+    return;
+  }
+  let operation, selection;
+  if (action === "duplicate") {
+    const id = crypto.randomUUID();
+    operation = { op: "add", path: `${path}/${index + 1}`, value: { ...clip, id, [nameField]: `${name} 副本` } };
+    selection = { id, audio };
+  } else if (action === "remove") {
+    const child = !audio && list.find(layer => layer.parent === clip.id);
+    if (child) { status(`「${name}」是「${child.name || child.id}」的父图层，请先处理子图层。`, true); return; }
+    operation = { op: "remove", path: address };
+  } else if (action === "toggle") {
+    operation = { op: "add", path: `${address}/enabled`, value: clip.enabled === false };
+  } else {
+    const target = index + (action === "raise" ? 1 : -1);
+    if (audio || target < 0 || target >= list.length) return;
+    operation = { op: "move", from: address, path: `${path}/${target}` };
+  }
+  void commit([operation], "spec/patch", { revision, selection });
+}
+
+$("rename-cancel").onclick = () => $("rename-dialog").close();
+clipActions.onclick = event => {
+  if (event.target.dataset.action) editClip(event.target.dataset.action);
+};
+
 function refreshInspector() {
+  const selection = selectedClip();
+  updateClipActions(selection);
+  sourceInspector.update(project, selection.clip?.assetId ?? selection.clip?.sourceInk?.assetId);
   inspector(inspectorDom, selectedLayer(), selectedIndex(), time, project.spec.meta.duration, project.fontWarnings, {
     field: (field, value) => void fieldPatch(selected, field, value),
     transform: changed => void commit(patchTransform(selected, changed)),
-  });
+  }, selection.audio ? selection.clip : undefined);
 }
 
 function fieldPatch(id, field, value) {
@@ -306,24 +405,20 @@ function hydrate(data, message) {
   previewQuality.disabled = !data.previewQualities;
   socket ??= connectViewport();
   $("reference-link").href = `/references?${new URLSearchParams({ project: data.projectId ?? projectId ?? "." })}`;
+  $("settings-link").href = `/settings?${new URLSearchParams({ project: data.projectId ?? projectId ?? "." })}`;
   ready = true;
   if (selected && !selectedLayer()) selected = null;
+  if (selectedAudio !== null && !selectedClip().clip) selectedAudio = null;
+  canvas.dataset.selected = selected || "";
   $("project-name").textContent = project.spec.meta.title || "MotionForge";
   $("duration").textContent = `/ ${timecode(project.spec.meta.duration)}`;
   $("frame-rate").textContent = `${project.spec.meta.fps} fps`;
   $("undo").disabled = !data.canUndo;
   $("redo").disabled = !data.canRedo;
-  const aeOption = $("format").querySelector('option[value="ae"]');
-  if (aeOption) {
-    const supported = data.aeExportSupported !== false;
-    aeOption.hidden = !supported;
-    aeOption.disabled = !supported;
-    if (!supported && $("format").value === "ae") $("format").value = "";
-  }
+  legacyExportAvailable = data.aeExportSupported !== false;
   const dimensions = project.spec.meta.renderCanvas;
-  $("resolution").options[0].textContent = `${dimensions.width} × ${dimensions.height}`;
-  $("resolution").selectedIndex = 0;
-  timeline.update(project.spec, selected);
+  $("resolution").options[0].textContent = `项目分辨率 · ${dimensions.width} × ${dimensions.height}`;
+  timeline.update(project.spec, selected, selectedAudio);
   fitStage();
   refreshInspector();
   status(data.externalError ?? message, !!data.externalError);
@@ -338,19 +433,29 @@ async function load(message = "已保存") {
   catch (error) { status(error.message, true); }
 }
 
-function commit(operation, path = "spec/patch") {
-  chain = chain.then(async () => {
+function queueEdit(request, { selection, rethrow = false, message = "已保存" } = {}) {
+  const pending = chain.then(async () => {
     status("正在保存…");
     try {
-      const body = { revision: project.revision };
-      if (operation) body.operations = operation;
-      hydrate(await api(path, body), "已保存");
+      const data = await request();
+      const next = selection ?? data.importedClip;
+      if (next) {
+        selected = next.audio ? null : next.id;
+        selectedAudio = next.audio ? next.id : null;
+      }
+      hydrate(data, message);
     } catch (error) {
-      await load();
+      if (error.status === 409) await load();
       status(error.message, true);
+      if (rethrow) throw error;
     }
   });
-  return chain;
+  chain = pending.catch(() => {});
+  return pending;
+}
+
+function commit(operation, path = "spec/patch", { revision = project.revision, ...options } = {}) {
+  return queueEdit(() => api(path, operation ? { revision, operations: operation } : { revision: project.revision }), options);
 }
 
 function startPlayback(position) {
@@ -380,12 +485,51 @@ previewQuality.addEventListener("change", () => {
 });
 $("undo").addEventListener("click", () => void commit(null, "undo"));
 $("redo").addEventListener("click", () => void commit(null, "redo"));
-$("resolution").addEventListener("change", event => {
-  if (!project || event.target.value === "native") return;
-  const base = project.spec.meta.designCanvas, short = Number(event.target.value);
-  const factor = short / Math.min(base.width, base.height);
-  const even = n => Math.max(2, Math.round(n * factor / 2) * 2);
-  void commit([{ op: "replace", path: "/meta/renderCanvas", value: { width: even(base.width), height: even(base.height) } }]);
+function savedExportOptions(format) {
+  const saved = exportPreferences[format] || {};
+  const resolution = Array.from($("resolution").options).some(option => option.value === saved.resolution)
+    ? saved.resolution : "native";
+  const options = { resolution };
+  if (format === "mp4") options.bitrateMbps = Number.isFinite(saved.bitrateMbps) ? saved.bitrateMbps : 25;
+  if (format === "aep") options.engine = legacyExportAvailable && saved.engine === "legacy" ? "legacy" : "direct";
+  return options;
+}
+
+function loadExportOptions() {
+  const format = exportFormat.value;
+  const options = savedExportOptions(format);
+  const bitrate = $("export-bitrate"), engine = $("export-engine");
+  $("export-options-title").textContent = `${format.toUpperCase()} 导出设置`;
+  for (const field of exportOptions.querySelectorAll("[data-export-for]")) field.hidden = field.dataset.exportFor !== format;
+  $("resolution").value = options.resolution;
+  bitrate.value = options.bitrateMbps ?? 25;
+  bitrate.disabled = format !== "mp4";
+  engine.options[1].disabled = !legacyExportAvailable;
+  engine.value = options.engine ?? "direct";
+}
+
+exportOptions.addEventListener("beforetoggle", event => {
+  const opening = event.newState === "open";
+  exportSettings.setAttribute("aria-expanded", opening);
+  if (!opening) return;
+  loadExportOptions();
+  const anchor = exportSettings.getBoundingClientRect();
+  exportOptions.style.top = `${anchor.bottom + 8}px`;
+  const right = Math.min(innerWidth - anchor.right, innerWidth - 286);
+  exportOptions.style.right = `${Math.max(8, right)}px`;
+});
+exportFormat.addEventListener("change", () => {
+  if (exportOptions.matches(":popover-open")) loadExportOptions();
+});
+$("export-options-form").addEventListener("submit", event => {
+  event.preventDefault();
+  const format = exportFormat.value;
+  const options = { resolution: $("resolution").value };
+  if (format === "mp4") options.bitrateMbps = $("export-bitrate").valueAsNumber;
+  if (format === "aep") options.engine = $("export-engine").value;
+  exportPreferences[format] = options;
+  try { localStorage.setItem(exportPreference, JSON.stringify(exportPreferences)); } catch {}
+  exportOptions.hidePopover();
 });
 function renderExportList(items) {
   const list = $("export-list");
@@ -401,10 +545,10 @@ function renderExportList(items) {
     row.className = "export-item";
     const badge = document.createElement("span");
     badge.className = "export-badge";
-    badge.textContent = item.format;
+    badge.textContent = item.format.toUpperCase();
     const name = document.createElement("span");
     name.className = "export-name";
-    name.textContent = item.name;
+    name.textContent = item.engine === "legacy" ? `${item.name}（旧版）` : item.name;
     name.title = item.path;
     const actions = document.createElement("div");
     actions.className = "export-actions";
@@ -438,54 +582,142 @@ function renderExportList(items) {
       catch (error) { status(error.message, true); }
       finally { openFolder.disabled = false; }
     });
-    actions.append(openFile, openFolder);
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "export-action export-delete";
+    remove.title = "删除导出文件";
+    remove.setAttribute("aria-label", `删除导出文件 ${name.textContent}`);
+    remove.innerHTML = `<svg viewBox="0 0 20 20" width="13" height="13" aria-hidden="true"><path d="M3.5 5.5h13m-9-2.5h5m2.5 2.5-.7 11h-8.6l-.7-11m3 3v5m4-5v5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    remove.addEventListener("click", () => confirmDelete(
+      `删除导出文件「${name.textContent}」？文件可在项目交付目录的 .trash 中找回。`,
+      async () => {
+        const result = await api("exports/delete", { relPath: item.relPath, mtime: item.mtime });
+        renderExportList(result.exports);
+        if (displayedExportPath === item.path) {
+          displayedExportPath = undefined;
+          exportStatus.hidden = true;
+        }
+        status("已移入导出回收目录");
+      },
+      () => void api("exports").then(result => renderExportList(result.exports)).catch(() => {}),
+    ));
+    actions.append(openFile, openFolder, remove);
     row.append(badge, name, actions);
     return row;
   });
   list.replaceChildren(...nodes);
 }
 
-$("export").addEventListener("click", async () => {
-  if (!project || !$("format").reportValidity()) return;
-  const button = $("export"), target = $("export-status");
-  button.disabled = true;
-  target.hidden = false;
-  target.dataset.error = false;
-  target.textContent = "正在提交导出…";
+function showExportStatus(message, error = false) {
+  exportStatus.hidden = false;
+  exportStatus.dataset.error = error;
+  if (exportMessage.textContent !== message) exportMessage.textContent = message;
+  exportProgress.hidden = true;
+  exportEta.hidden = true;
+}
+
+function remaining(seconds) {
+  if (seconds == null) return "预计时间计算中";
+  if (seconds < 60) return `预计剩余 ${seconds} 秒`;
+  const minutes = Math.floor(seconds / 60);
+  return `预计剩余 ${minutes} 分 ${seconds % 60} 秒`;
+}
+
+const exportLabels = {
+  queued: "排队中", rendering: "正在渲染", finalizing: "正在写入视频",
+  verifying: "正在质检", packaging: "正在整理 AE 素材", building: "正在构建 AE",
+  "writing-aep": "正在写入 AEP", "checking-aep": "正在校验 AEP", "sampling-ae": "AE 正在渲染样帧",
+  comparing: "正在对帧",
+};
+
+function showExportJob(info) {
+  const terminal = info.status === "done" || info.status === "failed";
+  exportButton.disabled = !terminal;
+  if (terminal) {
+    displayedExportPath = info.render?.aep || info.render?.output;
+    const baked = info.render?.bakedLayers?.length;
+    const result = info.verification?.kind === "structure"
+      ? (baked ? `AEP 已导出 · ${baked} 个图层已转换为 PNG 序列 · ` : "AEP 已导出 · 结构校验通过 · ")
+      : info.status === "done" ? "质检通过 · " : "质检发现差异 · ";
+    showExportStatus(info.error || (info.warning ? `AE 工程已导出 · 对帧未通过 · ${info.warning} · ` : result)
+      + (info.render?.aep || info.render?.output || "查看导出报告"), info.status === "failed");
+    return false;
+  }
+  const phase = info.phase || info.status;
+  const percent = Math.floor(info.progress * 100);
+  exportStatus.hidden = false;
+  exportStatus.dataset.error = false;
+  const message = `${exportLabels[phase] || phase} · ${percent}%`;
+  if (exportMessage.textContent !== message) exportMessage.textContent = message;
+  exportProgress.hidden = false;
+  if (info.status === "queued" || (!info.measuring && !info.progress)) exportProgress.removeAttribute("value");
+  else exportProgress.value = info.progress;
+  exportEta.hidden = false;
+  exportEta.textContent = info.status === "queued" ? "等待开始" : remaining(info.etaSeconds);
+  return true;
+}
+
+async function followExport(jobId) {
   try {
-    const { jobId } = await api("export", { format: $("format").value, revision: project.revision });
-    const poll = async () => {
-      try {
-        const info = await api(`export/${jobId}`);
-        if (info.status === "done" || info.status === "failed") {
-          button.disabled = false;
-          target.dataset.error = info.status === "failed";
-          target.textContent = info.error || (info.status === "done" ? "质检通过 · " : "质检发现差异 · ")
-            + (info.render?.aep || info.render?.output || "查看导出报告");
-          try {
-            const { exports } = await api("exports");
-            renderExportList(exports);
-          } catch {}
-          return;
-        }
-        const progress = document.createElement("progress");
-        progress.max = 1; progress.value = info.progress;
-        const labels = { queued: "排队", rendering: "正在渲染", verifying: "正在质检", building: "正在构建 AE", comparing: "正在对帧" };
-        target.replaceChildren(document.createTextNode(labels[info.phase || info.status] || info.status), progress);
-        exportTimer = setTimeout(poll, 400);
-      } catch (error) { target.textContent = error.message; target.dataset.error = true; button.disabled = false; }
-    };
+    const info = await api(`export/${jobId}`);
+    if (showExportJob(info)) {
+      exportTimer = setTimeout(() => void followExport(jobId), 400);
+      return;
+    }
+    try { renderExportList((await api("exports")).exports); } catch {}
+  } catch (error) {
+    if (error.status === 404) {
+      exportButton.disabled = false;
+      showExportStatus("导出任务状态已不可用。", true);
+    } else {
+      exportEta.hidden = false;
+      exportEta.textContent = "正在重新连接";
+      exportTimer = setTimeout(() => void followExport(jobId), 1000);
+    }
+  }
+}
+
+async function resumeExport() {
+  exportButton.disabled = true;
+  displayedExportPath = undefined;
+  try {
+    const { job } = await api("export/latest");
+    if (job && showExportJob(job)) {
+      if (exportsBody.hidden) setExportsCollapsed(false);
+      void followExport(job.jobId);
+      return;
+    }
+  } catch {}
+  exportButton.disabled = false;
+}
+
+exportButton.addEventListener("click", async () => {
+  if (!project || !exportFormat.reportValidity()) return;
+  exportButton.disabled = true;
+  if (exportsBody.hidden) setExportsCollapsed(false);
+  showExportStatus("正在提交导出…");
+  try {
+    const format = exportFormat.value;
+    const { jobId } = await api("export", { format, revision: project.revision, ...savedExportOptions(format) });
     clearTimeout(exportTimer);
-    void poll();
-  } catch (error) { target.textContent = error.message; target.dataset.error = true; button.disabled = false; }
+    void followExport(jobId);
+  } catch (error) {
+    showExportStatus(error.message, true);
+    exportButton.disabled = false;
+  }
 });
 
 window.addEventListener("keydown", event => {
-  if (!project || /^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(event.target.tagName)) return;
-  if (event.code === "Space") { event.preventDefault(); $("play").click(); }
-  else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
+  if (!project || event.target.closest?.("input,textarea,select,dialog,[contenteditable]")) return;
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
     event.preventDefault(); $(event.shiftKey ? "redo" : "undo").click();
-  } else if (event.code === "ArrowLeft" || event.code === "ArrowRight") {
+  } else if (event.target.closest?.("button,a")) return;
+  else if (event.key === "Delete" || event.key === "F2" || ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "d")) {
+    if (!selectedClip().clip) return;
+    event.preventDefault();
+    editClip({ Delete: "remove", F2: "rename" }[event.key] ?? "duplicate");
+  } else if (event.code === "Space") { event.preventDefault(); $("play").click(); }
+  else if (event.code === "ArrowLeft" || event.code === "ArrowRight") {
     event.preventDefault(); seek(time + (event.code === "ArrowRight" ? 1 : -1) / project.spec.meta.fps);
   }
 });
@@ -503,42 +735,54 @@ function setProjectsCollapsed(collapsed) {
   projectsList.hidden = collapsed;
 }
 
-function confirmDeleteProject(item, active) {
+function confirmDelete(prompt, remove, refreshOnError) {
   const dialog = $("confirm-dialog");
   const message = $("confirm-message");
   const errorBox = $("confirm-error");
   const cancel = $("confirm-cancel");
   const confirm = $("confirm-ok");
-  message.textContent = `确定要删除项目「${item.title}」（${item.folder}）吗？此操作将永久移除该任务目录及其工程与素材文件，无法恢复。`;
+  message.textContent = prompt;
   errorBox.hidden = true;
   errorBox.textContent = "";
+  cancel.disabled = false;
   confirm.disabled = false;
   confirm.textContent = "确认删除";
   const close = () => { if (dialog.open) dialog.close(); };
   cancel.onclick = close;
-  dialog.onclick = event => { if (event.target === dialog) close(); };
+  dialog.onclick = event => { if (event.target === dialog && !confirm.disabled) close(); };
+  dialog.oncancel = event => { if (confirm.disabled) event.preventDefault(); };
   confirm.onclick = async () => {
+    cancel.disabled = true;
     confirm.disabled = true;
     confirm.textContent = "正在删除…";
     errorBox.hidden = true;
     try {
-      const result = await api("projects/delete", { projectId: item.id });
+      await remove();
       close();
+    } catch (error) {
+      errorBox.textContent = error.message;
+      errorBox.hidden = false;
+      status(error.message, true);
+      cancel.disabled = false;
+      confirm.disabled = false;
+      confirm.textContent = "确认删除";
+      refreshOnError?.();
+    }
+  };
+  dialog.showModal();
+}
+
+function confirmDeleteProject(item, active) {
+  confirmDelete(`确定要删除项目「${item.title}」（${item.folder}）吗？此操作将永久移除该任务目录及其工程与素材文件，无法恢复。`,
+    async () => {
+      const result = await api("projects/delete", { projectId: item.id });
       if (item.id === active) {
         location.assign(result.nextProjectId ? `/?${new URLSearchParams({ project: result.nextProjectId })}` : "/");
         return;
       }
       status("已删除项目");
       await loadProjects();
-    } catch (error) {
-      errorBox.textContent = error.message;
-      errorBox.hidden = false;
-      status(error.message, true);
-      confirm.disabled = false;
-      confirm.textContent = "确认删除";
-    }
-  };
-  dialog.showModal();
+    });
 }
 
 async function loadProjects() {
@@ -611,3 +855,4 @@ exportsToggle.addEventListener("click", () => {
 });
 void loadProjects();
 void load();
+void resumeExport();
