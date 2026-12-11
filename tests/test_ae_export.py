@@ -9,7 +9,7 @@ from motionforge.ae import runner
 from motionforge.ae.direct import export_direct
 from motionforge.schema import load_project
 from motionforge.schema.project import Asset, Track, Transform
-from motionforge.studio.server import export_canvas, export_job_snapshot
+from motionforge.studio.server import ExportCancelled, export_canvas, export_job_snapshot
 
 
 class AeExportTests(unittest.TestCase):
@@ -62,6 +62,56 @@ class AeExportTests(unittest.TestCase):
             afterfx.touch()
             with patch.object(runner, "ensure_ae_supported"):
                 self.assertEqual(runner.resolve_ae(support), (afterfx, None))
+
+    def test_direct_cancel_at_publication_preserves_previous_aep(self):
+        seed = Path(__file__).resolve().parents[1] / "tasks/golden/project/alpha.spec.json"
+
+        def cancel():
+            raise ExportCancelled()
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            output = root / "04-deliver" / "after-effects" / "direct"
+            output.mkdir(parents=True)
+            final = output / "project.aep"
+            final.write_bytes(b"previous AEP")
+            with self.assertRaises(ExportCancelled):
+                export_direct(load_project(seed), root, progress=lambda *args: None, before_publish=cancel)
+            self.assertEqual(final.read_bytes(), b"previous AEP")
+            self.assertEqual(list(output.glob(".*.aep")), [])
+
+    def test_legacy_cancel_after_sampling_preserves_previous_aep(self):
+        def cancel():
+            raise ExportCancelled()
+
+        with tempfile.TemporaryDirectory() as temp:
+            spec = Path(temp) / "spec.json"
+            spec.touch()
+            output = Path(temp) / "after-effects"
+            frames = output / "verify" / "render-test"
+            frames.mkdir(parents=True)
+            final, pending = output / "project.aep", output / ".build-test.aep"
+            final.write_bytes(b"previous AEP")
+            pending.write_bytes(b"new AEP")
+            queue = frames / "queue.aep"
+            queue.touch()
+            with (
+                patch.object(runner, "ensure_ae_supported"),
+                patch.object(runner, "delivery_directory", return_value=output),
+                patch.object(runner, "Compiler"),
+                patch.object(runner, "engine_lock", return_value=nullcontext()),
+                patch.object(runner, "resolve_ae", return_value=("AfterFX.exe", "aerender.exe")),
+                patch.object(runner, "execute", return_value=({"aep": str(pending), "log": "build.log"}, queue)) as execute,
+                patch.object(runner, "inspect_build") as inspect,
+                patch("motionforge.ae.verify_ae.sample_points", return_value=[0]),
+            ):
+                with self.assertRaises(ExportCancelled):
+                    runner.build_project(spec, inspect=True, project_override=object(), before_publish=cancel)
+                self.assertTrue(execute.call_args.kwargs["defer_publish"])
+                inspect.assert_called_once()
+            self.assertEqual(final.read_bytes(), b"previous AEP")
+            self.assertFalse(pending.exists())
+            self.assertFalse(frames.exists())
 
     def test_missing_verification_queue_keeps_aep(self):
         with tempfile.TemporaryDirectory() as temp:

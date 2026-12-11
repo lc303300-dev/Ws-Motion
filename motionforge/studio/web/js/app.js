@@ -3,14 +3,20 @@ import { Gizmo } from "./gizmo.js";
 import { Timeline } from "./timeline.js?v=4";
 import { inspector, transformAt, transformPatch } from "./inspector.js?v=2";
 import { RAMPlayer } from "./ram_player.js?v=2";
+import { GPUPlayer } from "./gpu_player.js?v=2";
 import { SourceInspector } from "./media.js?v=2";
 
 const $ = id => document.getElementById(id);
 const stage = $("stage"), canvas = $("preview"), ctx = canvas.getContext("2d");
-const previewQuality = $("preview-quality");
+const previewEngine = $("preview-engine"), previewQuality = $("preview-quality");
+const enginePreference = "motionforge.previewEngine";
+const savedEngine = localStorage.getItem(enginePreference);
+if (savedEngine === "gpu" || savedEngine === "skia") previewEngine.value = savedEngine;
+const isGpu = () => previewEngine.value === "gpu";
 const qualityPreference = "motionforge.previewQuality";
 const savedQuality = localStorage.getItem(qualityPreference);
 if (Array.from(previewQuality.options).some(option => option.value === savedQuality)) previewQuality.value = savedQuality;
+else previewQuality.value = "half";
 const inspectorDom = { content: $("inspector-content"), type: $("layer-type"), warnings: $("font-notice") };
 let project, selected = null, time = 0, probe = [], latest = 0, ready = false;
 let selectedAudio = null;
@@ -21,6 +27,8 @@ const precache = { timer: null, requestId: null, startFrame: 0 };
 const exportFormat = $("format"), exportOptions = $("export-options"), exportSettings = $("export-settings");
 const exportButton = $("export"), exportStatus = $("export-status"), exportMessage = $("export-message");
 const exportEta = $("export-eta"), exportProgress = $("export-progress");
+const cancelExport = $("cancel-export");
+let activeExportJobId, cancelRequest;
 let displayedExportPath;
 const exportPreference = "motionforge.exportOptions";
 let exportPreferences = {};
@@ -80,7 +88,7 @@ function stopPrecache() {
 }
 
 function schedulePrecache(delay = 80) {
-  if (!ready || !project || !socket || !project.previewQualities) return;
+  if (isGpu() || !ready || !project || !socket || !project.previewQualities) return;
   if (ram.session || gizmo.drag || timeline.drag || precache.requestId !== null) return;
   clearTimeout(precache.timer);
   precache.timer = setTimeout(stepPrecache, delay);
@@ -88,7 +96,7 @@ function schedulePrecache(delay = 80) {
 
 function stepPrecache() {
   precache.timer = null;
-  if (!ready || !project || !socket || !project.previewQualities) return;
+  if (isGpu() || !ready || !project || !socket || !project.previewQualities) return;
   if (ram.session || gizmo.drag || timeline.drag || precache.requestId !== null) return;
   const end = totalFrames();
   const startFrame = frameAt(time);
@@ -119,6 +127,13 @@ function setTime(seconds) {
   timeline.setTime(time);
 }
 
+function qualityLabel(scale) {
+  if (scale === 1) return "全分辨率";
+  if (scale >= .5) return "半分辨率";
+  if (scale >= .25) return "1/4 分辨率";
+  return "1/8 分辨率";
+}
+
 function draw(image, metadata, playing = false) {
   if (canvas.width !== image.width || canvas.height !== image.height) {
     canvas.width = image.width;
@@ -129,7 +144,7 @@ function draw(image, metadata, playing = false) {
   canvas.dataset.scale = metadata.scale;
   canvas.dataset.revision = metadata.revision;
   canvas.dataset.serverMs = metadata.serverMs;
-  const info = `${metadata.width} × ${metadata.height}  ·  ${playing ? "播放预览" : metadata.scale === 1 ? "全分辨率" : "半分辨率"}`;
+  const info = `${metadata.width} × ${metadata.height}  ·  ${playing ? "播放预览" : qualityLabel(metadata.scale)}`;
   if ($("preview-info").textContent !== info) $("preview-info").textContent = info;
   if (playing) { setTime(metadata.t); return; }
   probe = metadata.hitBoxes;
@@ -138,8 +153,23 @@ function draw(image, metadata, playing = false) {
       && document.activeElement?.tagName !== "TEXTAREA") refreshInspector();
 }
 
+function applyGpuFrame(metadata, playing = false) {
+  canvas.dataset.frame = metadata.t;
+  canvas.dataset.scale = metadata.scale;
+  canvas.dataset.revision = metadata.revision;
+  canvas.dataset.serverMs = metadata.renderMs;
+  const info = `${metadata.width} × ${metadata.height}  ·  ${playing ? "实时 GPU 播放" : `实时 GPU · ${metadata.renderMs} ms`}`;
+  if ($("preview-info").textContent !== info) $("preview-info").textContent = info;
+  if (playing) { setTime(metadata.t); return; }
+  probe = metadata.hitBoxes;
+  gizmo.update(probe, selected, main().width, main().height);
+  if (!gizmo.drag && !timeline.drag && document.activeElement?.tagName !== "INPUT"
+      && document.activeElement?.tagName !== "TEXTAREA") refreshInspector();
+}
+
 const connectViewport = () => new ViewportSocket({
   frame: async (meta, blob) => {
+    if (isGpu()) return;
     if (meta.ram) { if (meta.revision === project.revision) ram.accept(meta, blob); return; }
     if (meta.requestId !== latest) return;
     try {
@@ -187,6 +217,10 @@ function seek(seconds, settled = true) {
   setTime(seconds);
   clearTimeout(settle);
   clearTimeout(seekTimer);
+  if (isGpu()) {
+    gpu.seek(time);
+    return;
+  }
   const send = () => {
     lastSeek = performance.now();
     latest = socket.send({ cmd: "seek", t: time, scale: .5, revision: project.revision });
@@ -197,6 +231,10 @@ function seek(seconds, settled = true) {
 }
 
 function renderFull() {
+  if (isGpu()) {
+    gpu.renderFrame(time, { playing: false });
+    return;
+  }
   latest = socket.send({ cmd: "seek", t: time, scale: 1, revision: project.revision });
 }
 
@@ -210,7 +248,12 @@ const gizmo = new Gizmo($("gizmo"), {
   transform: id => transformAt(selectedLayer(id), time),
   preview: (id, change) => {
     stopPrecache();
-    if (ram.session) stop();
+    if (ram.session || gpu.session) stop();
+    if (isGpu()) {
+      gpu.setOverride(id, change);
+      gpu.renderFrame(time, { playing: false });
+      return;
+    }
     if (performance.now() - lastPreview < 100) return;
     lastPreview = performance.now();
     clearTimeout(previewTimer);
@@ -219,15 +262,19 @@ const gizmo = new Gizmo($("gizmo"), {
         operations: patchTransform(id, change) });
     }, 20);
   },
-  commit: (id, changes) => { clearTimeout(previewTimer); void commit(patchTransform(id, changes)); },
+  commit: (id, changes) => {
+    clearTimeout(previewTimer);
+    gpu.clearOverrides();
+    void commit(patchTransform(id, changes));
+  },
   edit: id => inlineEdit(id),
 });
 
 const timeline = new Timeline($("timeline"), {
-  select, seek: (t, settled) => { if (ram.session) stop(); seek(t, settled); },
+  select, seek: (t, settled) => { if (ram.session || gpu.session) stop(); seek(t, settled); },
   selectAudio,
   commit: operations => {
-    if (ram.session) stop();
+    if (ram.session || gpu.session) stop();
     void commit(operations);
   },
 });
@@ -235,6 +282,15 @@ const sourceInspector = new SourceInspector({
   status, time: () => time, confirm: confirmDelete,
   commit: (operations, revision, selection, rethrow) => commit(operations, "spec/patch", { revision, selection, rethrow }),
   import: request => queueEdit(() => request(project.revision), { rethrow: true, message: "已导入素材" }),
+});
+const gpu = new GPUPlayer(canvas, {
+  onFrame: (metadata, playing) => applyGpuFrame(metadata, playing),
+  onStatus: note => { $("ram-status").textContent = note; },
+  onEnd: t => {
+    $("play").textContent = "▶";
+    $("gizmo").style.visibility = "";
+    setTime(t);
+  },
 });
 const ram = new RAMPlayer((bitmap, metadata) => draw(bitmap, metadata, true), note => {
   $("ram-status").textContent = note;
@@ -247,6 +303,7 @@ const ram = new RAMPlayer((bitmap, metadata) => draw(bitmap, metadata, true), no
 
 function stop() {
   ram.stop();
+  gpu.stop({ keepFrame: true });
   $("play").textContent = "▶";
   $("gizmo").style.visibility = "";
   seek(time);
@@ -397,12 +454,14 @@ function inlineEdit(id) {
 function hydrate(data, message) {
   if (data.revision !== project?.revision) {
     stopPrecache();
-    if (ram.session) stop();
+    if (ram.session || gpu.session) stop();
     cachedRanges = [];
     timeline.setCachedFrames([]);
   }
   project = data;
   previewQuality.disabled = !data.previewQualities;
+  gpu.setQuality(previewQuality.disabled ? "quarter" : previewQuality.value);
+  gpu.setProject(project);
   socket ??= connectViewport();
   $("reference-link").href = `/references?${new URLSearchParams({ project: data.projectId ?? projectId ?? "." })}`;
   $("settings-link").href = `/settings?${new URLSearchParams({ project: data.projectId ?? projectId ?? "." })}`;
@@ -428,7 +487,7 @@ function hydrate(data, message) {
 }
 
 async function load(message = "已保存") {
-  if (ram.session) stop();
+  if (ram.session || gpu.session) stop();
   try { hydrate(await api("project"), message); }
   catch (error) { status(error.message, true); }
 }
@@ -465,18 +524,44 @@ function startPlayback(position) {
   latest = 0;
   $("play").textContent = "❚❚";
   $("gizmo").style.visibility = "hidden";
+  if (isGpu()) {
+    gpu.setQuality(previewQuality.disabled ? "quarter" : previewQuality.value);
+    gpu.play(position);
+    return;
+  }
   ram.begin(command => socket.send({ ...command, revision: project.revision }), project, position,
     previewQuality.disabled ? "quarter" : previewQuality.value);
 }
 
 $("play").addEventListener("click", () => {
   if (!ready) return;
-  if (ram.session) { stop(); return; }
+  if (ram.session || gpu.session) { stop(); return; }
   const last = frameTime(project.spec.meta.duration);
   startPlayback(time >= last ? 0 : time);
 });
+previewEngine.addEventListener("change", () => {
+  localStorage.setItem(enginePreference, previewEngine.value);
+  stopPrecache();
+  if (ram.session || gpu.session) stop();
+  if (isGpu()) {
+    if (project) {
+      gpu.setProject(project);
+      gpu.setQuality(previewQuality.disabled ? "quarter" : previewQuality.value);
+      gpu.seek(time);
+    }
+  } else {
+    gpu.pauseAllVideos();
+    cachedRanges = [];
+    timeline.setCachedFrames([]);
+    if (project) renderFull();
+  }
+});
 previewQuality.addEventListener("change", () => {
   localStorage.setItem(qualityPreference, previewQuality.value);
+  if (isGpu()) {
+    gpu.setQuality(previewQuality.value);
+    return;
+  }
   stopPrecache();
   cachedRanges = [];
   timeline.setCachedFrames([]);
@@ -614,6 +699,7 @@ function showExportStatus(message, error = false) {
   if (exportMessage.textContent !== message) exportMessage.textContent = message;
   exportProgress.hidden = true;
   exportEta.hidden = true;
+  cancelExport.hidden = true;
 }
 
 function remaining(seconds) {
@@ -631,10 +717,15 @@ const exportLabels = {
 };
 
 function showExportJob(info) {
-  const terminal = info.status === "done" || info.status === "failed";
+  const terminal = ["done", "failed", "cancelled"].includes(info.status);
   exportButton.disabled = !terminal;
   if (terminal) {
+    activeExportJobId = undefined;
     displayedExportPath = info.render?.aep || info.render?.output;
+    if (info.status === "cancelled") {
+      showExportStatus("导出已取消");
+      return false;
+    }
     const baked = info.render?.bakedLayers?.length;
     const result = info.verification?.kind === "structure"
       ? (baked ? `AEP 已导出 · ${baked} 个图层已转换为 PNG 序列 · ` : "AEP 已导出 · 结构校验通过 · ")
@@ -643,30 +734,39 @@ function showExportJob(info) {
       + (info.render?.aep || info.render?.output || "查看导出报告"), info.status === "failed");
     return false;
   }
+  activeExportJobId = info.jobId;
   const phase = info.phase || info.status;
   const percent = Math.floor(info.progress * 100);
   exportStatus.hidden = false;
   exportStatus.dataset.error = false;
-  const message = `${exportLabels[phase] || phase} · ${percent}%`;
+  const cancelling = info.status === "cancelling";
+  const publishing = info.status === "publishing";
+  const message = cancelling ? "正在取消导出…" : publishing ? "正在保存导出文件…"
+    : `${exportLabels[phase] || phase} · ${percent}%`;
   if (exportMessage.textContent !== message) exportMessage.textContent = message;
   exportProgress.hidden = false;
-  if (info.status === "queued" || (!info.measuring && !info.progress)) exportProgress.removeAttribute("value");
+  if (cancelling || publishing || info.status === "queued" || (!info.measuring && !info.progress)) exportProgress.removeAttribute("value");
   else exportProgress.value = info.progress;
-  exportEta.hidden = false;
+  exportEta.hidden = cancelling || publishing;
   exportEta.textContent = info.status === "queued" ? "等待开始" : remaining(info.etaSeconds);
+  cancelExport.hidden = publishing;
+  cancelExport.disabled = cancelling || cancelRequest === info.jobId;
   return true;
 }
 
 async function followExport(jobId) {
   try {
     const info = await api(`export/${jobId}`);
+    if (activeExportJobId !== jobId) return;
     if (showExportJob(info)) {
       exportTimer = setTimeout(() => void followExport(jobId), 400);
       return;
     }
     try { renderExportList((await api("exports")).exports); } catch {}
   } catch (error) {
+    if (activeExportJobId !== jobId) return;
     if (error.status === 404) {
+      activeExportJobId = undefined;
       exportButton.disabled = false;
       showExportStatus("导出任务状态已不可用。", true);
     } else {
@@ -691,6 +791,20 @@ async function resumeExport() {
   exportButton.disabled = false;
 }
 
+cancelExport.addEventListener("click", async () => {
+  const jobId = activeExportJobId;
+  if (!jobId || cancelRequest === jobId) return;
+  cancelRequest = jobId;
+  cancelExport.disabled = true;
+  try {
+    await api(`export/${jobId}/cancel`, {});
+  } catch (error) {
+    status(`取消导出失败：${error.message}`, true);
+  } finally {
+    cancelRequest = undefined;
+  }
+});
+
 exportButton.addEventListener("click", async () => {
   if (!project || !exportFormat.reportValidity()) return;
   exportButton.disabled = true;
@@ -699,6 +813,7 @@ exportButton.addEventListener("click", async () => {
   try {
     const format = exportFormat.value;
     const { jobId } = await api("export", { format, revision: project.revision, ...savedExportOptions(format) });
+    activeExportJobId = jobId;
     clearTimeout(exportTimer);
     void followExport(jobId);
   } catch (error) {

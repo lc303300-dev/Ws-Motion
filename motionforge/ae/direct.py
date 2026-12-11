@@ -95,7 +95,7 @@ def apply_transform(layer, entry, fps, multiplier=(1, 1), offset=(0, 0)):
     apply_track(transform.opacity, entry["op"], fps, (1,))
 
 
-def write_aep(manifest, compiled, output, progress):
+def write_aep(manifest, compiled, output, progress, before_publish=None):
     project = new(version="25.6x101", platform="windows").project
     fps = manifest["fps"]
     root = project.root_folder
@@ -220,13 +220,15 @@ def write_aep(manifest, compiled, output, progress):
         referenced = [Path(item.file) for item in readback.items.values() if isinstance(item, FootageItem) and item.file]
         if len(referenced) != len(media) or any(not file.is_file() for file in referenced):
             raise RuntimeError("AEP 素材回读校验失败。")
+        if before_publish:
+            before_publish()
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
     return path, len(comps), len(media)
 
 
-def export_direct(project, root: Path, *, progress):
+def export_direct(project, root: Path, *, progress, before_publish=None):
     output = project_delivery_directory(root) / "after-effects" / "direct"
     cache = root / ".cache"
     cache.mkdir(exist_ok=True)
@@ -237,11 +239,13 @@ def export_direct(project, root: Path, *, progress):
         manifest = compiler.compile(progress=lambda done, total: progress("packaging", done, total))
         assets = output / "assets"
         assets.mkdir(parents=True, exist_ok=True)
-        for source in (compiled / "assets").iterdir():
+        sources = list((compiled / "assets").iterdir())
+        for index, source in enumerate(sources, start=1):
             target = assets / source.name
             if not target.exists():
                 os.replace(source, target)
+            progress("packaging", index, len(sources))
         progress("writing-aep")
-        path, comp_count, media_count = write_aep(manifest, compiled, output, progress)
+        path, comp_count, media_count = write_aep(manifest, compiled, output, progress, before_publish)
     return {"aep": str(path), "engine": "direct", "compositions": comp_count, "media": media_count,
             "bakedLayers": compiler.baked}

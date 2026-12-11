@@ -36,7 +36,8 @@ def encoder_options(ext, bitrate_mbps, threads=4):
     raise ValueError(f"unsupported export extension: {ext}")
 
 
-def render_project(project: Project, root: Path, output: Path, *, bitrate_mbps=25.0, progress=None, threads=None):
+def render_project(project: Project, root: Path, output: Path, *, bitrate_mbps=25.0, progress=None, threads=None,
+                   check_cancel=None):
     ext = output.suffix.lower()
     if ext not in FORMATS.values():
         raise ValueError(f"expected an output ending in {', '.join(FORMATS.values())}")
@@ -74,7 +75,19 @@ def render_project(project: Project, root: Path, output: Path, *, bitrate_mbps=2
                     if progress is not None:
                         progress(n + 1, count)
                 process.stdin.close()
-                process.wait(timeout=180)
+                if check_cancel is None:
+                    process.wait(timeout=180)
+                else:
+                    deadline = time.monotonic() + 180
+                    while process.poll() is None:
+                        check_cancel()
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise subprocess.TimeoutExpired(args, 180)
+                        try:
+                            process.wait(timeout=min(.25, remaining))
+                        except subprocess.TimeoutExpired:
+                            continue
             except BrokenPipeError:
                 process.wait(timeout=30)
             finally:

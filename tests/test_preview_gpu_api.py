@@ -1,0 +1,201 @@
+import base64
+import json
+import socket
+import tempfile
+import threading
+import time
+import unittest
+import urllib.request
+from pathlib import Path
+
+import av
+import numpy as np
+import skia
+import uvicorn
+
+from motionforge.renderer.skia_engine import Renderer
+from motionforge.schema.project import load_project
+from motionforge.studio.server import create_app
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def _write_sample_png(path: Path, width: int = 120, height: int = 80):
+    surface = skia.Surface(width, height)
+    canvas = surface.getCanvas()
+    canvas.clear(skia.ColorSetARGB(255, 40, 130, 220))
+    data = surface.makeImageSnapshot().encodeToData(skia.kPNG, 90)
+    path.write_bytes(bytes(data))
+
+
+def _write_sample_mp4(path: Path, width: int = 160, height: int = 90):
+    with av.open(str(path), mode="w") as container:
+        stream = container.add_stream("libx264", rate=10)
+        stream.width = width
+        stream.height = height
+        stream.pix_fmt = "yuv420p"
+        for i in range(4):
+            arr = np.full((height, width, 3), 60 + i * 30, dtype=np.uint8)
+            frame = av.VideoFrame.from_ndarray(arr, format="rgb24")
+            for packet in stream.encode(frame):
+                container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+
+
+class PreviewGpuApiTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="mf-gpu-test-")
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.project_dir = self.root / "project"
+        self.assets_dir = self.project_dir / "assets"
+        self.assets_dir.mkdir(parents=True)
+
+        _write_sample_png(self.assets_dir / "card.png")
+        _write_sample_mp4(self.assets_dir / "bg.mp4")
+
+        spec = {
+            "schemaVersion": "1.0",
+            "meta": {
+                "title": "GPU Preview Test",
+                "designCanvas": {"width": 1280, "height": 720},
+                "renderCanvas": {"width": 1280, "height": 720},
+                "fps": 30,
+                "duration": 2.0,
+                "backgroundColor": "#111827",
+            },
+            "fonts": {
+                "ui": {"family": "Arial", "fallbacks": ["Microsoft YaHei"]},
+            },
+            "assets": {
+                "card-img": {"type": "image", "src": "assets/card.png"},
+                "bg-vid": {"type": "video", "src": "assets/bg.mp4", "fps": 10, "duration": 0.4},
+            },
+            "compositions": {
+                "main": {
+                    "width": 1280,
+                    "height": 720,
+                    "duration": 2.0,
+                    "layers": [
+                        {
+                            "id": "bg",
+                            "type": "video",
+                            "assetId": "bg-vid",
+                            "fit": "cover",
+                            "in": 0,
+                            "out": 2.0,
+                        },
+                        {
+                            "id": "photo",
+                            "type": "image",
+                            "assetId": "card-img",
+                            "in": 0,
+                            "out": 2.0,
+                            "effects": [{"type": "drop_shadow", "blur": 8, "distance": 4, "opacity": 0.6}],
+                        },
+                        {
+                            "id": "headline",
+                            "type": "text",
+                            "text": "MotionForge",
+                            "fontId": "ui",
+                            "fontSize": 64,
+                            "fill": "#FFFFFF",
+                            "in": 0,
+                            "out": 2.0,
+                            "shimmer": {"enabled": True, "progress": 0.5},
+                        },
+                        {
+                            "id": "animated-sub",
+                            "type": "text",
+                            "text": "Hello GPU",
+                            "fontId": "ui",
+                            "fontSize": 42,
+                            "fill": "#76E3CE",
+                            "in": 0,
+                            "out": 2.0,
+                            "textAnimator": {
+                                "by": "char",
+                                "stagger": 0.03,
+                                "duration": 0.25,
+                                "ease": "ease-out",
+                                "from": {"y": 24, "opacity": 0},
+                            },
+                        },
+                    ],
+                }
+            },
+        }
+        self.spec_path = self.project_dir / "spec.json"
+        self.spec_path.write_text(json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def test_renderer_bake_helpers(self):
+        project = load_project(self.spec_path)
+        with Renderer(project, self.project_dir, preview=True) as renderer:
+            png, bounds = renderer.bake_layer_sprite("main", "headline", scale=1.0)
+            self.assertTrue(png.startswith(b"\x89PNG\r\n\x1a\n"))
+            self.assertEqual(len(bounds), 4)
+            self.assertLess(bounds[0], bounds[2])
+            self.assertLess(bounds[1], bounds[3])
+
+            photo_png, photo_bounds = renderer.bake_layer_sprite("main", "photo", scale=0.75)
+            self.assertTrue(photo_png.startswith(b"\x89PNG\r\n\x1a\n"))
+            self.assertLess(photo_bounds[0], 0)  # includes effect padding
+
+            atlas_png, meta = renderer.bake_text_blocks("main", "animated-sub", scale=1.0)
+            self.assertTrue(atlas_png.startswith(b"\x89PNG\r\n\x1a\n"))
+            self.assertEqual(meta["maxBlock"], 7)  # "Hello GPU" has 8 non-space chars -> block 0..7
+            self.assertEqual(len(meta["blocks"]), 8)
+
+    def test_studio_gpu_bake_and_proxy_endpoints(self):
+        port = _free_port()
+        app = create_app(self.spec_path, tasks=self.root)
+        server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
+        thread = threading.Thread(target=server.run, daemon=True)
+        thread.start()
+        self.addCleanup(lambda: (setattr(server, "should_exit", True), thread.join(timeout=5)))
+
+        base = f"http://127.0.0.1:{port}"
+        for _ in range(50):
+            try:
+                with urllib.request.urlopen(f"{base}/api/health", timeout=1) as resp:
+                    if resp.status == 200:
+                        break
+            except Exception:
+                time.sleep(0.05)
+
+        with urllib.request.urlopen(f"{base}/api/project", timeout=5) as resp:
+            project_data = json.loads(resp.read().decode("utf-8"))
+        vid = project_data["assets"]["bg-vid"]
+        self.assertIn("proxyUrl", vid)
+        self.assertEqual((vid["width"], vid["height"]), (160, 90))
+
+        with urllib.request.urlopen(f"{base}{vid['proxyUrl']}", timeout=5) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertGreater(len(resp.read()), 100)
+
+        with urllib.request.urlopen(f"{base}/api/preview/bake?comp=main&layer=headline&scale=1.0", timeout=5) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.headers.get_content_type(), "image/png")
+            self.assertIsNotNone(resp.headers.get("X-Bake-Left"))
+            first_png = resp.read()
+            self.assertTrue(first_png.startswith(b"\x89PNG\r\n\x1a\n"))
+
+        with urllib.request.urlopen(f"{base}/api/preview/bake?comp=main&layer=headline&scale=1.0", timeout=5) as resp:
+            self.assertEqual(resp.read(), first_png)
+
+        with urllib.request.urlopen(f"{base}/api/preview/bake-blocks?comp=main&layer=animated-sub&scale=1.0", timeout=5) as resp:
+            self.assertEqual(resp.status, 200)
+            payload = json.loads(resp.read().decode("utf-8"))
+            self.assertEqual(len(payload["blocks"]), 8)
+            self.assertTrue(payload["atlasDataUrl"].startswith("data:image/png;base64,"))
+            decoded = base64.b64decode(payload["atlasDataUrl"].split(",", 1)[1])
+            self.assertTrue(decoded.startswith(b"\x89PNG\r\n\x1a\n"))
+
+
+if __name__ == "__main__":
+    unittest.main()

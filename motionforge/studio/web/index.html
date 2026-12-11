@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>MotionForge Studio Lite</title>
-  <link rel="stylesheet" href="/static/style.css?v=8">
+  <link rel="stylesheet" href="/static/style.css?v=9">
 </head>
 <body>
   <header class="toolbar">
@@ -64,8 +64,14 @@
         <span>合成预览</span>
         <div class="preview-controls">
           <span id="preview-info" class="number"></span>
+          <label class="sr-only" for="preview-engine">预览引擎</label>
+          <select id="preview-engine" title="预览引擎">
+            <option value="gpu">实时 GPU</option>
+            <option value="skia">Skia 精校</option>
+          </select>
           <label class="sr-only" for="preview-quality">预览画质</label>
           <select id="preview-quality" title="预览画质" disabled>
+            <option value="eighth">1/8 · 极速</option>
             <option value="quarter">1/4 · 流畅</option>
             <option value="half">1/2 · 均衡</option>
             <option value="sharp">清晰 · ≤1440 px</option>
@@ -102,6 +108,7 @@
               <span id="export-eta" class="export-eta" hidden></span>
             </div>
             <progress id="export-progress" max="1" aria-label="导出进度" hidden></progress>
+            <button id="cancel-export" class="quiet edit-danger" type="button" hidden>取消导出</button>
           </div>
           <div id="export-list" class="export-list"></div>
         </div>
@@ -163,6 +170,6 @@
       </div>
     </form>
   </dialog>
-  <script type="module" src="/static/js/app.js?v=8"></script>
+  <script type="module" src="/static/js/app.js?v=12"></script>
 </body>
 </html>

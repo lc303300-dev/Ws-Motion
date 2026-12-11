@@ -11,7 +11,7 @@ import skia
 from motionforge.core.font_registry import FontRegistry
 from motionforge.core.media_video import VideoClip, probe_video_size
 from motionforge.core.paths import skia_path
-from motionforge.core.text_shaper import TextShaper
+from motionforge.core.text_shaper import TextShaper, blob_for, ink_bounds
 from motionforge.core.timeline import evaluate
 from motionforge.renderer.fx import color, image_filter, overlay
 from motionforge.renderer.hit_test import hit_box
@@ -80,9 +80,11 @@ class Renderer:
             self.filtered_images.clear()
         if self.project.meta.renderCanvas != project.meta.renderCanvas:
             self.buffers.clear()
+        fonts_changed = self.project.fonts != project.fonts
         self.project = project
-        self.registry = FontRegistry(project, self.root)
-        self.shaper = TextShaper(self.registry)
+        if fonts_changed:
+            self.registry = FontRegistry(project, self.root)
+            self.shaper = TextShaper(self.registry)
         self.filters.clear()
         self.static_prefix.clear()
         self.playback_plates.clear()
@@ -403,3 +405,142 @@ class Renderer:
                 self._composition(canvas, layer.compId, sub, local_time, None, layer_path)
 
         return (0, 0, sub.width, sub.height), draw
+
+    def _draw_with_effects(self, canvas, layer, bounds, content):
+        effects = layer.effects
+        has_fill = any(effect.type in {"tint", "ramp"} for effect in effects)
+        if id(layer) not in self.filters:
+            self.filters[id(layer)] = image_filter(effects)
+        image_effect = self.filters[id(layer)]
+        if image_effect is None and not has_fill:
+            content(canvas)
+            return
+        layer_bounds = None if layer.collapse else skia.Rect.MakeLTRB(*bounds)
+        if image_effect is not None:
+            paint = skia.Paint()
+            paint.setImageFilter(image_effect)
+            canvas.saveLayer(layer_bounds, paint)
+        elif has_fill:
+            canvas.saveLayer(layer_bounds, None)
+        if has_fill and image_effect is not None:
+            canvas.saveLayer(layer_bounds, None)
+        content(canvas)
+        if has_fill:
+            for effect in effects:
+                overlay(canvas, effect)
+            if image_effect is not None:
+                canvas.restore()
+        canvas.restore()
+
+    def bake_layer_sprite(self, composition: str, layer_id: str, *, scale: float = 1.0) -> tuple[bytes, tuple[float, float, float, float]]:
+        comp = self.project.compositions[composition]
+        layer = next((item for item in comp.layers if item.id == layer_id), None)
+        if layer is None:
+            raise KeyError(layer_id)
+        if layer.type == "text" and not (layer.sourceInk and layer.source_positions and not layer.textAnimator and not layer.shimmer):
+            layout = self.shaper.layout(layer)
+            sx_g, sy_g = layer.glyphScale
+            l, top, r, bottom = layout.bounds
+            bounds = (l * sx_g, top * sy_g, r * sx_g, bottom * sy_g)
+            base_layer = layer.model_copy(update={"shimmer": None, "textAnimator": None}) if (layer.shimmer or layer.textAnimator) else layer
+            content = lambda canvas: draw_text(canvas, base_layer, layout, layer.start)
+        else:
+            bounds, content = self._content(layer, comp, layer.start, (composition, layer.id))
+        margin = (2 + math.ceil(sum(2 * (e.radius if e.radius is not None else e.blur) + abs(e.distance)
+                                    for e in layer.effects))) if layer.effects else 2
+        l, t, r, b = bounds
+        left = math.floor(l - margin)
+        top = math.floor(t - margin)
+        right = max(left + 1, math.ceil(r + margin))
+        bottom = max(top + 1, math.ceil(b + margin))
+        pw = max(1, min(4096, math.ceil((right - left) * scale)))
+        ph = max(1, min(4096, math.ceil((bottom - top) * scale)))
+        sx = pw / max(1e-6, right - left)
+        sy = ph / max(1e-6, bottom - top)
+        surface = skia.Surface(pw, ph)
+        canvas = surface.getCanvas()
+        canvas.clear(skia.ColorTRANSPARENT)
+        canvas.scale(sx, sy)
+        canvas.translate(-left, -top)
+        self._draw_with_effects(canvas, layer, bounds, content)
+        encoded = surface.makeImageSnapshot().encodeToData(skia.kPNG, 90)
+        if encoded is None:
+            raise RuntimeError("Skia sprite bake failed")
+        return bytes(encoded), (float(left), float(top), float(right), float(bottom))
+
+    def bake_text_blocks(self, composition: str, layer_id: str, *, scale: float = 1.0) -> tuple[bytes, dict]:
+        comp = self.project.compositions[composition]
+        layer = next((item for item in comp.layers if item.id == layer_id), None)
+        if layer is None:
+            raise KeyError(layer_id)
+        if layer.type != "text":
+            raise ValueError(f"{layer_id} is not a text layer")
+        layout = self.shaper.layout(layer)
+        gx, gy = layer.glyphScale
+        l, top, r, bottom = layout.bounds
+        scaled_bounds = [l * gx, top * gy, r * gx, bottom * gy]
+        grouped: dict[int, list] = {}
+        for glyph in layout.glyphs:
+            grouped.setdefault(glyph.block, []).append(glyph)
+        if not grouped:
+            surface = skia.Surface(1, 1)
+            surface.getCanvas().clear(skia.ColorTRANSPARENT)
+            encoded = surface.makeImageSnapshot().encodeToData(skia.kPNG, 90)
+            return bytes(encoded), {"bounds": scaled_bounds, "maxBlock": 0, "scale": scale, "blocks": []}
+        margin = (2 + math.ceil(sum(2 * (e.radius if e.radius is not None else e.blur) + abs(e.distance)
+                                    for e in layer.effects))) if layer.effects else 2
+        entries = []
+        max_atlas_w = 4096
+        gutter = 2
+        cur_x, cur_y, row_h = 0, 0, 0
+        atlas_w = 1
+        for block_id, glyphs in grouped.items():
+            blob = blob_for(glyphs)
+            if blob is None:
+                continue
+            bl, bt, br, bb = ink_bounds(glyphs)
+            s_bounds = (bl * gx, bt * gy, br * gx, bb * gy)
+            dx0 = math.floor(s_bounds[0] - margin)
+            dy0 = math.floor(s_bounds[1] - margin)
+            dx1 = max(dx0 + 1, math.ceil(s_bounds[2] + margin))
+            dy1 = max(dy0 + 1, math.ceil(s_bounds[3] + margin))
+            pw = max(1, min(max_atlas_w, math.ceil((dx1 - dx0) * scale)))
+            ph = max(1, min(max_atlas_w, math.ceil((dy1 - dy0) * scale)))
+            if cur_x > 0 and cur_x + pw > max_atlas_w:
+                cur_x = 0
+                cur_y += row_h + gutter
+                row_h = 0
+            entries.append((block_id, blob, s_bounds, dx0, dy0, dx1, dy1, cur_x, cur_y, pw, ph))
+            atlas_w = max(atlas_w, cur_x + pw)
+            cur_x += pw + gutter
+            row_h = max(row_h, ph)
+        atlas_h = max(1, cur_y + row_h)
+        surface = skia.Surface(atlas_w, atlas_h)
+        canvas = surface.getCanvas()
+        canvas.clear(skia.ColorTRANSPARENT)
+        fill = color(layer.fill or "#FFFFFF")
+        blocks_meta = []
+        for block_id, blob, s_bounds, dx0, dy0, dx1, dy1, ax, ay, pw, ph in entries:
+            sx = pw / max(1e-6, dx1 - dx0)
+            sy = ph / max(1e-6, dy1 - dy0)
+            with saved(canvas):
+                canvas.clipRect(skia.Rect.MakeXYWH(ax, ay, pw, ph), False)
+                canvas.translate(ax, ay)
+                canvas.scale(sx, sy)
+                canvas.translate(-dx0, -dy0)
+
+                def draw_block(c, b=blob):
+                    with saved(c):
+                        c.scale(gx, gy)
+                        c.drawTextBlob(b, 0, 0, skia.Paint(Color=fill, AntiAlias=True))
+
+                self._draw_with_effects(canvas, layer, s_bounds, draw_block)
+            blocks_meta.append({
+                "block": block_id, "x": dx0, "y": dy0, "w": dx1 - dx0, "h": dy1 - dy0,
+                "sx": ax, "sy": ay, "sw": pw, "sh": ph,
+            })
+        encoded = surface.makeImageSnapshot().encodeToData(skia.kPNG, 90)
+        if encoded is None:
+            raise RuntimeError("Skia text block bake failed")
+        max_block = max((item["block"] for item in blocks_meta), default=0)
+        return bytes(encoded), {"bounds": scaled_bounds, "maxBlock": max_block, "scale": scale, "blocks": blocks_meta}

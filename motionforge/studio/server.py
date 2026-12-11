@@ -1,6 +1,7 @@
 """Loopback Studio Lite service and the binary Skia viewport protocol."""
 
 import asyncio
+import base64
 import gc
 import hashlib
 import json
@@ -9,6 +10,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
@@ -24,12 +26,12 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconn
 from pydantic import BaseModel, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
-from starlette.responses import FileResponse
+from starlette.responses import FileResponse, Response
 from starlette.staticfiles import StaticFiles
 
 from motionforge.ae.runner import ae_export_supported, ensure_ae_idle, resolve_ae
 from motionforge.core.font_registry import FontRegistry
-from motionforge.core.media_video import generate_proxy
+from motionforge.core.media_video import generate_proxy, probe_video_size
 from motionforge.export.ffmpeg_pipe import frame_count, render_project
 from motionforge.export.verify import verify
 from motionforge.io import atomic_json, project_delivery_directory
@@ -46,13 +48,20 @@ TASKS = WEB.parents[2] / "tasks"
 RAM_CHUNK_FRAMES = 8
 RAM_CACHE_BYTES = 32 * 1024 * 1024
 RAM_CACHE_FRAMES = 2048
-RAM_QUALITIES = {"quarter": (.25, 480, 75), "half": (.5, 960, 82), "sharp": (1.0, 1440, 90)}
+BAKE_CACHE_BYTES = 64 * 1024 * 1024
+BAKE_CACHE_ITEMS = 512
+RAM_QUALITIES = {"eighth": (.125, 240, 70), "quarter": (.25, 480, 75), "half": (.5, 960, 82),
+                 "sharp": (1.0, 1440, 90)}
 EXPORT_PHASES = {
     "video": {"rendering": (0, .86), "finalizing": (.86, .90), "verifying": (.90, .99)},
     "direct": {"packaging": (0, .65), "writing-aep": (.65, .95), "checking-aep": (.95, .99)},
     "legacy": {"packaging": (0, .18), "building": (.18, .73), "sampling-ae": (.73, .92), "comparing": (.92, .99)},
 }
-EXPORT_FINISHED = {"done", "failed"}
+EXPORT_FINISHED = {"done", "failed", "cancelled"}
+
+
+class ExportCancelled(Exception):
+    """Exit a Studio export at a cancellation checkpoint."""
 
 
 def export_job_snapshot(job, now):
@@ -225,6 +234,19 @@ class StudioProject:
         self.root = self.store.path.parent
         self.proxies = {}
         self.attempted_proxies = set()
+        self.bake_lock = Lock()
+        self.bake_renderer = None
+        self.bake_cache = OrderedDict()
+        self.bake_bytes = 0
+        self.video_sizes = {}
+
+    def close_bake(self):
+        with self.bake_lock:
+            if self.bake_renderer is not None:
+                self.bake_renderer.close()
+                self.bake_renderer = None
+            self.bake_cache.clear()
+            self.bake_bytes = 0
 
 
 def task_projects(tasks):
@@ -417,6 +439,8 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
             watcher.cancel()
             proxy_task.cancel()
             await asyncio.gather(watcher, proxy_task, return_exceptions=True)
+            for item in open_projects():
+                item.close_bake()
             worker.shutdown(wait=False, cancel_futures=True)
 
     app = FastAPI(title="MotionForge Studio Lite", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -427,8 +451,20 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
         store = item.store
         doc, project, revision, can_undo, can_redo, external_error = store.state()
         query = f"?project={quote(key, safe='')}" if key is not None else ""
-        metadata = {name: {"url": f"/media/{quote(name, safe='')}{query}", **asset.model_dump()}
-                    for name, asset in project.assets.items()}
+        metadata = {}
+        for name, asset in project.assets.items():
+            entry = {"url": f"/media/{quote(name, safe='')}{query}", **asset.model_dump()}
+            if asset.type == "video":
+                entry["proxyUrl"] = f"/media-proxy/{quote(name, safe='')}{query}"
+                if asset.src not in item.video_sizes:
+                    try:
+                        item.video_sizes[asset.src] = probe_video_size(resolve_asset(item.root, asset.src))
+                    except Exception:
+                        item.video_sizes[asset.src] = None
+                size = item.video_sizes[asset.src]
+                if size is not None:
+                    entry["width"], entry["height"] = size
+            metadata[name] = entry
         return {"path": str(store.path), "projectId": initial_id if key is None else key,
                 "spec": doc, "revision": revision, "canUndo": can_undo, "canRedo": can_redo,
                 "fontWarnings": FontRegistry(project, item.root).warnings(), "assets": metadata, "externalError": external_error,
@@ -444,12 +480,26 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
     def export_job(job_id, item, project, kind, engine, bitrate):
         phases = EXPORT_PHASES[engine or "video"]
 
+        def check_cancel():
+            with job_lock:
+                if jobs[job_id]["status"] == "cancelling":
+                    raise ExportCancelled()
+
+        def begin_publish():
+            with job_lock:
+                job = jobs[job_id]
+                if job["status"] == "cancelling":
+                    raise ExportCancelled()
+                job.update(status="publishing", phase="publishing", measuring=False)
+
         def report(phase, completed=None, total=None):
             low, high = phases[phase]
             measured = completed is not None and bool(total) and completed < total
             value = low if completed is None else low + (high - low) * min(1, completed / max(1, total))
             with job_lock:
                 job = jobs[job_id]
+                if job["status"] == "cancelling":
+                    raise ExportCancelled()
                 previous = job["progress"]
                 if value > previous:
                     job["_advanced"] = time.monotonic()
@@ -457,11 +507,15 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                            completed=completed, total=total)
 
         try:
-            stage(job_id, status="rendering", _started=time.monotonic())
+            with job_lock:
+                job = jobs.get(job_id)
+                if job is None or job["status"] == "cancelled":
+                    return
+                job.update(status="rendering", _started=time.monotonic())
             if kind == "aep" and engine == "direct":
                 from motionforge.ae.direct import export_direct
 
-                result = export_direct(project, item.root, progress=report)
+                result = export_direct(project, item.root, progress=report, before_publish=begin_publish)
                 stage(job_id, status="done", progress=1, render=result,
                       verification={"pass": True, "kind": "structure"})
                 return
@@ -469,7 +523,7 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                 from motionforge.ae.runner import build_project
 
                 result = build_project(item.store.path, inspect=True, project_override=project,
-                                       progress=report)
+                                       progress=report, check_cancel=check_cancel, before_publish=begin_publish)
                 result["engine"] = "legacy"
                 inspection = result["verification"]
                 warning = None
@@ -479,17 +533,31 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                 return
             else:
                 path = project_delivery_directory(item.root) / f"studio.{kind}"
-                report("rendering")
-                result = render_project(project, item.root, path, bitrate_mbps=bitrate,
-                                        progress=lambda n, total: report("rendering", n, total) if n < total
-                                        else report("finalizing"))
-                report("verifying")
-                inspection = verify(path, project, progress=lambda n, total: report("verifying", n, total))
-                atomic_json(path.with_suffix(".verify.json"), inspection)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with tempfile.TemporaryDirectory(prefix=".studio-export-", dir=path.parent) as directory:
+                    pending = Path(directory) / path.name
+                    report("rendering")
+                    result = render_project(project, item.root, pending, bitrate_mbps=bitrate, check_cancel=check_cancel,
+                                            progress=lambda n, total: report("rendering", n, total) if n < total
+                                            else report("finalizing"))
+                    report("verifying")
+                    inspection = verify(pending, project, progress=lambda n, total: report("verifying", n, total))
+                    inspection["path"] = str(path)
+                    pending_report = pending.with_suffix(".verify.json")
+                    atomic_json(pending_report, inspection)
+                    begin_publish()
+                    os.replace(pending, path)
+                    os.replace(pending_report, path.with_suffix(".verify.json"))
+                    result["output"] = str(path)
             stage(job_id, status="done" if inspection["pass"] else "failed", progress=1,
                   render=result, verification=inspection)
         except Exception as error:
-            stage(job_id, status="failed", error=str(error))
+            with job_lock:
+                job = jobs[job_id]
+                if isinstance(error, ExportCancelled) or job["status"] == "cancelling":
+                    job.update(status="cancelled", phase="cancelled", measuring=False)
+                else:
+                    job.update(status="failed", error=str(error))
 
     @app.middleware("http")
     async def local_origin(request: Request, next_handler):
@@ -631,12 +699,14 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
         if task_dir is None:
             raise HTTPException(403, "不能删除系统或受保护目录")
         with job_lock:
-            if any(job["projectId"] == body.projectId and job["status"] in {"queued", "rendering", "verifying"}
+            if any(job["projectId"] == body.projectId and job["status"] not in EXPORT_FINISHED
                    for job in jobs.values()):
                 raise HTTPException(409, "该项目正在导出中，请等待导出完成后再删除")
         with project_lock:
-            opened.pop(body.projectId, None)
+            popped_item = opened.pop(body.projectId, None)
             active_viewports = list(viewports.pop(body.projectId, ()))
+        if popped_item is not None:
+            popped_item.close_bake()
         for viewport in active_viewports:
             viewport.close()
         gc.collect()
@@ -792,6 +862,19 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                 raise HTTPException(404, "Export job not found")
             return export_job_snapshot(jobs[job_id], time.monotonic())
 
+    @app.post("/api/export/{job_id}/cancel")
+    def cancel_export(job_id: str, project: str | None = None):
+        key = initial_id if project is None else project
+        with job_lock:
+            job = jobs.get(job_id)
+            if job is None or job["projectId"] != key:
+                raise HTTPException(404, "Export job not found")
+            if job["status"] == "queued":
+                job.update(status="cancelled", phase="cancelled", measuring=False)
+            elif job["status"] == "rendering":
+                job.update(status="cancelling", phase="cancelling", measuring=False)
+            return export_job_snapshot(job, time.monotonic())
+
     @app.get("/api/exports")
     def exports_list(project: str | None = None):
         return {"exports": list_exports(workspace(project).root)}
@@ -870,6 +953,94 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
             return FileResponse(resolve_asset(item.root, asset.src))
         except (OSError, ValueError) as error:
             raise HTTPException(404, "Asset unavailable") from error
+
+    @app.get("/media-proxy/{asset_id:path}")
+    def media_proxy(asset_id: str, project: str | None = None):
+        item = workspace(project)
+        document, _ = item.store.snapshot()
+        asset = document.assets.get(asset_id)
+        if asset is None:
+            raise HTTPException(404, "Unknown asset")
+        headers = {"Cache-Control": "private, max-age=60"}
+        if asset.type == "video":
+            proxy_path = item.proxies.get(asset.src)
+            if proxy_path is not None and proxy_path.is_file():
+                return FileResponse(proxy_path, media_type="video/mp4", headers=headers)
+        try:
+            return FileResponse(resolve_asset(item.root, asset.src), headers=headers)
+        except (OSError, ValueError) as error:
+            raise HTTPException(404, "Asset unavailable") from error
+
+    def _cache_bake(item, key, payload, byte_len):
+        if key in item.bake_cache:
+            _, old_size = item.bake_cache.pop(key)
+            item.bake_bytes -= old_size
+        item.bake_cache[key] = (payload, byte_len)
+        item.bake_bytes += byte_len
+        while item.bake_bytes > BAKE_CACHE_BYTES or len(item.bake_cache) > BAKE_CACHE_ITEMS:
+            _, (_, removed_size) = item.bake_cache.popitem(last=False)
+            item.bake_bytes -= removed_size
+
+    def _get_bake_renderer(item, doc):
+        if item.bake_renderer is None:
+            item.bake_renderer = Renderer(doc, item.root, preview=True)
+        else:
+            item.bake_renderer.replace_project(doc)
+        return item.bake_renderer
+
+    @app.get("/api/preview/bake")
+    def preview_bake(layer: str, comp: str = "main", scale: float = 1.0,
+                     revision: int | None = None, project: str | None = None):
+        item = workspace(project)
+        doc, current_rev = item.store.snapshot()
+        clamped_scale = round(min(1.5, max(0.25, scale)), 2)
+        key = ("sprite", current_rev, comp, layer, clamped_scale)
+        with item.bake_lock:
+            cached = item.bake_cache.get(key)
+            if cached is not None:
+                item.bake_cache.move_to_end(key)
+                (png_bytes, headers), _ = cached
+                return Response(content=png_bytes, media_type="image/png", headers=headers)
+            renderer = _get_bake_renderer(item, doc)
+            try:
+                png_bytes, (left, top, right, bottom) = renderer.bake_layer_sprite(comp, layer, scale=clamped_scale)
+            except KeyError:
+                raise HTTPException(404, f"Unknown layer or composition: {comp}/{layer}") from None
+            except (ValueError, RuntimeError) as error:
+                raise HTTPException(422, str(error)) from error
+            headers = {
+                "X-Bake-Left": str(left),
+                "X-Bake-Top": str(top),
+                "X-Bake-Right": str(right),
+                "X-Bake-Bottom": str(bottom),
+                "Cache-Control": "private, max-age=300",
+            }
+            _cache_bake(item, key, (png_bytes, headers), len(png_bytes))
+            return Response(content=png_bytes, media_type="image/png", headers=headers)
+
+    @app.get("/api/preview/bake-blocks")
+    def preview_bake_blocks(layer: str, comp: str = "main", scale: float = 1.0,
+                            revision: int | None = None, project: str | None = None):
+        item = workspace(project)
+        doc, current_rev = item.store.snapshot()
+        clamped_scale = round(min(1.5, max(0.25, scale)), 2)
+        key = ("blocks", current_rev, comp, layer, clamped_scale)
+        with item.bake_lock:
+            cached = item.bake_cache.get(key)
+            if cached is not None:
+                item.bake_cache.move_to_end(key)
+                payload, _ = cached
+                return payload
+            renderer = _get_bake_renderer(item, doc)
+            try:
+                png_bytes, meta = renderer.bake_text_blocks(comp, layer, scale=clamped_scale)
+            except KeyError:
+                raise HTTPException(404, f"Unknown layer or composition: {comp}/{layer}") from None
+            except (ValueError, RuntimeError) as error:
+                raise HTTPException(422, str(error)) from error
+            payload = {**meta, "atlasDataUrl": "data:image/png;base64," + base64.b64encode(png_bytes).decode("ascii")}
+            _cache_bake(item, key, payload, len(png_bytes))
+            return payload
 
     @app.websocket("/ws/viewport")
     async def websocket(ws: WebSocket):

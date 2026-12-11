@@ -197,6 +197,7 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, input:focus-
 .export-progress-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 8px; }
 .export-eta { margin-left: auto; color: var(--muted); font-size: 11px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .export-status progress { display: block; margin-top: 7px; width: 100%; height: 7px; accent-color: var(--accent); }
+#cancel-export { display: block; margin: 7px 0 0 auto; padding: 3px 6px; }
 .exports-panel { border-bottom: 1px solid var(--border); background: var(--panel); flex: none; }
 .exports-head { padding-inline: 15px 7px; }
 .exports-toggle { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; }

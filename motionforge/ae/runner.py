@@ -3,6 +3,7 @@
 import csv
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -84,7 +85,8 @@ def delivery_directory(spec: Path):
     return project_delivery_directory(spec.parent) / "after-effects"
 
 
-def build_project(spec: Path, *, inspect=False, compile_only=False, support_files=None, progress=None, project_override=None):
+def build_project(spec: Path, *, inspect=False, compile_only=False, support_files=None, progress=None,
+                  project_override=None, check_cancel=None, before_publish=None):
     ensure_ae_supported()
     spec = spec.resolve(strict=True)
     output = delivery_directory(spec)
@@ -105,32 +107,49 @@ def build_project(spec: Path, *, inspect=False, compile_only=False, support_file
             from motionforge.ae.verify_ae import sample_points
 
             indices = sample_points(project)
-        result, queue = execute(output, afterfx, indices, progress=progress)
-        if inspect:
-            if progress:
-                progress("sampling-ae")
-            try:
-                if not aerender:
-                    raise FileNotFoundError("AE 安装目录缺少 aerender.exe。")
-                if not queue.is_file():
-                    raise RuntimeError(f"AE 未能创建对帧队列。详见 {result['log']}")
-                from motionforge.ae.verify_ae import verify_ae
-
-                samples = (lambda n, total: progress("sampling-ae", n, total)) if progress else None
-                result.update(aerender_frames(aerender, queue, queue.parent, len(indices), progress=samples))
-                if progress:
-                    progress("comparing")
-                comparisons = (lambda n, total: progress("comparing", n, total)) if progress else None
-                result["verification"] = verify_ae(spec, queue.parent, project=project, progress=comparisons)
-            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-                result["verification"] = {"pass": False, "error": str(error)}
-            report = queue.parent / "verification.json"
-            atomic_json(report, result["verification"])
-            result["verification"]["report"] = str(report)
-        return result
+        result, queue = execute(output, afterfx, indices, progress=progress, check_cancel=check_cancel,
+                                defer_publish=before_publish is not None)
+        staged = Path(result["aep"]) if before_publish else None
+        try:
+            if inspect:
+                inspect_build(spec, project, result, queue, aerender, indices, progress)
+            if staged is not None:
+                before_publish()
+                path = output / "project.aep"
+                os.replace(staged, path)
+                result["aep"] = str(path)
+                staged = None
+            return result
+        finally:
+            if staged is not None:
+                staged.unlink(missing_ok=True)
+                shutil.rmtree(queue.parent, ignore_errors=True)
 
 
-def execute(output, afterfx, indices, *, progress=None):
+def inspect_build(spec, project, result, queue, aerender, indices, progress):
+    if progress:
+        progress("sampling-ae")
+    try:
+        if not aerender:
+            raise FileNotFoundError("AE 安装目录缺少 aerender.exe。")
+        if not queue.is_file():
+            raise RuntimeError(f"AE 未能创建对帧队列。详见 {result['log']}")
+        from motionforge.ae.verify_ae import verify_ae
+
+        samples = (lambda n, total: progress("sampling-ae", n, total)) if progress else None
+        result.update(aerender_frames(aerender, queue, queue.parent, len(indices), progress=samples))
+        if progress:
+            progress("comparing")
+        comparisons = (lambda n, total: progress("comparing", n, total)) if progress else None
+        result["verification"] = verify_ae(spec, queue.parent, project=project, progress=comparisons)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        result["verification"] = {"pass": False, "error": str(error)}
+    report = queue.parent / "verification.json"
+    atomic_json(report, result["verification"])
+    result["verification"]["report"] = str(report)
+
+
+def execute(output, afterfx, indices, *, progress=None, check_cancel=None, defer_publish=False):
     token = uuid.uuid4().hex[:12]
     temporary = output / (f".build-{token}.aep")
     project = output / "project.aep"
@@ -149,11 +168,17 @@ def execute(output, afterfx, indices, *, progress=None):
                 "app.beginSuppressDialogs();\n" +
                 "if (app.project) app.project.close(CloseOptions.DO_NOT_SAVE_CHANGES);\napp.quit();\n")
     start = time.perf_counter()
-    process = subprocess.Popen([str(afterfx), "-r", str(wrapper)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                               encoding="utf-8")
+    process = None
+    keep_staged = False
     last_progress = -1
     try:
+        if check_cancel:
+            check_cancel()
+        process = subprocess.Popen([str(afterfx), "-r", str(wrapper)], stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, encoding="utf-8")
         while time.perf_counter() - start < 240:
+            if check_cancel:
+                check_cancel()
             if status.is_file():
                 try:
                     latest = status.read_text(encoding="utf-8-sig")
@@ -179,7 +204,19 @@ def execute(output, afterfx, indices, *, progress=None):
         else:
             raise TimeoutError(f"AfterFX did not finish. See {status}")
         try:
-            process.wait(timeout=12)
+            if check_cancel is None:
+                process.wait(timeout=12)
+            else:
+                deadline = time.monotonic() + 12
+                while process.poll() is None:
+                    check_cancel()
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise subprocess.TimeoutExpired(process.args, 12)
+                    try:
+                        process.wait(timeout=min(.25, remaining))
+                    except subprocess.TimeoutExpired:
+                        continue
         except subprocess.TimeoutExpired:
             # Only the cold process started here can be stopped, after DONE confirms the AEP is saved.
             process.terminate()
@@ -188,20 +225,27 @@ def execute(output, afterfx, indices, *, progress=None):
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
-        os.replace(temporary, project)
+        if defer_publish:
+            project = temporary
+        else:
+            os.replace(temporary, project)
         built = round(time.perf_counter() - start, 3)
         result = {"aep": str(project), "manifest": str(output / "manifest.json"), "buildSeconds": built,
                   "audit": str(output / "native_audit.txt"), "log": str(output / "ae_build_log.txt")}
+        keep_staged = defer_publish
         return result, queue
     finally:
-        if process.poll() is None:
+        if process is not None and process.poll() is None:
             process.terminate()
             try:
                 process.wait(timeout=15)
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
-        temporary.unlink(missing_ok=True)
+        if not keep_staged:
+            temporary.unlink(missing_ok=True)
+            if defer_publish:
+                shutil.rmtree(frames, ignore_errors=True)
 
 
 def aerender_frames(aerender, aep, frames, expected, *, progress=None):
