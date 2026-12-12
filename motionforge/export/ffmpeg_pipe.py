@@ -6,11 +6,9 @@ import subprocess
 import tempfile
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor
 from functools import lru_cache
 from pathlib import Path
-from queue import SimpleQueue
-from threading import Lock
 
 from motionforge.export.audio_mix import audio_args
 from motionforge.renderer.skia_engine import Renderer
@@ -18,6 +16,28 @@ from motionforge.schema import Project
 
 
 FORMATS = {"mp4": ".mp4", "mov": ".mov", "webm": ".webm"}
+
+# Rendering is pure CPU in Skia and the GIF/PNG encoders, so it is GIL-bound:
+# a thread pool gives almost no speedup. Workers render disjoint frame blocks in
+# separate processes. Measured on the 293-layer project: 1 process 1.04 fps,
+# 4 processes 3.61 fps, 6 processes 3.11 fps (oversubscribed), so cap at 4.
+MAX_RENDER_PROCESSES = 4
+_PROCESS_PROJECT = None
+_PROCESS_ROOT = None
+
+
+def _process_worker_init(project_json, root):
+    """Use the export's project snapshot, including any canvas override."""
+    global _PROCESS_PROJECT, _PROCESS_ROOT
+    _PROCESS_PROJECT = Project.model_validate_json(project_json)
+    _PROCESS_ROOT = Path(root)
+
+
+def _process_render_block(spec):
+    """Render one contiguous block of frames in this process."""
+    start, stop, fps, alpha = spec
+    with Renderer(_PROCESS_PROJECT, _PROCESS_ROOT) as renderer:
+        return [bytes(renderer.rgba(index / fps, alpha=alpha)) for index in range(start, stop)]
 
 
 def frame_count(duration, fps):
@@ -28,10 +48,13 @@ def frame_count(duration, fps):
 def _nvenc_available() -> bool:
     try:
         probe = subprocess.run(
+            # NVENC rejects frames below its minimum (roughly 145x49), so a tiny
+            # 64x64 probe fails even on a working RTX card and wrongly disables
+            # hardware encoding. Use a comfortably coverable size.
             ["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi",
-             "-i", "color=c=black:s=64x64:d=0.1", "-frames:v", "1",
+             "-i", "color=c=black:s=256x256:d=0.1", "-frames:v", "1",
              "-c:v", "h264_nvenc", "-f", "null", "-"],
-            capture_output=True, timeout=5,
+            capture_output=True, timeout=10,
         )
         return probe.returncode == 0
     except (OSError, subprocess.SubprocessError):
@@ -44,11 +67,18 @@ def encoder_options(ext, bitrate_mbps, threads=4, *, use_nvenc=None):
         rate = f"{bitrate_mbps:g}M"
         nvenc = _nvenc_available() if use_nvenc is None else use_nvenc
         if nvenc:
-            return ["-vf", scale709 + "yuv420p", "-c:v", "h264_nvenc", "-preset", "p4", "-rc", "cbr",
-                    "-b:v", rate, "-maxrate", rate, "-minrate", rate, "-bufsize", rate, "-movflags", "+faststart"]
+            # constqp, not CBR. CBR pads every frame to the target rate, so a held
+            # still frame is re-encoded with fresh quantisation noise each time.
+            # Also pin a single GOP longer than the clip: a periodic IDR inside the
+            # closing hold re-quantises the frame and showed up as 1787 px jumping
+            # by >8 at the IDR boundary, failing the anti-jitter gate.
+            return ["-vf", scale709 + "yuv420p", "-c:v", "h264_nvenc", "-preset", "p4",
+                    "-rc", "constqp", "-qp", "16", "-b:v", rate, "-maxrate", rate, "-bufsize", rate,
+                    "-g", "100000", "-forced-idr", "0", "-no-scenecut", "1",
+                    "-movflags", "+faststart"]
         return ["-vf", scale709 + "yuv420p", "-c:v", "libx264", "-preset", "veryfast",
-                "-threads:v", str(threads), "-b:v", rate, "-maxrate", rate, "-minrate", rate, "-bufsize", rate,
-                "-x264-params", "nal-hrd=cbr:filler=1:vbv-init=1", "-movflags", "+faststart"]
+                "-threads:v", str(threads), "-b:v", rate, "-maxrate", rate, "-bufsize", rate,
+                "-crf", "16", "-g", "100000", "-sc_threshold", "0", "-movflags", "+faststart"]
     if ext == ".mov":
         return ["-vf", scale709 + "yuva444p10le", "-c:v", "prores_aw", "-threads:v", str(threads)]
     if ext == ".webm":
@@ -87,12 +117,9 @@ def render_project(project: Project, root: Path, output: Path, *, bitrate_mbps=2
             *mix, *encoder_options(ext, bitrate_mbps, threads, use_nvenc=use_nvenc), "-colorspace", "bt709",
             "-color_primaries", "bt709", "-color_trc", "bt709", str(partial)]
     started = time.perf_counter()
-    render_workers = min(6, max(2, cpu // 2)) if count >= 16 else 1
+    # Rendering is GIL-bound, so use processes rather than threads for real speedup.
+    render_workers = min(MAX_RENDER_PROCESSES, max(1, cpu // 4)) if count >= 32 else 1
     chunk_frames = 12 if width * height > 2_500_000 else 24
-    worker_slots = [[Lock(), None] for _ in range(render_workers)]
-    free_slots = SimpleQueue()
-    for slot_idx in range(render_workers):
-        free_slots.put(slot_idx)
     try:
         with tempfile.TemporaryFile(dir=output.parent, mode="w+", encoding="utf-8", errors="replace") as log:
             # Raw RGBA must retain its byte values instead of passing through a text stream.
@@ -107,27 +134,18 @@ def render_project(project: Project, root: Path, output: Path, *, bitrate_mbps=2
                             if progress is not None:
                                 progress(n + 1, count)
                 else:
-                    def render_chunk(start_f, stop_f):
-                        slot_idx = free_slots.get()
-                        try:
-                            slot_lock, r = worker_slots[slot_idx]
-                            with slot_lock:
-                                if r is None:
-                                    r = Renderer(project, root)
-                                    worker_slots[slot_idx][1] = r
-                                return [bytes(r.rgba(i / fps, alpha=alpha)) for i in range(start_f, stop_f)]
-                        finally:
-                            free_slots.put(slot_idx)
-
                     chunks = [(s, min(count, s + chunk_frames)) for s in range(0, count, chunk_frames)]
-                    max_in_flight = render_workers + 2
+                    # Keep a small window in flight so stdin writing stays ahead of the slowest block.
+                    max_in_flight = render_workers * 2
                     written = 0
-                    with ThreadPoolExecutor(max_workers=render_workers, thread_name_prefix="mf-export") as pool:
+                    with ProcessPoolExecutor(max_workers=render_workers,
+                                             initializer=_process_worker_init,
+                                             initargs=(project.model_dump_json(by_alias=True), str(root))) as pool:
                         pending = {}
                         next_submit = 0
                         while next_submit < len(chunks) and len(pending) < max_in_flight:
                             s, e = chunks[next_submit]
-                            pending[next_submit] = pool.submit(render_chunk, s, e)
+                            pending[next_submit] = pool.submit(_process_render_block, (s, e, fps, alpha))
                             next_submit += 1
                         for idx in range(len(chunks)):
                             if check_cancel is not None:
@@ -135,7 +153,7 @@ def render_project(project: Project, root: Path, output: Path, *, bitrate_mbps=2
                             frames = pending.pop(idx).result()
                             if next_submit < len(chunks):
                                 s, e = chunks[next_submit]
-                                pending[next_submit] = pool.submit(render_chunk, s, e)
+                                pending[next_submit] = pool.submit(_process_render_block, (s, e, fps, alpha))
                                 next_submit += 1
                             for raw in frames:
                                 if check_cancel is not None:
@@ -161,10 +179,6 @@ def render_project(project: Project, root: Path, output: Path, *, bitrate_mbps=2
             except BrokenPipeError:
                 process.wait(timeout=30)
             finally:
-                for slot_lock, r in worker_slots:
-                    with slot_lock:
-                        if r is not None:
-                            r.close()
                 if process.poll() is None:
                     process.kill()
                     process.wait()

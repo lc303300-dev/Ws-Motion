@@ -319,19 +319,31 @@ def resolve_studio_target(project=None):
     return target, project_id, TASKS
 
 
+def _studio_python():
+    root = Path(__file__).resolve().parents[1]
+    relative = "Scripts/python.exe" if os.name == "nt" else "bin/python"
+    workspace_python = root / ".venv" / relative
+    if workspace_python.is_file():
+        return workspace_python
+    current = Path(sys.executable)
+    if os.name == "nt" and current.name.lower() == "pythonw.exe":
+        return current.with_name("python.exe")
+    return current
+
+
 def _open_studio_terminal(target: Path, port: int, tasks_dir: Path):
     import shlex
 
     from motionforge.studio.server import is_isolated_desktop
 
     root = Path(__file__).resolve().parents[1]
-    exe = Path(sys.executable)
+    exe = _studio_python()
     args = ["-m", "motionforge", "studio", str(target), "--port", str(port)]
     if os.name == "nt" and not is_isolated_desktop():
         startup = subprocess.STARTUPINFO()
         startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
         startup.wShowWindow = 1  # SW_SHOWNORMAL
-        return subprocess.Popen([str(exe.with_name("python.exe")), *args], cwd=root, startupinfo=startup,
+        return subprocess.Popen([str(exe), *args], cwd=root, startupinfo=startup,
                                 creationflags=subprocess.CREATE_NEW_CONSOLE)
     if sys.platform == "darwin":
         cache = tasks_dir / "_cache"
@@ -386,9 +398,10 @@ def ensure_studio(project=None, *, port: int = 8765, replace: bool = False, open
                 raise RuntimeError(f"端口 {port} 上运行着另一工作区的 Studio Lite，请指定备用端口。")
             foreground = info.get("foreground") is True
             same_initial = project_id != "." or info.get("initialSpec") == str(target)
-            if foreground and same_initial and info.get("signature") == studio_signature() and not replace:
+            same_python = Path(info.get("pythonExecutable", "")) == _studio_python()
+            if foreground and same_initial and same_python and info.get("signature") == studio_signature() and not replace:
                 return {"action": "reused", **details, "health": info}
-            if foreground and same_initial and info.get("canRestart"):
+            if foreground and same_initial and same_python and info.get("canRestart"):
                 code, response = _http_json(f"{base_url}/api/restart", method="POST")
                 if code == 200 and response and response.get("restarting"):
                     restarted = _wait_health(port, 15.0, previous_pid=info["pid"])
@@ -410,8 +423,6 @@ def ensure_studio(project=None, *, port: int = 8765, replace: bool = False, open
 
 
 def studio_command(args):
-    import uvicorn
-
     from motionforge.studio.server import create_app, is_foreground_terminal
 
     if not args.detach and not is_foreground_terminal():
@@ -433,7 +444,7 @@ def studio_command(args):
 
             ctypes.windll.kernel32.SetConsoleTitleW(f"MotionForge Studio Lite - 127.0.0.1:{args.port}")
         print(f"Studio Lite: {result['url']}（按 Ctrl+C 或关闭终端退出）", flush=True)
-        cmd = [sys.executable, "-m", "motionforge", "studio", str(target), "--port", str(args.port), "--serve"]
+        cmd = [str(_studio_python()), "-m", "motionforge", "studio", str(target), "--port", str(args.port), "--serve"]
         while True:
             try:
                 process = subprocess.run(cmd)
@@ -442,6 +453,8 @@ def studio_command(args):
             if process.returncode != RESTART_EXIT_CODE:
                 return process.returncode
             _wait_port_closed(args.port, 4.0)
+
+    import uvicorn
 
     target, _, _ = resolve_studio_target(args.project)
     holder = {"restart": False}

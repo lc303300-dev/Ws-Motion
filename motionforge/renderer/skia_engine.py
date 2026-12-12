@@ -20,6 +20,7 @@ from motionforge.schema.project import Keys, Project, resolve_asset
 
 
 RGBA = skia.kRGBA_8888_ColorType
+BGRA = skia.kBGRA_8888_ColorType
 PREMUL = skia.kPremul_AlphaType
 STRAIGHT = skia.kUnpremul_AlphaType
 DRAFT_SAMPLING = skia.SamplingOptions()
@@ -102,14 +103,18 @@ class Renderer:
         width, height = self.size(scale)
         key = width, height, alpha
         if key not in self.buffers:
-            row_bytes = width * 4
-            pixels = bytearray(row_bytes * height)
-            info = skia.ImageInfo.Make(width, height, RGBA, PREMUL if alpha else skia.kOpaque_AlphaType)
-            surface = skia.Surface.MakeRaster(info) if alpha else skia.Surface.MakeRasterDirect(info, pixels, row_bytes)
-            output_info = skia.ImageInfo.Make(width, height, RGBA, STRAIGHT)
+            # Draw in BGRA, Skia's native SwiftShader/CPU format on Windows. An
+            # RGBA_8888 raster makes every drawImage pay a per-pixel channel swap:
+            # measured 202ms per full-frame plate vs 11ms in BGRA. Read back stays
+            # BGRA too (1.3ms vs 92ms for a converted RGBA readback); the caller
+            # swaps channels once only when it actually needs RGBA.
+            info = skia.ImageInfo.Make(width, height, BGRA, PREMUL if alpha else skia.kOpaque_AlphaType)
+            surface = skia.Surface.MakeRaster(info)
+            output_info = skia.ImageInfo.Make(width, height, BGRA,
+                                              skia.kUnpremul_AlphaType if alpha else skia.kOpaque_AlphaType)
             if surface is None:
                 raise ValueError(f"could not allocate {width}×{height} raster surface")
-            self.buffers[key] = surface, pixels, output_info
+            self.buffers[key] = surface, None, output_info
         return self.buffers[key]
 
     def render(self, t, *, scale=1.0, alpha=None, collect_boxes=False, composition="main"):
@@ -125,8 +130,7 @@ class Renderer:
         clear = skia.ColorTRANSPARENT if alpha else color(self.project.meta.backgroundColor[:7])
         if not self.preview and not alpha and boxes is None and t < comp.duration:
             key = composition, width, height
-            prefix, pixels = self.static_prefix.get(key, (None, None))
-            direct = self.surface(scale, alpha)[1]
+            prefix, plated = self.static_prefix.get(key, (None, None))
             if prefix is None:
                 prefix = self._static_layers(comp)
                 if prefix >= 2:
@@ -136,11 +140,13 @@ class Renderer:
                         canvas.scale(factor, factor)
                         prefix_comp = comp.model_copy(update={"layers": comp.layers[:prefix]})
                         self._composition(canvas, composition, prefix_comp, 0, None, (composition,))
-                    pixels = bytes(direct)
-                self.static_prefix[key] = prefix, pixels
-            if pixels is not None:
-                surface.notifyContentWillChange(skia.Surface.kDiscard_ContentChangeMode)
-                direct[:] = pixels
+                    # Snapshot the settled base as an image; blitting an image is far
+                    # cheaper than refilling the frame from a raw byte buffer.
+                    plated = surface.makeImageSnapshot()
+                self.static_prefix[key] = prefix, plated
+            if plated is not None:
+                canvas.clear(clear)
+                canvas.drawImage(plated, 0, 0)
                 skip = prefix
         if not skip:
             canvas.clear(clear)
@@ -182,32 +188,72 @@ class Renderer:
         key = scale, alpha
         if tail and key in self.tail_frames:
             return self.tail_frames[key]
-        surface, _ = self.render(t, scale=scale, alpha=alpha)
-        _, pixels, output_info = self.surface(scale, alpha)
-        if alpha and not surface.readPixels(output_info, pixels, surface.width() * 4):
-            raise RuntimeError("failed to read straight RGBA from Skia")
         if tail:
-            self.tail_frames[key] = bytes(pixels)
+            # Always render the window's own start frame. Rendering each t in the
+            # hold gives visually identical but not bit-identical pixels, and with
+            # the export split across processes every block would anchor on its own
+            # first frame - which shows up as a jump at each block boundary.
+            t = self.tail_start
+        surface, _ = self.render(t, scale=scale, alpha=alpha)
+        _, _, output_info = self.surface(scale, alpha)
+        width, height = surface.width(), surface.height()
+        row_bytes = width * 4
+        buffer = bytearray(row_bytes * height)
+        # BGRA readback is near-free (1.3ms vs 92ms for a channel-converted RGBA
+        # readback), so copy raw and swap channels here in one pass.
+        if not surface.readPixels(output_info, buffer, row_bytes):
+            raise RuntimeError("failed to read BGRA from Skia")
+        pixels = self._bgra_to_rgba(buffer)
+        if tail:
+            self.tail_frames[key] = pixels
         return pixels
 
+    @staticmethod
+    def _bgra_to_rgba(buffer):
+        """Return RGBA bytes with the alpha channel unchanged."""
+        import numpy as np
+
+        array = np.frombuffer(buffer, dtype=np.uint8).reshape(-1, 4)
+        out = np.empty_like(array)
+        out[:, 0] = array[:, 2]
+        out[:, 1] = array[:, 1]
+        out[:, 2] = array[:, 0]
+        out[:, 3] = array[:, 3]
+        return bytearray(out.tobytes())
+
     def _still_tail(self):
+        """Time from which the frame no longer changes, or None if it never settles.
+
+        `meta.stillWindows` is the project's explicit declaration of its closing
+        hold, so trust it first. Re-rendering frames that are visually identical
+        reintroduces sub-pixel AA noise (~800 px off by >8 per frame), which made
+        the delivery fail its own anti-jitter check.
+        """
         comp = self.project.compositions["main"]
         if self.preview:
             return None
+        closing_holds = [start for start, end in self.project.meta.stillWindows if end >= comp.duration]
+        if closing_holds:
+            return min(closing_holds)
         time = 0.0
         for layer in comp.layers:
-            if layer.type in {"video", "precomp"} or layer.textAnimator or layer.shimmer or layer.trim:
-                return None
-            if layer.out is not None and layer.out < comp.duration:
-                time = max(time, layer.out)
+            if layer.type in {"video", "precomp"}:
+                end = layer.out if layer.out is not None else comp.duration
+                if end >= comp.duration - 1e-6:
+                    return None
+            if layer.textAnimator or layer.shimmer or layer.trim:
+                if (layer.out if layer.out is not None else comp.duration) >= comp.duration - 1e-6:
+                    return None
             xf = layer.transform
             time = max(time, layer.start)
+            if layer.out is not None and layer.out < comp.duration:
+                time = max(time, layer.out)
             for field in (xf.x, xf.y, xf.scale, xf.rotation, xf.opacity, xf.skew):
                 if isinstance(field, Keys):
                     if field.loop:
                         return None
                     time = max(time, field.k[-1].t)
-        return time
+        return min(time, comp.duration)
 
     def opaque_plate_covers(self, t, scale):
         comp = self.project.compositions["main"]

@@ -545,7 +545,7 @@ class Viewport:
 def studio_signature():
     package = Path(__file__).resolve().parents[1]
     digest = hashlib.sha256()
-    for folder in ("studio", "renderer", "schema"):
+    for folder in ("studio", "renderer", "schema", "export", "core"):
         root = package / folder
         if not root.is_dir():
             continue
@@ -790,6 +790,7 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
         return {"service": "motionforge-studio", "pid": os.getpid(), "signature": signature,
                 "tasksRoot": str(tasks), "initialSpec": str(initial.store.path), "isolatedDesktop": is_isolated_desktop(),
                 "hasConsole": has_console(), "foreground": is_foreground_terminal(), "canRestart": restart is not None,
+                "pythonExecutable": sys.executable,
                 "aeExportSupported": ae_export_supported()}
 
     @app.post("/api/shutdown")

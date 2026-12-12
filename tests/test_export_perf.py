@@ -3,6 +3,7 @@ import tempfile
 import unittest
 import wave
 from pathlib import Path
+from unittest.mock import patch
 
 import av
 import numpy as np
@@ -14,6 +15,7 @@ from motionforge.ae.spec2ae import Compiler
 from motionforge.export.ffmpeg_pipe import render_project
 from motionforge.export.verify import verify
 from motionforge.schema.project import load_project
+from motionforge.studio.server import export_canvas
 
 
 def _write_png(path: Path, width: int = 200, height: int = 120):
@@ -70,7 +72,7 @@ class ExportPerfTests(unittest.TestCase):
                 "designCanvas": {"width": 640, "height": 360},
                 "renderCanvas": {"width": 640, "height": 360},
                 "fps": 30,
-                "duration": 1.0,
+                "duration": 1.2,
                 "backgroundColor": "#0F172A",
                 "motionWindows": [[0.0, 0.4]],
                 "stillWindows": [[0.6, 0.9]],
@@ -83,7 +85,7 @@ class ExportPerfTests(unittest.TestCase):
                 "main": {
                     "width": 640,
                     "height": 360,
-                    "duration": 1.0,
+                    "duration": 1.2,
                     "layers": [
                         {
                             "id": "card",
@@ -103,15 +105,17 @@ class ExportPerfTests(unittest.TestCase):
                 ]
             },
         }
-        project = load_project(self._write_spec(spec))
+        project = export_canvas(load_project(self._write_spec(spec)), "720")
 
         out_auto = self.root / "out_auto.mp4"
-        render_project(project, self.root, out_auto)
+        with patch("motionforge.export.ffmpeg_pipe.os.cpu_count", return_value=8):
+            render_project(project, self.root, out_auto)
         report_auto = verify(out_auto, project)
         self.assertTrue(report_auto["pass"], report_auto)
 
         out_x264 = self.root / "out_x264.mp4"
-        render_project(project, self.root, out_x264, use_nvenc=False)
+        with patch("motionforge.export.ffmpeg_pipe.os.cpu_count", return_value=8):
+            render_project(project, self.root, out_x264, use_nvenc=False)
         report_x264 = verify(out_x264, project)
         self.assertTrue(report_x264["pass"], report_x264)
 
