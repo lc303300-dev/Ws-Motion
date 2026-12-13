@@ -4,6 +4,7 @@ import importlib
 import json
 import os
 import sys
+from importlib.metadata import PackageNotFoundError, version as package_version
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -14,6 +15,17 @@ os.chdir(ROOT)
 import motionforge.__main__ as mf_main
 import motionforge.studio.server as studio_server
 from motionforge.studio.api_settings import APISettings, CATEGORIES
+
+
+def _server_version() -> str:
+    """Report the installed engine version instead of a hard-coded literal."""
+    try:
+        return package_version("motionforge")
+    except PackageNotFoundError:
+        return "0.0.0+unknown"
+
+
+SERVER_VERSION = _server_version()
 
 
 TOOLS = [
@@ -235,7 +247,7 @@ def main():
                     "result": {
                         "protocolVersion": version,
                         "capabilities": {"tools": {}},
-                        "serverInfo": {"name": "wsmotion", "version": "1.0.0"},
+                        "serverInfo": {"name": "wsmotion", "version": SERVER_VERSION},
                     },
                 })
             elif method == "ping":

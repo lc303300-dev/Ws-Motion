@@ -41,7 +41,9 @@ MCP 配置按本机路径生成到 `.mcp.json`、`.codex/config.toml` 和 `.agen
 
 ## DeepSeek Harness 插件
 
-本仓库同时是一个 DSH bundle（[`dsh/`](dsh/package.json)），与 ws-media 同构：把 `motionforge.studio.mcp_server` 以 stdio MCP 服务器注册到 DSH，并随包分发 `wsmotion-studio` 技能。安装后 Agent 直接拿到`mcp__wsmotion__*` 工具，不必依赖客户端各自的 MCP 配置文件。
+本仓库同时是一个 DSH bundle（[`dsh/`](dsh/package.json)）：把 `motionforge.studio.mcp_server` 以 stdio MCP 服务器注册到 DSH，并随包分发 `wsmotion-studio` 技能。安装后 Agent 直接拿到 `mcp__wsmotion__*` 工具，不必依赖客户端各自的 MCP 配置文件。
+
+当前版本暴露八个工具：`wsmotion_project_validate`、`wsmotion_project_contact_sheet`、`wsmotion_api_settings_read`、`wsmotion_api_settings_update`、`wsmotion_studio_start`、`wsmotion_studio_restart`、`wsmotion_studio_status`、`wsmotion_studio_stop`。其中两个 API 池工具与 Studio Lite 的 Settings 共用同一份工作区配置（`.motionforge/api-settings.sqlite3`），读取只回报凭证是否已配置，不回密钥内容。
 
 装进 DSH profile（Desktop 或 Web 的 Plugins 面板「Add plugin」选目录亦可）：
 
