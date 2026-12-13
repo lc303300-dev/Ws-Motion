@@ -20,7 +20,8 @@ from PIL import Image
 from motionforge.ae.precomp import restructure_for_ae
 from motionforge.core.easing import ease_parts
 from motionforge.core.font_registry import FontRegistry, font_info, installed_fonts
-from motionforge.core.paths import contours
+from motionforge.core.animation import animation_end, components, needs_sampling, tracks
+from motionforge.core.paths import CubicPen, contours, skia_path
 from motionforge.core.text_shaper import TextShaper
 from motionforge.export.ffmpeg_pipe import frame_count
 from motionforge.io import atomic_json, atomic_text
@@ -67,9 +68,34 @@ def rgba(value):
     return unpacked if len(unpacked) == 4 else [*unpacked, 1.0]
 
 
+def effect_record(effect, fps):
+    color = rgba(effect.color)
+    record = dict(type=effect.type, rgb=color[:3])
+    opacity = track(effect.opacity, fps, (color[3],))
+    radius = effect.radius if effect.radius is not None else effect.blur
+    if effect.type == "blur":
+        record.update(radius=track(radius, fps))
+    elif effect.type in {"shadow", "drop_shadow", "glow"}:
+        distance = 0 if effect.type == "glow" else effect.distance
+        record.update(opacity=opacity, radius=track(radius, fps, (.5,)),
+                      angle=mapped(track(effect.angle, fps), lambda v: v + 90),
+                      distance=track(distance, fps))
+    elif effect.type == "hue_saturation":
+        record.update(hue=track(effect.hue, fps), saturation=track(effect.saturation, fps, (100,)))
+    else:
+        record.update(opacity=opacity)
+        if effect.type == "ramp":
+            record.update(start=effect.start, end=effect.end, rgb2=rgba(effect.color2)[:3])
+    return record
+
+
 def geometry(source):
+    return contour_data(contours(source))
+
+
+def contour_data(parts):
     structure, flat = [], []
-    for contour in contours(source):
+    for contour in parts:
         vertices = [contour.start]
         before = [contour.start]
         after = []
@@ -87,6 +113,40 @@ def geometry(source):
     return structure, flat
 
 
+def native_masks(masks):
+    if all(len(contours(m.path)) == 1 for m in masks):
+        return [dict(structure=s, flat=f, inverted=m.inverted)
+                for m in masks for s, f in [geometry(m.path)]]
+    result = None
+    for mask in masks:
+        path = skia.Path(skia_path(mask.path))
+        if mask.inverted:
+            path.toggleInverseFillType()
+        result = path if result is None else skia.Op(result, path, skia.PathOp.kIntersect_PathOp)
+    # Simplify gives even/odd boundaries. XOR restores islands and holes in any order.
+    path = skia.Simplify(result)
+    inverse = path.isInverseFillType()
+    pen = CubicPen()
+    for verb, points in path:
+        pts = [(p.x(), p.y()) for p in points]
+        if verb == skia.Path.kMove_Verb:
+            pen.moveTo(pts[0])
+        elif verb == skia.Path.kLine_Verb:
+            pen.lineTo(pts[-1])
+        elif verb == skia.Path.kQuad_Verb:
+            pen.qCurveTo(*pts[1:])
+        elif verb == skia.Path.kCubic_Verb:
+            pen.curveTo(*pts[1:])
+        elif verb == skia.Path.kClose_Verb:
+            pen.closePath()
+        else:
+            raise ValueError("Unsupported mask segment")
+    if not pen.contours:
+        return [] if inverse else [dict(empty=True)]
+    structure, flat = contour_data(pen.contours)
+    return [dict(structure=structure, flat=flat, inverted=inverse, evenOdd=True)]
+
+
 def basis(matrix):
     """Factor any affine into two native rotations and a signed nonuniform scale."""
     a, b, c, d, dx, dy = matrix
@@ -102,67 +162,34 @@ def basis(matrix):
             Transform(rotation=angle(right)))
 
 
-def _has_keyed_transform(transform: Transform) -> bool:
-    return any(isinstance(value, Keys) for value in (
-        transform.x, transform.y, transform.scale, transform.rotation, transform.opacity, transform.skew
-    ))
-
-
 def _layer_local_content_is_static(layer: Layer) -> bool:
-    if layer.type not in {"text", "shape", "image", "solid"} or layer.textAnimator is not None:
-        return False
-    if layer.shimmer and layer.shimmer.enabled and isinstance(layer.shimmer.progress, Keys):
-        return False
-    if layer.trim and any(isinstance(val, Keys) for val in (layer.trim.start, layer.trim.end, layer.trim.offset)):
-        return False
-    return True
+    return (layer.type in {"text", "shape", "image", "solid"} and not layer.textAnimator
+            and not any(next(tracks(obj), None) for obj in components(layer)
+                        if not isinstance(obj, Transform)))
+
+
+def _ancestors(layer, comp):
+    by_id = {item.id: item for item in comp.layers}
+    while layer.parent is not None:
+        layer = by_id[layer.parent]
+        yield layer
 
 
 def _layer_is_static_in_comp(layer: Layer, comp: Composition) -> bool:
-    if layer.type in {"video", "precomp"} or layer.textAnimator is not None:
-        return False
-    if layer.shimmer and layer.shimmer.enabled and isinstance(layer.shimmer.progress, Keys):
-        return False
-    if layer.trim and any(isinstance(val, Keys) for val in (layer.trim.start, layer.trim.end, layer.trim.offset)):
-        return False
-    by_id = {item.id: item for item in comp.layers}
-    visited = set()
-    current = layer
-    while current is not None and current.id not in visited:
-        visited.add(current.id)
-        if _has_keyed_transform(current.transform):
-            return False
-        current = by_id.get(current.parent) if current.parent is not None else None
-    return True
+    return (_layer_local_content_is_static(layer) and not any(
+        next(tracks(obj.transform), None) for obj in (layer, *_ancestors(layer, comp))))
 
 
 def _layer_animation_end(layer: Layer, comp: Composition) -> float | None:
-    if layer.type in {"video", "precomp"} or layer.textAnimator is not None:
+    end = animation_end(layer)
+    if end is None:
         return None
-    end_t = layer.start
-    if layer.shimmer and layer.shimmer.enabled and isinstance(layer.shimmer.progress, Keys):
-        if layer.shimmer.progress.loop:
-            return None
-        end_t = max(end_t, layer.shimmer.progress.k[-1].t)
-    if layer.trim:
-        for val in (layer.trim.start, layer.trim.end, layer.trim.offset):
-            if isinstance(val, Keys):
-                if val.loop:
-                    return None
-                end_t = max(end_t, val.k[-1].t)
-    by_id = {item.id: item for item in comp.layers}
-    visited = set()
-    current = layer
-    while current is not None and current.id not in visited:
-        visited.add(current.id)
-        xf = current.transform
-        for val in (xf.x, xf.y, xf.scale, xf.rotation, xf.opacity, xf.skew):
-            if isinstance(val, Keys):
-                if val.loop:
-                    return None
-                end_t = max(end_t, val.k[-1].t)
-        current = by_id.get(current.parent) if current.parent is not None else None
-    return end_t
+    for parent in _ancestors(layer, comp):
+        for _, curve in tracks(parent.transform):
+            if curve.loop:
+                return None
+            end = max(end, curve.k[-1].t)
+    return end
 
 
 def _encode_fast_png(surface: skia.Surface) -> bytes:
@@ -190,6 +217,21 @@ class Compiler:
         self.media = {}
         self.layer_progress = None
         self._sprite_renderer = None
+        self._bake_run = uuid.uuid4().hex
+        self._bake_ids = {}
+        for cid, comp in self.project.compositions.items():
+            ids = {layer.id for layer in comp.layers if layer.aeFallback == "bake_png" or needs_sampling(layer)}
+            if ids:
+                children = {}
+                for layer in comp.layers:
+                    children.setdefault(layer.parent, []).append(layer.id)
+                pending = list(ids)
+                while pending:
+                    for child in children.get(pending.pop(), ()):
+                        if child not in ids:
+                            ids.add(child)
+                            pending.append(child)
+            self._bake_ids[cid] = ids
 
     def copied(self, asset_id):
         if asset_id in self.media:
@@ -252,11 +294,22 @@ class Compiler:
         result = {"doc0": doc, "plan": {"mode": "static", "txt": layer.text}}
         if layer.textAnimator:
             text_anim = layer.textAnimator
-            blocks = 1 + max((glyph.block for glyph in layout.glyphs), default=0)
-            result["textAnimator"] = {"by": text_anim.by, "start": layer.start + text_anim.start,
-                                      "stagger": text_anim.stagger, "duration": text_anim.duration, "count": blocks,
-                                      "offset": [text_anim.initial.x, text_anim.initial.y],
-                                      "opacity": text_anim.initial.opacity, "ease": text_anim.ease}
+            # Index non-space characters the same way as TextShaper, including CJK words.
+            pattern = r"[A-Za-z0-9_]+|[^\s]" if text_anim.by == "word" else r"[^\s]"
+            spans = [len(token) for token in re.findall(pattern, layer.text)]
+            if not text_anim.stagger:
+                spans = [sum(spans)]
+            ranges = []
+            index = 0
+            for i, length in enumerate(spans):
+                start = layer.start + text_anim.start + i * text_anim.stagger
+                amount = Keys[float](k=[dict(t=start, v=100, ease=text_anim.ease),
+                                        dict(t=start + text_anim.duration, v=0)])
+                ranges.append(dict(first=index, last=index + length, amount=track(amount, self.fps)))
+                index += length
+            result["textAnimator"] = dict(ranges=ranges, offset=[text_anim.initial.x, text_anim.initial.y],
+                                          opacity=text_anim.initial.opacity, scale=text_anim.initial.scale,
+                                          rotation=text_anim.initial.rotation)
         if layer.shimmer and layer.shimmer.enabled:
             shine = layer.shimmer
             angle = math.radians(shine.angle)
@@ -302,8 +355,9 @@ class Compiler:
         return 0
 
     def layer(self, layer, comp, comp_cid, nodes):
-        if layer.aeFallback == "bake_png":
-            return self.bake(layer, comp)
+        if layer.id in self._bake_ids[comp_cid] or layer.aeFallback == "bake_png":
+            # World-space sequences already include ancestor transforms.
+            return None if layer.type == "null" else self.bake(layer, comp)
         xf = layer.transform
         parent = layer.parent
         skew = xf.skew
@@ -343,7 +397,7 @@ class Compiler:
                           **transform_fields(xf.model_copy(update={"opacity": 100}), self.fps)})
             xf = Transform(x=first.x * layer.glyphScale[0], y=first.baseline * layer.glyphScale[1], opacity=xf.opacity)
             parent = key
-        common = {"k": layer.id, "label": layer.name or layer.id, "parent": parent,
+        common = {"k": layer.id, "label": layer.name or layer.id, "parent": parent, "blend": layer.blend,
                   "inF": layer.start * self.fps, "outF": (layer.out or comp.duration) * self.fps,
                   "enabled": layer.enabled, "labelColor": self._label_color(layer),
                   **transform_fields(xf, self.fps, layer.glyphScale if layer.type == "text" else (1, 1))}
@@ -351,26 +405,14 @@ class Compiler:
             nodes.append(common)
             return None
         self.notes.extend(f"{layer.id}: {hint}" for hint in layer.aeOnlyHints)
-        common["masks"] = [{"structure": struct, "flat": flat, "inverted": mask.inverted}
-                           for mask in layer.masks for struct, flat in [geometry(mask.path)]]
-        effect_list = []
-        for effect in layer.effects:
-            alpha = rgba(effect.color)
-            radius = effect.radius if effect.radius is not None else effect.blur
-            if effect.type == "blur":
-                common["blur"] = {"v": [radius / 2]}
-            elif effect.type in {"shadow", "drop_shadow", "glow"}:
-                direction = math.radians(effect.angle)
-                distance = 0 if effect.type == "glow" else effect.distance
-                shadow = [distance * math.cos(direction), distance * math.sin(direction), radius / 2, 0,
-                          *alpha[:3], alpha[3] * effect.opacity]
-                if "soft" not in common:
-                    common["soft"] = {"v": shadow}
-                else:
-                    common["fds"] = {"v": shadow}
-            else:
-                effect_list.append({**effect.model_dump(), "rgb": alpha[:3], "rgb2": rgba(effect.color2)[:3]})
-        common["motionEffects"] = effect_list
+        common["masks"] = native_masks(layer.masks)
+        if layer.reverseTrim:
+            common["reverseTrim"] = layer.reverseTrim
+        if layer.timeRemap:
+            common["timeRemap"] = track(layer.timeRemap, self.fps)
+        # Skia applies the clipped fills before its ordered image-filter chain.
+        ordered = sorted(layer.effects, key=lambda e: e.type not in {"tint", "ramp"})
+        common["motionEffects"] = [effect_record(effect, self.fps) for effect in ordered]
         if layer.type == "solid":
             w, h = layer.width or comp.width, layer.height or comp.height
             common.update(t="box", size={"v": [w, h]}, r={"v": [0]}, bg={"v": rgba(layer.fill or "#FFFFFF")},
@@ -402,6 +444,8 @@ class Compiler:
             common.update(t=layer.type, w=w, h=h, fit="fill" if fit in {"stretch", "native"} else fit,
                           opos=["center", "center"], r=0, **source)
             if layer.type == "video":
+                if self.project.assets[layer.assetId].src.startswith("assets/three/renders/"):
+                    common["straightAlpha"] = True
                 common.update(vstart=layer.start, mediaStart=layer.mediaStart, rate=layer.playbackRate, loop=layer.loop,
                               vdur=(layer.out or comp.duration) - layer.start, muted=True)
         elif layer.type == "precomp":
@@ -416,7 +460,8 @@ class Compiler:
 
     def bake_static_sprite(self, layer: Layer, comp: Composition, comp_cid: str, *, cache_key="",
                            parent_override=None, transform_override=None):
-        digest = hashlib.sha256((cache_key + "sprite:" + layer.model_dump_json()).encode("utf-8")).hexdigest()[:20]
+        identity = (self._bake_run, comp_cid, layer.id, "sprite", cache_key)
+        digest = hashlib.sha256(repr(identity).encode("utf-8")).hexdigest()[:20]
         directory = self.output / "assets" / ("baked-" + digest)
         directory.mkdir(parents=True, exist_ok=True)
         if self._sprite_renderer is None:
@@ -433,13 +478,17 @@ class Compiler:
         fields["org"] = (xf.anchor[0] - left, xf.anchor[1] - top)
         self.notes.append(f"{layer.id}: static PNG sprite in {directory.name}.")
         return {"t": "seq", "k": layer.id, "label": layer.name or layer.id,
-                "labelColor": self._label_color(layer),
+                "labelColor": self._label_color(layer), "blend": layer.blend,
                 "dir": directory.relative_to(self.output).as_posix(),
                 "pngs": 1, "seqFps": self.fps, "startF": math.floor(in_f), "inF": in_f, "outF": out_f,
                 "parent": parent, "enabled": layer.enabled, **fields}
 
     def bake(self, layer: Layer, comp: Composition, *, cache_key=""):
-        digest = hashlib.sha256((cache_key + layer.model_dump_json()).encode("utf-8")).hexdigest()[:20]
+        # A layer is only unique inside its composition. A new run must not
+        # overwrite a previously published sequence while still exporting.
+        cid = next(name for name, item in self.project.compositions.items() if item is comp)
+        identity = (self._bake_run, cid, layer.id, cache_key)
+        digest = hashlib.sha256(repr(identity).encode("utf-8")).hexdigest()[:20]
         directory = self.output / "assets" / ("baked-" + digest)
         directory.mkdir(parents=True, exist_ok=True)
         # Preserve every parent transform in the isolated rendering.
@@ -449,26 +498,38 @@ class Compiler:
         while current:
             parents.add(current)
             current = index[current].parent
-        keep = [item.model_copy(update={"type": "null"}) if item.id in parents else item for item in comp.layers
+        keep = [item.model_copy(update={"type": "null"}) if item.id in parents
+                else item.model_copy(update={"blend": "normal"}) for item in comp.layers
                 if item.id == layer.id or item.id in parents]
         baked_comp = comp.model_copy(update={"layers": keep})
         canvas = {"width": comp.width, "height": comp.height}
         meta = self.project.meta.model_copy(update={"renderCanvas": self.project.meta.renderCanvas.model_copy(update=canvas)})
-        isolated = self.project.model_copy(update={"compositions": {**self.project.compositions, "bake": baked_comp},
+        isolated = self.project.model_copy(update={"compositions": {**self.project.compositions, cid: baked_comp},
                                                   "meta": meta})
         total_frames = frame_count(comp.duration, self.fps)
-        in_f = max(0, math.floor(layer.start * self.fps))
-        out_f = min(total_frames, math.ceil((layer.out if layer.out is not None else comp.duration) * self.fps))
-        span = max(1, out_f - in_f)
+        def first_frame(t):
+            # Compare in seconds like evaluate(), including floating point edges.
+            frame = math.ceil(t * self.fps)
+            if frame and (frame - 1) / self.fps >= t:
+                return frame - 1
+            return frame + int(frame / self.fps < t)
+
+        in_f = first_frame(layer.start)
+        out_f = min(total_frames, first_frame(layer.out or comp.duration))
+        if out_f <= in_f:
+            self.notes.append(f"{layer.id}: no visible sample at {self.fps:g} fps.")
+            return None
+        span = out_f - in_f
 
         if _layer_is_static_in_comp(layer, comp):
             with Renderer(isolated, self.root) as renderer:
-                surface, _ = renderer.render(in_f / self.fps, alpha=True, composition="bake")
+                surface, _ = renderer.render(in_f / self.fps, alpha=True, composition=cid)
                 (directory / "f_00000.png").write_bytes(_encode_fast_png(surface))
             if self.layer_progress:
                 self.layer_progress(1.0)
             self.notes.append(f"{layer.id}: static PNG fallback (1 frame) in {directory.name}.")
             return {"t": "seq", "k": layer.id, "label": layer.name or layer.id, "labelColor": 11,
+                    "blend": layer.blend,
                     "dir": directory.relative_to(self.output).as_posix(),
                     "pngs": 1, "seqFps": self.fps, "startF": in_f, "inF": in_f, "outF": out_f,
                     **transform_fields(Transform(), self.fps)}
@@ -480,7 +541,7 @@ class Compiler:
             with Renderer(isolated, self.root) as renderer:
                 last_bytes = b""
                 for idx in range(active_span):
-                    surface, _ = renderer.render((in_f + idx) / self.fps, alpha=True, composition="bake")
+                    surface, _ = renderer.render((in_f + idx) / self.fps, alpha=True, composition=cid)
                     last_bytes = _encode_fast_png(surface)
                     (directory / f"f_{idx:05d}.png").write_bytes(last_bytes)
                     if self.layer_progress:
@@ -507,7 +568,7 @@ class Compiler:
                             slots[slot_idx][1] = r
                         tail_data = None
                         for idx in indices:
-                            surface, _ = r.render((in_f + idx) / self.fps, alpha=True, composition="bake")
+                            surface, _ = r.render((in_f + idx) / self.fps, alpha=True, composition=cid)
                             png_data = _encode_fast_png(surface)
                             (directory / f"f_{idx:05d}.png").write_bytes(png_data)
                             if idx == active_span - 1:
@@ -538,8 +599,9 @@ class Compiler:
                         if r is not None:
                             r.close()
 
-        self.notes.append(f"{layer.id}: explicit PNG fallback, {span} frames in {directory.name}.")
+        self.notes.append(f"{layer.id}: PNG sequence fallback, {span} frames in {directory.name}.")
         return {"t": "seq", "k": layer.id, "label": layer.name or layer.id, "labelColor": 11,
+                "blend": layer.blend,
                 "dir": directory.relative_to(self.output).as_posix(),
                 "pngs": span, "seqFps": self.fps, "startF": in_f, "inF": in_f, "outF": out_f,
                 **transform_fields(Transform(), self.fps)}

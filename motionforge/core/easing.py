@@ -76,6 +76,18 @@ def value_at(value, t):
     hi = bisect_right(keys, t, key=lambda key: key.t)
     a, b = keys[hi - 1], keys[hi]
     x = ease_value(a.ease, (t - a.t) / (b.t - a.t))
+    if isinstance(a.v, str):
+        if x == 0:
+            return a.v
+        if x == 1:
+            return b.v
+        if a.v.startswith("#"):
+            def channels(s):
+                return bytes.fromhex(s[1:] + ("ff" if len(s) == 7 else ""))
+            return "#" + bytes(max(0, min(255, round(p + (q - p) * x)))
+                               for p, q in zip(channels(a.v), channels(b.v), strict=True)).hex()
+        from motionforge.core.paths import morph
+        return morph(a.v, b.v, x)
     if isinstance(a.v, tuple):
         return tuple(p + (q - p) * x for p, q in zip(a.v, b.v, strict=True))
     return a.v + (b.v - a.v) * x

@@ -9,7 +9,7 @@ function curves(object, path = "", tracks = []) {
   if (!object || typeof object !== "object") return tracks;
   if (Array.isArray(object.k)) tracks.push([path, object.k]);
   else for (const [key, value] of Object.entries(object)) {
-    if (key !== "positionedText" && key !== "effects") curves(value, `${path}/${key}`, tracks);
+    if (key !== "positionedText") curves(value, `${path}/${key}`, tracks);
   }
   return tracks;
 }
@@ -210,7 +210,7 @@ export class Timeline {
       b += shift;
     } else if (edge === "in") {
       const minimum = Math.min(quantum, end - start);
-      const earliest = isTimedMedia && rate > 0 ? Math.max(0, start - (entry.mediaStart ?? 0) / rate) : 0;
+      const earliest = isTimedMedia && !entry.timeRemap && rate > 0 ? Math.max(0, start - (entry.mediaStart ?? 0) / rate) : 0;
       a = Math.max(earliest, Math.min(start + delta, end - minimum));
     } else {
       const minimum = Math.min(quantum, end - start);
@@ -242,8 +242,11 @@ export class Timeline {
       if (state.kind === "trim" && (delta || end !== state.end)) operations.push(add("/dur", end - start));
     } else if (end !== state.end) operations.push(add("/out", end));
     if (!delta) return operations;
-    if (state.kind === "trim" && isTimedMedia) {
-      operations.push(add("/mediaStart", Math.max(0, (entry.mediaStart ?? 0) + delta * (entry.playbackRate ?? 1))));
+    if (state.kind === "trim" && isTimedMedia && !entry.timeRemap) {
+      const rate = entry.playbackRate ?? 1;
+      // With implicit reverse start the last source frame depends on decoder fps.
+      if (rate < 0) operations.push(add("/reverseTrim", (entry.reverseTrim ?? 0) + delta));
+      else if (rate > 0) operations.push(add("/mediaStart", Math.max(0, (entry.mediaStart ?? 0) + delta * rate)));
     }
     if (state.kind === "move") {
       for (const [path, keys] of keyTracks) keys.forEach((key, i) => {

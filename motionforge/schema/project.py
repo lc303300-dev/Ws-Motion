@@ -7,6 +7,8 @@ from typing import Annotated, Generic, Literal, TypeVar
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
+from motionforge.schema.scene3d import Scene3D, SceneID
+
 
 def validate_ease(value: str) -> str:
     if value in {"linear", "hold", "bounce", "elastic", "ease", "ease-in", "ease-out", "ease-in-out"}:
@@ -48,7 +50,7 @@ Unit = Annotated[float, Field(ge=0, le=1)]
 Size = Annotated[int, Field(gt=0, le=16384)]
 Point = tuple[float, float]
 Matrix = tuple[float, float, float, float, float, float]
-T = TypeVar("T", float, Point)
+T = TypeVar("T")
 
 
 class Model(BaseModel):
@@ -69,11 +71,43 @@ class Keys(Model, Generic[T]):
     def ordered(self):
         if any(b.t <= a.t for a, b in zip(self.k, self.k[1:])):
             raise ValueError("keyframe times must be strictly increasing")
+        if isinstance(self.k[0].v, tuple) and any(len(key.v) != len(self.k[0].v) for key in self.k):
+            raise ValueError("vector keys must have equal lengths")
         return self
 
 
+def compatible_paths(track):
+    from motionforge.core.paths import contours
+    def signature(path):
+        try:
+            parts = contours(path)
+        except (ValueError, IndexError, KeyError, AssertionError, TypeError) as exc:
+            raise ValueError("invalid SVG path") from exc
+        if not parts:
+            raise ValueError("empty SVG path")
+        return [(len(part.curves), part.closed) for part in parts]
+    if isinstance(track, Keys):
+        for a, b in zip(track.k, track.k[1:]):
+            if signature(a.v) != signature(b.v) and a.ease != "hold":
+                raise ValueError("path morph needs matching contours and segments or hold easing")
+        signature(track.k[0].v)
+    return track
+
+
+PathTrack = Annotated[str | Keys[str], AfterValidator(compatible_paths)]
+ColorTrack = Color | Keys[Color]
+PositiveTrack = Positive | Keys[Positive]
+Dash = Annotated[tuple[Positive, ...], Field(min_length=1)]
 Scalar = float | Keys[float]
 Vector = Point | Keys[Point]
+Blend = Literal[
+    "normal", "multiply", "screen", "overlay", "darken", "lighten", "color-dodge", "color-burn",
+    "hard-light", "soft-light", "difference", "exclusion", "hue", "saturation", "color", "luminosity",
+    "add", "linear-burn", "linear-dodge", "linear-light", "vivid-light", "pin-light", "hard-mix",
+    "subtract", "divide", "darker-color", "lighter-color", "dissolve", "dancing-dissolve",
+    "classic-color-dodge", "classic-color-burn", "classic-difference",
+    "stencil-alpha", "stencil-luma", "silhouette-alpha", "silhouette-luma",
+]
 
 
 class Canvas(Model):
@@ -120,7 +154,7 @@ class Asset(Model):
 class Transform(Model):
     x: Scalar = 0
     y: Scalar = 0
-    anchor: Point = (0, 0)
+    anchor: Vector = (0, 0)
     scale: Vector = (100, 100)
     rotation: Scalar = 0
     skew: Scalar = 0
@@ -128,32 +162,43 @@ class Transform(Model):
 
 
 class Mask(Model):
-    path: str
+    path: PathTrack
     inverted: bool = False
 
 
 class Effect(Model):
     type: Literal["blur", "drop_shadow", "shadow", "glow", "tint", "ramp", "hue_saturation"]
-    color: Color = "#000000"
-    color2: Color = "#FFFFFF"
-    opacity: Unit = 1
-    angle: float = 135
-    distance: float = 0
-    blur: Time = 0
-    radius: Time | None = None
-    start: Point = (0, 0)
-    end: Point = (0, 100)
-    hue: float = 0
-    saturation: Annotated[float, Field(ge=-1)] = 0
+    color: ColorTrack = "#000000"
+    color2: ColorTrack = "#FFFFFF"
+    opacity: Unit | Keys[Unit] = 1
+    angle: Scalar = 135
+    distance: Scalar = 0
+    blur: Time | Keys[Time] = 0
+    radius: Time | Keys[Time] | None = None
+    start: Vector = (0, 0)
+    end: Vector = (0, 100)
+    hue: Scalar = 0
+    saturation: Scalar = 0
+
+    @model_validator(mode="after")
+    def valid_saturation(self):
+        values = self.saturation
+        if (min(k.v for k in values.k) if isinstance(values, Keys) else values) < -1:
+            raise ValueError("saturation must be at least -1")
+        return self
+
+    @property
+    def tracks(self):
+        return {name: value for name, value in self if isinstance(value, Keys)}
 
 
 class Stroke(Model):
-    color: Color
-    width: Positive = 1
+    color: ColorTrack
+    width: PositiveTrack = 1
     cap: Literal["butt", "round", "square"] = "butt"
     join: Literal["miter", "round", "bevel"] = "miter"
-    dash: list[Positive] = Field(default_factory=list)
-    dashOffset: float = 0
+    dash: list[Positive] | Keys[Dash] = Field(default_factory=list)
+    dashOffset: Scalar = 0
 
 
 class Trim(Model):
@@ -165,6 +210,8 @@ class Trim(Model):
 class TextFrom(Model):
     x: float = 0
     y: float = 0
+    scale: Point = (100, 100)
+    rotation: float = 0
     opacity: Annotated[float, Field(ge=0, le=100)] = 100
 
 
@@ -179,10 +226,10 @@ class TextAnimator(Model):
 
 class Shimmer(Model):
     enabled: bool = True
-    angle: float = 25
-    width: Positive = 180
-    color: Color = "#FFFFFF"
-    opacity: Unit = 0.85
+    angle: Scalar = 25
+    width: PositiveTrack = 180
+    color: ColorTrack = "#FFFFFF"
+    opacity: Unit | Keys[Unit] = 0.85
     progress: Scalar = 0
 
 
@@ -222,7 +269,9 @@ class Layer(Model):
     start: Time = Field(alias="in", default=0)
     out: Positive | None = None
     enabled: bool = True
+    excludeFromAlpha: bool = False
     parent: str | None = None
+    blend: Blend = "normal"
     baseMatrix: Matrix | None = None
     transform: Transform = Field(default_factory=Transform)
     width: Positive | None = None
@@ -231,20 +280,22 @@ class Layer(Model):
     fit: Literal["cover", "contain", "stretch", "native"] | None = None
     mediaStart: Time = 0
     playbackRate: float = 1
+    reverseTrim: float = 0
     loop: bool = False
+    timeRemap: Keys[Time] | None = None
     compId: str | None = None
     collapse: bool = False
-    path: str | None = None
+    path: PathTrack | None = None
     fillRule: Literal["nonzero", "evenodd"] = "nonzero"
-    fill: Color | None = None
+    fill: ColorTrack | None = None
     stroke: Stroke | None = None
     trim: Trim | None = None
     text: str | None = None
     fontId: str | None = None
-    fontSize: Positive = 48
+    fontSize: PositiveTrack = 48
     fontWeight: Annotated[float, Field(ge=1, le=1000)] | None = None
-    letterSpacing: float = 0
-    lineHeight: Positive = 1.2
+    letterSpacing: Scalar = 0
+    lineHeight: PositiveTrack = 1.2
     align: Literal["left", "center", "right", "justify"] = "left"
     maxWidth: Positive | None = None
     glyphScale: tuple[Positive, Positive] = (1, 1)
@@ -268,6 +319,16 @@ class Layer(Model):
 
     @model_validator(mode="after")
     def required_fields(self):
+        if self.reverseTrim and (self.playbackRate >= 0 or self.type not in {"video", "precomp"}):
+            raise ValueError("reverseTrim needs reverse playback")
+        if self.positionedText and not self.preferFullFont and any(
+                isinstance(v, Keys) for v in (self.fontSize, self.lineHeight, self.letterSpacing)):
+            raise ValueError("animated typography needs free layout, set preferFullFont to true")
+        if self.timeRemap is not None:
+            if self.type not in {"video", "precomp"}:
+                raise ValueError("timeRemap requires a video or precomp")
+            if self.mediaStart or self.playbackRate != 1:
+                raise ValueError("timeRemap uses absolute source seconds, omit mediaStart and playbackRate")
         required = {"shape": ("path",), "image": ("assetId",), "video": ("assetId",),
                     "text": ("text", "fontId"), "precomp": ("compId",)}
         for field in required.get(self.type, ()):
@@ -321,6 +382,7 @@ def check_cycles(graph: dict[str, tuple[str, ...]], label: str):
 class Project(Model):
     schemaVersion: Literal["1.0"]
     meta: Meta
+    scenes3d: dict[SceneID, Scene3D] = Field(default_factory=dict)
     fonts: dict[str, FontSpec] = Field(default_factory=dict)
     assets: dict[str, Asset] = Field(default_factory=dict)
     compositions: dict[str, Composition]

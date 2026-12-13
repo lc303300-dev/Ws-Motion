@@ -1,9 +1,9 @@
 import { ViewportSocket, api, projectId } from "./ws.js?v=7";
 import { Gizmo } from "./gizmo.js";
-import { Timeline } from "./timeline.js?v=4";
-import { inspector, transformAt, transformPatch } from "./inspector.js?v=2";
+import { Timeline } from "./timeline.js?v=5";
+import { editedValue, inspector, transformAt, transformPatch } from "./inspector.js?v=4";
 import { RAMPlayer } from "./ram_player.js?v=3";
-import { GPUPlayer } from "./gpu_player.js?v=4";
+import { GPUPlayer, precisionReason } from "./gpu_player.js?v=6";
 import { SourceInspector } from "./media.js?v=2";
 
 const $ = id => document.getElementById(id);
@@ -415,6 +415,8 @@ function refreshInspector() {
   sourceInspector.update(project, selection.clip?.assetId ?? selection.clip?.sourceInk?.assetId);
   inspector(inspectorDom, selectedLayer(), selectedIndex(), time, project.spec.meta.duration, project.fontWarnings, {
     field: (field, value) => void fieldPatch(selected, field, value),
+    numeric: (field, original, value) =>
+      void fieldPatch(selected, field, editedValue(original, time, project.spec.meta.fps, value)),
     transform: changed => void commit(patchTransform(selected, changed)),
   }, selection.audio ? selection.clip : undefined);
 }
@@ -469,9 +471,23 @@ function hydrate(data, message) {
   }
   project = data;
   previewQuality.disabled = !data.previewQualities;
+  const reason = data.precisionReason || precisionReason(data.spec);
+  const gpuOption = previewEngine.querySelector('option[value="gpu"]');
+  gpuOption.disabled = !!reason;
+  gpuOption.textContent = reason ? `实时 GPU（${reason}需精校）` : "实时 GPU";
+  previewEngine.value = reason ? "skia" : localStorage.getItem(enginePreference) === "skia" ? "skia" : "gpu";
+  if (!isGpu()) gpu.pauseAllVideos();
+  gpu.setProject(isGpu() ? project : null);
   gpu.setQuality(previewQuality.disabled ? "quarter" : previewQuality.value);
-  gpu.setProject(project);
   socket ??= connectViewport();
+  const threeURL = () => {
+    const args = new URLSearchParams({ project: project.projectId ?? projectId ?? ".", t: time });
+    const layer = selectedLayer();
+    if (layer?.id.startsWith("three-")) args.set("scene", layer.id.slice(6));
+    $("three-link").href = `/3d?${args}`;
+  };
+  $("three-link").onclick = threeURL;
+  threeURL();
   $("reference-link").href = `/references?${new URLSearchParams({ project: data.projectId ?? projectId ?? "." })}`;
   $("settings-link").href = `/settings?${new URLSearchParams({ project: data.projectId ?? projectId ?? "." })}`;
   ready = true;
@@ -560,6 +576,7 @@ previewEngine.addEventListener("change", () => {
     }
   } else {
     gpu.pauseAllVideos();
+    gpu.setProject(null);
     cachedRanges = [];
     timeline.setCachedFrames([]);
     if (project) renderFull();
@@ -739,7 +756,9 @@ function showExportJob(info) {
     const result = info.verification?.kind === "structure"
       ? (baked ? `AEP 已导出 · ${baked} 个图层已转换为 PNG 序列 · ` : "AEP 已导出 · 结构校验通过 · ")
       : info.status === "done" ? "质检通过 · " : "质检发现差异 · ";
-    showExportStatus(info.error || (info.warning ? `AE 工程已导出 · 对帧未通过 · ${info.warning} · ` : result)
+    const notice = info.warning && info.render?.aep ? `AE 工程已导出 · 对帧未通过 · ${info.warning} · `
+      : info.warning ? `${info.warning} · ` : result;
+    showExportStatus(info.error || notice
       + (info.render?.aep || info.render?.output || "查看导出报告"), info.status === "failed");
     return false;
   }

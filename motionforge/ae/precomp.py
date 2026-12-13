@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from motionforge.core.animation import curves, map_tracks
 from motionforge.schema.project import Composition, Keys, Layer, Project, Transform
 
 SPLIT_PREFIX = re.compile(r"^\s*([^｜|]+?)\s*[｜|]\s*(.+)$")
@@ -57,42 +58,13 @@ def _shift_keys(value, offset: float):
 
 
 def _key_times(layer: Layer) -> list[float]:
-    times: list[float] = []
-    xf = layer.transform
-    for field in (xf.x, xf.y, xf.scale, xf.rotation, xf.opacity, xf.skew):
-        if isinstance(field, Keys):
-            times.extend(k.t for k in field.k)
-    if layer.trim:
-        for field in (layer.trim.start, layer.trim.end, layer.trim.offset):
-            if isinstance(field, Keys):
-                times.extend(k.t for k in field.k)
-    if layer.shimmer and isinstance(layer.shimmer.progress, Keys):
-        times.extend(k.t for k in layer.shimmer.progress.k)
-    return times
+    return [key.t for curve in curves(layer) for key in curve.k]
 
 
 def _shift_layer(layer: Layer, offset: float, parent_duration: float, child_duration: float,
                  strip_prefixes: tuple[str, ...]) -> Layer:
-    xf = layer.transform
     if offset:
-        xf = xf.model_copy(update={
-            "x": _shift_keys(xf.x, offset),
-            "y": _shift_keys(xf.y, offset),
-            "scale": _shift_keys(xf.scale, offset),
-            "rotation": _shift_keys(xf.rotation, offset),
-            "opacity": _shift_keys(xf.opacity, offset),
-            "skew": _shift_keys(xf.skew, offset),
-        })
-    trim = layer.trim
-    if offset and trim:
-        trim = trim.model_copy(update={
-            "start": _shift_keys(trim.start, offset),
-            "end": _shift_keys(trim.end, offset),
-            "offset": _shift_keys(trim.offset, offset),
-        })
-    shimmer = layer.shimmer
-    if offset and shimmer:
-        shimmer = shimmer.model_copy(update={"progress": _shift_keys(shimmer.progress, offset)})
+        layer = map_tracks(layer, lambda obj, field, value: _shift_keys(value, offset))
     start = max(0.0, round(layer.start - offset, 9))
     eff_out = layer.out if layer.out is not None else parent_duration
     out_val = max(start + 1e-6, round(eff_out - offset, 9))
@@ -102,9 +74,6 @@ def _shift_layer(layer: Layer, offset: float, parent_duration: float, child_dura
         "name": clean_name,
         "start": start,
         "out": out,
-        "transform": xf,
-        "trim": trim,
-        "shimmer": shimmer,
     })
 
 

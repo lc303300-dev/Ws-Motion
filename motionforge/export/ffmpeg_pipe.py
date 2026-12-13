@@ -88,6 +88,19 @@ def encoder_options(ext, bitrate_mbps, threads=4, *, use_nvenc=None):
     raise ValueError(f"unsupported export extension: {ext}")
 
 
+def alpha_snapshot(project: Project) -> Project:
+    """Keep parent transforms and layer IDs intact while hiding explicit backing plates."""
+    comps = {}
+    for cid, comp in project.compositions.items():
+        if any(layer.excludeFromAlpha and layer.enabled for layer in comp.layers):
+            layers = [layer.model_copy(update={"enabled": False}) if layer.excludeFromAlpha else layer
+                      for layer in comp.layers]
+            comps[cid] = comp.model_copy(update={"layers": layers})
+    if not comps:
+        return project
+    return project.model_copy(update={"compositions": {**project.compositions, **comps}})
+
+
 def render_project(project: Project, root: Path, output: Path, *, bitrate_mbps=25.0, progress=None, threads=None,
                    check_cancel=None, use_nvenc=None):
     ext = output.suffix.lower()
@@ -96,6 +109,8 @@ def render_project(project: Project, root: Path, output: Path, *, bitrate_mbps=2
     if not math.isfinite(bitrate_mbps) or bitrate_mbps <= 0:
         raise ValueError("bitrate must be finite and greater than 0")
     alpha = ext != ".mp4"
+    if alpha:
+        project = alpha_snapshot(project)
     cpu = os.cpu_count() or 4
     threads = threads or (min(12, max(6, cpu)) if alpha else min(12, cpu))
     width, height = project.meta.renderCanvas.width, project.meta.renderCanvas.height

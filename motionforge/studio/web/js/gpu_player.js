@@ -1,4 +1,4 @@
-import { computeHitBox, easeValue, evaluateComp, valueAt } from "./timeline_eval.js";
+import { computeHitBox, easeValue, evaluateComp, valueAt } from "./timeline_eval.js?v=2";
 import { projectId } from "./ws.js";
 
 const DEFAULT_QUALITIES = {
@@ -10,6 +10,34 @@ const DEFAULT_QUALITIES = {
 
 const MAX_VIDEO_ELEMENTS = 24;
 const MAX_SPRITE_CACHE = 400;
+
+const canvasBlends = new Set(["normal", "multiply", "screen", "overlay", "darken", "lighten",
+  "color-dodge", "color-burn", "hard-light", "soft-light", "difference", "exclusion", "hue",
+  "saturation", "color", "luminosity"]);
+
+export function precisionReason(spec) {
+  for (const comp of Object.values(spec.compositions)) {
+    for (const layer of comp.layers) {
+      if (layer.enabled === false) continue;
+      if (!canvasBlends.has(layer.blend ?? "normal")) return "特殊混合模式";
+      if (layer.effects?.length && (["solid", "precomp", "video"].includes(layer.type)
+          || layer.trim || layer.textAnimator || layer.shimmer)) return "图层效果";
+      if (layer.effects?.some(e => Object.values(e).some(v => Array.isArray(v?.k)))) return "动态效果";
+    }
+  }
+  return "";
+}
+
+function sourceTime(layer, t, duration, fps) {
+  const rate = layer.playbackRate ?? 1;
+  const end = Math.max(0, duration - 1 / fps);
+  const start = layer.mediaStart || (rate < 0 ? end : 0);
+  const seconds = layer.timeRemap ? valueAt(layer.timeRemap, t) : start + (t - (layer.in ?? 0) + (layer.reverseTrim ?? 0)) * rate;
+  if (duration && layer.loop) return seconds - Math.floor(seconds / duration) * duration;
+  if (duration && (layer.type === "video" || layer.timeRemap || layer.mediaStart || rate !== 1))
+    return Math.max(0, Math.min(seconds, end));
+  return Math.max(0, seconds);
+}
 
 function hexWithOpacity(hex, opacity = 1) {
   const clean = (hex || "#FFFFFF").replace("#", "");
@@ -102,6 +130,7 @@ export class GPUPlayer {
     this.paths = new Map();
     this.pathMetrics = new Map();
     this.scratchStack = [];
+    this.compositeStack = [];
 
     this.svgHelper = null;
     this.redrawHandle = null;
@@ -215,12 +244,12 @@ export class GPUPlayer {
     return out;
   }
 
-  _scratch(depth, width, height) {
-    while (this.scratchStack.length <= depth) {
+  _scratch(depth, width, height, stack = this.scratchStack) {
+    while (stack.length <= depth) {
       const c = document.createElement("canvas");
-      this.scratchStack.push({ canvas: c, ctx: c.getContext("2d") });
+      stack.push({ canvas: c, ctx: c.getContext("2d") });
     }
-    const entry = this.scratchStack[depth];
+    const entry = stack[depth];
     if (entry.canvas.width !== width || entry.canvas.height !== height) {
       entry.canvas.width = width;
       entry.canvas.height = height;
@@ -267,7 +296,7 @@ export class GPUPlayer {
         if (++n >= drop) break;
       }
     }
-    this._warmupWindow(this.time, 2.5);
+    if (project) this._warmupWindow(this.time, 2.5);
   }
 
   setQuality(quality) {
@@ -427,7 +456,7 @@ export class GPUPlayer {
 
   _videoEntry(layerPath, layer, asset) {
     const url = asset.proxyUrl || asset.url;
-    const preseekTarget = Math.max(0, layer.mediaStart ?? 0);
+    const preseekTarget = this._videoLocalTime(layer, asset, null, layer.in ?? 0);
     let entry = this.videos.get(layerPath);
     if (entry && entry.url === url) {
       entry.lastUsed = performance.now();
@@ -510,14 +539,8 @@ export class GPUPlayer {
   }
 
   _videoLocalTime(layer, asset, entry, t) {
-    const rate = layer.playbackRate ?? 1;
-    let localTime = Math.max(0, (layer.mediaStart ?? 0) + (t - (layer.in ?? 0)) * rate);
     const dur = entry?.duration || asset?.duration || 0;
-    if (dur > 0) {
-      if (layer.loop) localTime = localTime % dur;
-      else localTime = Math.min(localTime, Math.max(0, dur - 1 / (asset?.fps || 30)));
-    }
-    return Math.max(0, localTime);
+    return sourceTime(layer, t, dur, asset?.fps || 30);
   }
 
   _syncVideo(layerPath, layer, asset, t, playing) {
@@ -525,7 +548,7 @@ export class GPUPlayer {
     const el = entry.el;
     const localTime = this._videoLocalTime(layer, asset, entry, t);
     const clamped = entry.duration > 0 ? Math.min(localTime, Math.max(0, entry.duration - 0.001)) : localTime;
-    if (playing) {
+    if (playing && !layer.timeRemap && (layer.playbackRate ?? 1) > 0) {
       const rate = Math.max(0.0625, Math.min(16, Math.abs(layer.playbackRate ?? 1)));
       if (el.playbackRate !== rate) el.playbackRate = rate;
       el.loop = !!layer.loop;
@@ -601,8 +624,7 @@ export class GPUPlayer {
           const overlapStart = Math.max(t, start);
           const overlapEnd = Math.min(endT, out);
           const rate = layer.playbackRate ?? 1;
-          let localStart = Math.max(0, (layer.mediaStart ?? 0) + (overlapStart - start) * rate);
-          if (layer.loop && sub.duration > 0) localStart %= sub.duration;
+          const localStart = sourceTime(layer, overlapStart, sub.duration, this.project.spec.meta.fps);
           const localSpan = Math.max(0.1, (overlapEnd - overlapStart) * Math.abs(rate));
           this._warmupWindow(localStart, localSpan, layer.compId);
         }
@@ -907,6 +929,13 @@ export class GPUPlayer {
                 const oy = (from.y ?? 0) * rem * gy;
                 targetCtx.save();
                 targetCtx.globalAlpha *= op;
+                if (from.scale || from.rotation) {
+                  const [px, py] = b.pivot;
+                  targetCtx.translate(px + ox, py + oy);
+                  targetCtx.rotate((from.rotation ?? 0) * rem * Math.PI / 180);
+                  targetCtx.scale(...(from.scale ?? [100, 100]).map(v => 1 + (v / 100 - 1) * rem));
+                  targetCtx.translate(-px - ox, -py - oy);
+                }
                 targetCtx.drawImage(atlas.bitmap, b.sx, b.sy, b.sw, b.sh, b.x + ox, b.y + oy, b.w, b.h);
                 targetCtx.restore();
               }
@@ -930,8 +959,7 @@ export class GPUPlayer {
     }
 
     const sub = this.project.spec.compositions[layer.compId];
-    let localTime = Math.max(0, (layer.mediaStart ?? 0) + (t - (layer.in ?? 0)) * (layer.playbackRate ?? 1));
-    if (layer.loop && sub.duration > 0) localTime %= sub.duration;
+    const localTime = sourceTime(layer, t, sub.duration, this.project.spec.meta.fps);
     return {
       bounds: [0, 0, sub.width, sub.height],
       draw: ctx => {
@@ -958,19 +986,23 @@ export class GPUPlayer {
       if (boxes && bounds) boxes.push(computeHitBox(state, bounds, compId));
       if (state.opacity <= 0) continue;
 
-      const needsScratch = state.opacity < 0.999999 && (
+      const blend = layer.blend ?? "normal";
+      const needsScratch = blend !== "normal" || (state.opacity < 0.999999 && (
         layer.type === "precomp" || (layer.type === "shape" && layer.fill && layer.stroke)
-      );
+      ));
 
       ctx.save();
       ctx.transform(...state.matrix);
       this._applyMasks(ctx, layer.masks);
 
       if (needsScratch) {
-        const scratch = this._scratch(depth, width, height);
+        const scratch = this._scratch(depth, width, height, this.compositeStack);
         scratch.ctx.setTransform(ctx.getTransform());
+        scratch.ctx.save();
         draw(scratch.ctx);
+        scratch.ctx.restore();
         ctx.setTransform(1, 0, 0, 1, 0, 0);
+        if (blend !== "normal") ctx.globalCompositeOperation = blend;
         ctx.globalAlpha *= state.opacity;
         ctx.drawImage(scratch.canvas, 0, 0);
       } else {

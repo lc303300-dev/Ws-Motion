@@ -1,0 +1,67 @@
+*{box-sizing:border-box}
+:root{color-scheme:dark;--line:#30363f;--muted:#98a6b6;--mint:#7ce3c4;background:#12151b;color:#e7eef5;font:13px/1.5 "Segoe UI","Microsoft YaHei",sans-serif}
+body{margin:0;min-width:870px}
+header,.row{display:flex;align-items:center;gap:8px}
+header{height:56px;background:#191e25;border-bottom:1px solid var(--line);padding:0 18px;gap:12px}
+header a{color:var(--mint);text-decoration:none;border-right:1px solid var(--line);padding-right:16px}
+strong{font-size:15px}
+#project{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);max-width:40vw}
+.spacer{flex:1}
+main{display:grid;grid-template-columns:222px minmax(340px,1fr) 276px;height:calc(100dvh - 56px);min-height:445px}
+aside{background:#191e25;padding:16px;overflow:auto;scrollbar-width:thin}
+#library{border-right:1px solid var(--line)}
+#properties{border-left:1px solid var(--line)}
+button,select,input{font:inherit;border-radius:6px;border:1px solid #39414c;background:#252c35;color:inherit;padding:6px 9px;min-width:0;accent-color:var(--mint)}
+button,select{cursor:pointer}
+button{flex-shrink:0}
+button{white-space:nowrap}
+button:hover:not(:disabled),select:hover{background:#35414d}
+button:disabled{opacity:.43;cursor:default}
+.accent{background:var(--mint);border-color:transparent;color:#0c2824;font-weight:650}
+.accent:hover:not(:disabled){background:#a0f6dc}
+#cancel,[data-error=true]{color:#ffaaa1}
+:focus-visible{outline:1px solid var(--mint)}
+input{background:#10151c;width:100%;font-variant-numeric:tabular-nums}
+input[type=color]{padding:2px;height:31px}
+input[type=checkbox]{width:auto}
+label{display:grid;gap:5px;color:#afbdcc;font-size:12px;margin:9px 0}
+input,select{color:#f1f6ff}
+h2{font-weight:600;font-size:13px;margin:4px 0;flex:1}
+hr{height:1px;background:var(--line);border:0;margin:17px 0}
+aside select{width:100%}
+aside .row{margin:8px 0}
+.pair,.presets,.vector{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+.vector{grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
+.vector input{padding:6px 4px}
+.vector input:nth-child(1){border-bottom-color:#bd787e}
+.vector input:nth-child(2){border-bottom-color:#73ab89}
+.vector input:nth-child(3){border-bottom-color:#788ebd}
+.presets{margin-top:10px}
+p,.hint,#resolution,#status{color:var(--muted);font-size:12px}
+#objects{margin:10px 0;display:grid;gap:4px}
+#objects button{display:flex;align-items:center;gap:8px;overflow:hidden;text-align:left;background:transparent;border-color:transparent}
+#objects button.active{background:#203d3a;color:var(--mint);border-color:#315854}
+#objects i{width:10px;height:10px;border-radius:50%;flex-shrink:0}
+#objects span{overflow:hidden;text-overflow:ellipsis}
+#workspace{display:flex;flex-direction:column;min-height:0;background:#0f1217;min-width:0}
+.tools{padding:12px 15px;flex-wrap:wrap}
+.tools button,.tools select{font-size:12px}
+#viewport{flex:1;min-height:0;min-width:0;display:grid;place-items:center;overflow:hidden;margin:0 16px}
+canvas{touch-action:none;cursor:grab;background:radial-gradient(ellipse,#283340,#181e28 75%);outline:1px solid #303741}
+canvas:active{cursor:grabbing}
+canvas.grid{background:repeating-conic-gradient(#333942 0 25%,#272d35 0 50%) 0 0/24px 24px}
+.hint{text-align:center;padding:10px}
+#transport{padding:12px 16px;background:#191e25;border-top:1px solid var(--line)}
+#transport .row{flex-wrap:wrap}
+#clock{font:12px Consolas,monospace;color:var(--mint)}
+.track{position:relative;margin:10px 0 16px}
+#time{margin:0;padding:0;cursor:pointer}
+#keys{position:absolute;bottom:-5px;left:8px;right:8px}
+#keys button{position:absolute;width:9px;height:9px;transform:translate(-50%,-50%) rotate(45deg);padding:0;border-radius:1px;background:var(--mint);border:1px solid #182f2a}
+#status[data-error=true]{color:#ffaaa1}
+progress{width:110px;margin-left:auto;accent-color:var(--mint)}
+details{border-bottom:1px solid var(--line);padding:10px 0}
+summary{font-weight:600;cursor:pointer}
+summary::marker{color:var(--mint)}
+.busy aside,.busy .tools,.busy #transport button,.busy #time{pointer-events:none;opacity:.55}
+@media(max-width:1100px){main{grid-template-columns:198px minmax(340px,1fr) 246px}aside{padding:10px}button{padding:5px 7px}}

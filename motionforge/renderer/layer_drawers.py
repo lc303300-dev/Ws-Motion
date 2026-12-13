@@ -8,7 +8,7 @@ import skia
 
 from motionforge.core.easing import ease_value, value_at
 from motionforge.core.paths import skia_path, trimmed_path
-from motionforge.core.text_shaper import blob_for
+from motionforge.core.text_shaper import blob_for, ink_bounds
 from motionforge.renderer.fx import color
 
 
@@ -98,4 +98,16 @@ def draw_text(canvas, layer, layout, t):
         if opacity > 0:
             glyphs = [replace(glyph, x=glyph.x + animator.initial.x * remainder,
                               y=glyph.y + animator.initial.y * remainder) for glyph in group]
-            draw(blob_for(glyphs), opacity)
+            initial = animator.initial
+            if initial.rotation or initial.scale != (100, 100):
+                left, _, right, _ = ink_bounds(glyphs)
+                x, y = (left + right) / 2, glyphs[0].y
+                canvas.save()
+                canvas.translate(x, y)
+                canvas.rotate(initial.rotation * remainder)
+                canvas.scale(*(1 + (s / 100 - 1) * remainder for s in initial.scale))
+                canvas.translate(-x, -y)
+                draw(blob_for(glyphs), opacity)
+                canvas.restore()
+            else:
+                draw(blob_for(glyphs), opacity)

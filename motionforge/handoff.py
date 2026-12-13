@@ -6,6 +6,7 @@ import unicodedata
 from pathlib import Path
 from urllib.parse import unquote
 
+from motionforge.io import is_golden_fixture
 
 TASKS = Path(__file__).resolve().parents[1] / "tasks"
 BRIEF_LIMIT = 4500
@@ -104,6 +105,8 @@ def handoff(query: str, tasks: Path = TASKS):
             continue
         manifest_path = root / "task.json"
         spec_path = root / "project/spec.json"
+        if is_golden_fixture(spec_path, tasks):
+            continue
         brief_path = root / "00-brief.md"
         if not any(path.is_file() for path in (manifest_path, spec_path, brief_path)):
             continue

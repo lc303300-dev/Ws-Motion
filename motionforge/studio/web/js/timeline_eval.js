@@ -126,7 +126,7 @@ export function layerMatrix(layer, t, override = null) {
   const transform = layer.transform || {};
   const x = override?.x !== undefined ? override.x : valueAt(transform.x, t, 0);
   const y = override?.y !== undefined ? override.y : valueAt(transform.y, t, 0);
-  const [ax, ay] = override?.anchor ?? transform.anchor ?? [0, 0];
+  const [ax, ay] = override?.anchor ?? valueAt(transform.anchor, t, [0, 0]);
   const scale = override?.scale !== undefined ? override.scale : valueAt(transform.scale, t, [100, 100]);
   const sx = scale[0] / 100;
   const sy = scale[1] / 100;

@@ -4,6 +4,19 @@ import math
 
 import skia
 
+from motionforge.core.easing import value_at
+
+
+def sample_effect(effect, t):
+    fields = {name: value_at(track, t) for name, track in effect.tracks.items()}
+    # Elastic/cubic overshoot can take a valid key outside the filter's domain.
+    for name, minimum in (("blur", 0), ("radius", 0), ("saturation", -1)):
+        if name in fields:
+            fields[name] = max(minimum, fields[name])
+    if "opacity" in fields:
+        fields["opacity"] = min(1, max(0, fields["opacity"]))
+    return effect.model_copy(update=fields)
+
 
 def color(value, opacity=1.0):
     packed = bytes.fromhex(value[1:])

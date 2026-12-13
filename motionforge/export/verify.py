@@ -32,10 +32,29 @@ def difference(a, b):
     return np.abs(a.astype(np.int16) - b.astype(np.int16)).max(axis=2)
 
 
+def alpha_range(frame):
+    """Measure decoded opacity (0–255), ignoring padded columns of the ProRes plane."""
+    if not any(c.is_alpha for c in frame.format.components):
+        return None
+    if frame.format.name.startswith("yuva"):
+        plane = frame.planes[3]
+        bits = frame.format.components[-1].bits
+        dtype = np.dtype("u1" if bits == 8 else ">u2" if frame.format.name.endswith("be") else "<u2")
+        alpha = np.ndarray((frame.height, frame.width), dtype=dtype, buffer=plane,
+                           strides=(plane.line_size, dtype.itemsize))
+        scale = 255 / ((1 << bits) - 1)
+    else:
+        alpha = frame.to_ndarray(format="rgba")[:, :, 3]
+        scale = 1
+    return round(int(alpha.min()) * scale), round(int(alpha.max()) * scale)
+
+
 def verify(path: Path, project=None, *, still=None, motion=None, reference=None, reference_time=None, out_dir=None,
            ink_background=None, ink_boxes=None, progress=None):
     started = time.perf_counter()
     metadata = probe(path)
+    check_alpha = path.suffix.lower() == ".mov"
+    alpha_min, alpha_max, alpha_frames, transparent_frames = 255, 0, 0, 0
     video = next((stream for stream in metadata["streams"] if stream["codec_type"] == "video"), None)
     audio = next((stream for stream in metadata["streams"] if stream["codec_type"] == "audio"), None)
     if video is None:
@@ -76,6 +95,12 @@ def verify(path: Path, project=None, *, still=None, motion=None, reference=None,
             try:
                 for i, frame in enumerate(container.decode(stream)):
                     count += 1
+                    bounds = alpha_range(frame) if check_alpha else None
+                    if bounds is not None:
+                        lo, hi = bounds
+                        alpha_min, alpha_max = min(lo, alpha_min), max(hi, alpha_max)
+                        alpha_frames += 1
+                        transparent_frames += int(lo < 255)
                     timestamp = frame.time
                     if timestamp is not None:
                         start_time = timestamp if start_time is None else start_time
@@ -86,7 +111,7 @@ def verify(path: Path, project=None, *, still=None, motion=None, reference=None,
                         timestamp_errors += 1
                     active = [check for check in checks if check["frames"][0] <= i <= check["frames"][1]]
                     if active or i in frames:
-                        current = frame.to_ndarray(format="rgb24")
+                        current = frame.to_ndarray(format="rgba" if bounds is not None else "rgb24")
                         if i in frames:
                             sampled[i] = current
                         if prev is not None and any(i > check["frames"][0] for check in active):
@@ -133,7 +158,7 @@ def verify(path: Path, project=None, *, still=None, motion=None, reference=None,
             raise ValueError(f"reference frame {comparison} is missing")
         with Image.open(reference) as image:
             wanted = np.asarray(image.convert("RGB"))
-        actual = sampled[comparison]
+        actual = sampled[comparison][:, :, :3]
         if actual.shape != wanted.shape:
             raise ValueError(f"reference image shape {wanted.shape} differs from output {actual.shape}")
         mean = float(np.abs(actual.astype(np.int16) - wanted.astype(np.int16)).mean())
@@ -157,7 +182,11 @@ def verify(path: Path, project=None, *, still=None, motion=None, reference=None,
     passed = (decode_error is None and count == expected and not timestamp_errors and geometry_ok and audio_ok
               and duration_error < 1 / fps and all(row["pass"] for row in checks + activity)
               and (match is None or match["pass"]))
-    return {"path": str(path.resolve()), "pass": passed,
+    alpha = None
+    if check_alpha:
+        alpha = {"channel": alpha_frames == count and count > 0, "framesWithTransparency": transparent_frames,
+                 "min": alpha_min if alpha_frames else None, "max": alpha_max if alpha_frames else None}
+    return {"path": str(path.resolve()), "pass": passed, "alpha": alpha,
             "video": {"codec": video["codec_name"], "width": video["width"], "height": video["height"],
                       "bitrateMbps": float(video.get("bit_rate", 0)) / 1e6, "fps": fps},
             "fullDecode": {"frames": count, "expected": expected, "timestampErrors": timestamp_errors,

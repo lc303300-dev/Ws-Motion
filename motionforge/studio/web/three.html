@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>三维工作室 · WsMotion</title>
+  <link rel="stylesheet" href="/static/three.css">
+  <script type="importmap">{"imports":{"three":"/static/vendor/three/build/three.module.min.js","three/addons/":"/static/vendor/three/examples/jsm/"}}</script>
+</head>
+<body>
+  <header>
+    <a id="back" href="/">‹ &nbsp; Studio</a>
+    <strong>三维工作室</strong>
+    <span id="project"></span><div class="spacer"></div>
+    <button id="save" disabled>保存场景</button>
+    <button id="bake" class="accent" disabled>烘焙并入轨</button>
+    <button id="cancel" hidden>取消烘焙</button>
+  </header>
+  <main>
+    <aside id="library">
+      <div class="row"><h2>场景</h2><button id="new">＋ 新建</button></div>
+      <select id="scenes" aria-label="切换场景"></select>
+      <label>名称<input id="name" maxlength="100"></label>
+      <div class="pair">
+        <label>入点 / 秒<input type="number" min="0" step=".01" id="start"></label>
+        <label>时长 / 秒<input type="number" step=".01" id="duration"></label>
+      </div>
+      <hr>
+      <div class="row"><h2>物体</h2><button id="glb">导入 GLB</button></div>
+      <input id="file" type="file" accept=".glb" hidden>
+      <div class="row"><select id="shape" aria-label="物体类型"></select><button id="add">＋ 添加</button></div>
+      <div id="objects"></div>
+      <div class="row"><button id="duplicate">复制</button><button id="remove">删除物体</button></div>
+      <hr>
+      <h2>场景预设</h2>
+      <div class="presets"><button data-preset="orbit">行星轨道</button><button data-preset="studio">产品展台</button><button data-preset="knot">金属扭结</button><button data-preset="empty">空场景</button></div>
+      <p>预设会替换当前物体与灯光。保存场景后可继续修改，烘焙成功才会更新主时间轴。</p>
+    </aside>
+    <section id="workspace">
+      <div class="row tools"><span id="resolution"></span><div class="spacer"></div>
+        <select id="quality" aria-label="预览质量"><option value=".25">1/4 预览</option><option value=".5" selected>1/2 预览</option><option value="1">原尺寸预览</option></select>
+        <button id="grid">透明网格</button><button id="reset">重置视角</button>
+      </div>
+      <div id="viewport"><canvas id="view"></canvas></div>
+      <div class="hint">拖动环绕视角 · 滚轮调整距离 · 双击物体选中</div>
+      <div id="transport">
+        <div class="row"><button id="play">▶ 播放</button><button id="prev" title="上一帧">‹</button><button id="next" title="下一帧">›</button><output id="clock"></output>
+          <div class="spacer"></div><select id="channel" aria-label="关键帧轨道"><option value="object">物体</option><option value="camera">摄影机</option></select><button id="key">◇ 添加关键帧</button><button id="unkey">删键</button></div>
+        <div class="track"><input type="range" id="time" min="0" max="1" step="1" value="0" aria-label="时间轴"><div id="keys"></div></div>
+        <div class="row"><span id="status" role="status">正在初始化 WebGL…</span><progress id="progress" hidden></progress></div>
+      </div>
+    </section>
+    <aside id="properties"><div id="params"></div></aside>
+  </main>
+  <script type="module" src="/static/js/three-studio.js"></script>
+</body>
+</html>

@@ -149,10 +149,10 @@ def _call_tool(name: str, args: dict):
     importlib.reload(mf_main)
     port = int(args.get("port", 8765))
     if name == "wsmotion_project_validate":
-        target, project_id, _ = mf_main.resolve_studio_target(args.get("project"))
+        target, project_id, _ = mf_main.resolve_studio_target(args.get("project"), for_test=True)
         return {"projectId": project_id, **mf_main.validate_project(target)}
     if name == "wsmotion_project_contact_sheet":
-        target, project_id, _ = mf_main.resolve_studio_target(args.get("project"))
+        target, project_id, _ = mf_main.resolve_studio_target(args.get("project"), for_test=True)
         result = mf_main.render_contact_sheet(
             target,
             times=args.get("times"),

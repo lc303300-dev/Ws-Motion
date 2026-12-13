@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-from py_aep import AlphaMode, FootageItem, ImportOptions, KeyframeEase, KeyframeInterpolationType as Interpolation, new, parse
+from py_aep import AlphaMode, BlendingMode, FootageItem, ImportOptions, KeyframeEase, KeyframeInterpolationType as Interpolation, new, parse
 
 from motionforge.ae.spec2ae import Compiler, _layer_local_content_is_static, basis
 from motionforge.io import project_delivery_directory
@@ -42,7 +42,7 @@ class DirectCompiler(Compiler):
                            for record in records for name in ("px", "py", "scale", "rot", "op")
                            if (track := record.get(name)))
         if entry and (unsupported or entry["t"] in {"text", "vsvg"}
-                      or entry.get("loop") or entry.get("rate", 1) <= 0):
+                      or entry.get("timeRemap") or entry.get("loop") or entry.get("rate", 1) <= 0):
             if any(child.parent == layer.id for child in comp.layers):
                 raise ValueError(f"「{layer.name or layer.id}」有子图层且使用了直写暂不支持的属性，请使用旧版导出引擎。")
             if (_layer_local_content_is_static(layer) and layer.transform.skew == 0
@@ -206,6 +206,9 @@ def write_aep(manifest, compiled, output, progress, before_publish=None):
             layer.in_point = round(entry["inF"], 6) / fps
             layer.out_point = round(entry["outF"], 6) / fps
             layer.enabled = entry.get("enabled", True)
+            if entry.get("blend", "normal") != "normal":
+                mode = entry["blend"].upper().replace("-", "_")
+                layer.blending_mode = BlendingMode["SILHOUETE_ALPHA" if mode == "SILHOUETTE_ALPHA" else mode]
             layer.name, layer.label = entry["label"], entry["labelColor"]
             layers[entry["k"]] = layer
             apply_transform(layer, entry, fps, multiplier, offset)
