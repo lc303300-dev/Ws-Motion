@@ -3,13 +3,12 @@
  *
  * 本文件不包含任何绝对路径。仓库根目录与 Python 解释器都在运行时推导：
  *
- *   1. config.root（用户在 cordis.patch.yml 里显式指定时）
- *   2. 环境变量 WSMOTION_ROOT
- *   3. 本包所在目录，以及它的各级父目录中第一个含
+ *   1. 环境变量 WSMOTION_ROOT
+ *   2. 本包所在目录，以及它的各级父目录中第一个含
  *      motionforge/studio/mcp_server.py 的目录
  *
  * 找不到时只记录一条可执行的诊断并跳过注册，不抛出异常——
- * 让 DSH 照常启动，只是不出现这六个工具。
+ * DSH 照常启动，Ws-Motion 工具不可用。
  */
 
 import { existsSync } from 'node:fs'

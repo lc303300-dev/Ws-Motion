@@ -2,8 +2,9 @@
   "name": "wsmotion",
   "displayName": "Ws-Motion",
   "description": "Agent 主导的 MotionForge 工程校验、Skia 关键帧拼图验帧、工作区 API 池管理，以及 Studio Lite 前台启动与交付工具。",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "suggestedPrompts": [
+    "根据参考视频和画板 PDF 整理动态复刻指导",
     "校验当前工程并生成多帧拼图检查画面",
     "查看工作区 API 池现在选了哪些视频、图片和音频线路",
     "如何配置 Atlas Cloud API Key 来做配音和配乐？",

@@ -9,7 +9,8 @@ description: >-
   editing.
 whenToUse: >-
   Load when a task touches a MotionForge project under tasks/, when the user
-  asks to validate, preview, check frames, or deliver a spec.json project, or
+  asks for a motion breakdown from a reference video and PDF artboards,
+  wants to validate, preview, check frames, or deliver a spec.json project, or
   when Studio Lite or the workspace API pool must be configured, started,
   restarted, inspected, or stopped.
 ---
@@ -19,6 +20,12 @@ whenToUse: >-
 适用于 Codex、Antigravity、Claude Code、DeepSeek Harness 等任意 Agent。**核心原则：Agent 通过本地文件、MCP 与 Skia CLI 主导创作与验帧；Studio Lite Web 端是交付给人类用户的交互画布，普通制片任务严禁为此启动浏览器。**
 
 接手已有项目时，先运行 `python -m motionforge handoff "项目名称"` 读取本机上下文。名称有歧义时请用户从候选中选定。按修改范围追到工程图层和关联素材，收工时更新 brief 开头的「当前接手状态」。
+
+## 参考视频与 PDF 画板复刻
+
+从 Ws-Motion 仓库根目录读取 `knowledge/guides/复刻指导-全模态输入规范.md`，配合参考视频和 PDF 使用。逐画板核对静态版式，按时间码记录运动、遮挡与转场，再对齐两类证据。区分实测值和推断值，按指南第 7 章输出复刻指导中的 JSON，转成工程后再校验。
+
+仅分析资料时保留原工程。进入新片制作时，按仓库 `AGENTS.md` 完成制作前问答，收到用户确认后再创建任务或生成素材。
 
 ## 1. Agent 校验与视觉验帧（零浏览器）
 
@@ -80,7 +87,11 @@ netsh interface ipv4 show excludedportrange protocol=tcp
 - 查询状态用 `wsmotion_studio_status`，关闭服务用 `wsmotion_studio_stop`。
 - 这三个工具都接受 `port`，需与启动时使用的端口一致。
 
-## 5. 不要做的事
+## 5. 新机部署与神经渲染
+
+新机部署、升级或检查 DLSS 5 时先读仓库根目录的 `WINDOWS-DEPLOYMENT.md`。先检查 Studio 的 `/api/three/dlss5`，再用虚拟环境运行 `scripts/dlss5/verify.py` 验证实际 GPU 推理、透明度、Cinema、Three.js 与视频图层增强。三维烘焙的 Style 0 与手动视频增强独立验收，避免对增强过的底片重复处理。安装社区组件需明确来源，按部署文档操作。
+
+## 6. 不要做的事
 
 - 不要在普通制片、改 `spec.json` 或检索参考时派浏览器子代理去点开 Studio Lite 或 `/references` 页面。
 - 仅当本次任务直接修改了 `motionforge/studio/web/` 前端代码或排查 UI 交互 Bug 时，才用浏览器验证 Web 端。

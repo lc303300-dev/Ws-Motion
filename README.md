@@ -22,6 +22,8 @@ Git 默认忽略制作任务、本机台账和归档。仓库跟踪引擎源码�
 
 ## 启动
 
+新 Windows 机器需要部署三维渲染、DLSS 5 和视频图层增强时，按[完整部署与 GPU 验收](WINDOWS-DEPLOYMENT.md)执行。下方是基础安装。
+
 在仓库根目录运行 PowerShell。先用 Python Launcher 创建 Python 3.11 虚拟环境，再用版本库中的空白模板验收安装。
 
 ```powershell
