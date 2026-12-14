@@ -6,6 +6,8 @@
 /probes/phase0/results/
 /fonts/*
 !/fonts/registry.json
+# Run artifacts (previews, one-off transcripts) stay on disk, never in the repo.
+/outputs/
 
 # Production tasks, the local ledger, archives and generated files stay on disk.
 # Only the repository's template and acceptance inputs are versioned.
