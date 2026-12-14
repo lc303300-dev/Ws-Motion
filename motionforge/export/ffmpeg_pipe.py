@@ -67,18 +67,25 @@ def encoder_options(ext, bitrate_mbps, threads=4, *, use_nvenc=None):
         rate = f"{bitrate_mbps:g}M"
         nvenc = _nvenc_available() if use_nvenc is None else use_nvenc
         if nvenc:
-            # constqp, not CBR. CBR pads every frame to the target rate, so a held
-            # still frame is re-encoded with fresh quantisation noise each time.
+            # CBR, pinned to the requested rate. constqp plus a rate target let the
+            # encoder starve a nearly-flat plate: the 2026-12-13 观澜 export came out
+            # at 0.39 Mbps and re-quantised the first sub-copy line by up to 55 levels
+            # on 116 adjacent held frames, failing the anti-jitter gate. Padding to the
+            # target keeps a held frame bit-stable, which is what that gate measures.
             # Also pin a single GOP longer than the clip: a periodic IDR inside the
             # closing hold re-quantises the frame and showed up as 1787 px jumping
-            # by >8 at the IDR boundary, failing the anti-jitter gate.
+            # by >8 at the IDR boundary, failing the same gate.
             return ["-vf", scale709 + "yuv420p", "-c:v", "h264_nvenc", "-preset", "p4",
-                    "-rc", "constqp", "-qp", "16", "-b:v", rate, "-maxrate", rate, "-bufsize", rate,
+                    "-rc", "cbr", "-qp", "16", "-b:v", rate, "-maxrate", rate, "-bufsize", rate,
                     "-g", "100000", "-forced-idr", "0", "-no-scenecut", "1",
                     "-movflags", "+faststart"]
+        # -crf overrides -b:v in libx264, so a rate target alone cannot hold the plate:
+        # that branch also produced 0.45 Mbps on this project. Keep CRF for quality and
+        # additionally pin the VBV window to the requested rate.
         return ["-vf", scale709 + "yuv420p", "-c:v", "libx264", "-preset", "veryfast",
                 "-threads:v", str(threads), "-b:v", rate, "-maxrate", rate, "-bufsize", rate,
-                "-crf", "16", "-g", "100000", "-sc_threshold", "0", "-movflags", "+faststart"]
+                "-crf", "16", "-x264-params", f"vbv-maxrate={bitrate_mbps:g}:vbv-bufsize={bitrate_mbps:g}",
+                "-g", "100000", "-sc_threshold", "0", "-movflags", "+faststart"]
     if ext == ".mov":
         return ["-vf", scale709 + "yuva444p10le", "-c:v", "prores_aw", "-threads:v", str(threads)]
     if ext == ".webm":
