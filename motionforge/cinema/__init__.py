@@ -3,7 +3,9 @@ from pathlib import Path
 
 
 def add_command(commands):
+    from motionforge.export.dlss5 import add_switch
     parser = commands.add_parser("cinema", help="Render a trusted Python/GL scene to an offline video plate")
+    add_switch(parser)
     parser.add_argument("source", type=Path)
     parser.add_argument("-o", "--output", type=Path, required=True)
     parser.add_argument("--width", type=int, default=1920)

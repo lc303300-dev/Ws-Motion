@@ -144,9 +144,26 @@ class FontSpec(Model):
     fallbacks: list[str] = Field(default_factory=list)
 
 
+class NeuralSettings(Model):
+    passes: int = Field(default=2, ge=1, le=4)
+    strength: float = Field(default=.7, gt=0, le=2)
+    tone: Unit = .8
+    structure: Unit = .7
+    original: float = Field(default=.2, ge=0, lt=1)
+    flow: Literal["High", "Medium", "Low"] = "High"
+    profile: Literal["a", "b"] = "b"
+    style: Literal[0, 1, 2] = 0
+
+
+class NeuralReceipt(Model):
+    sourceId: str
+    settings: NeuralSettings
+
+
 class Asset(Model):
     type: Literal["video", "image", "audio"]
     src: Source
+    neural: NeuralReceipt | None = None
     fps: Positive | None = None
     duration: Positive | None = None
 
@@ -393,6 +410,11 @@ class Project(Model):
     def references(self):
         if "main" not in self.compositions:
             raise ValueError("compositions.main is required")
+        for key, asset in self.assets.items():
+            if asset.neural:
+                source = self.assets.get(asset.neural.sourceId)
+                if asset.type != "video" or not source or source.type != "video" or source.neural:
+                    raise ValueError(f"assets.{key}: 请保留神经渲染所用的原始视频素材")
         comps = {}
         for cid, comp in self.compositions.items():
             ids = {layer.id for layer in comp.layers}

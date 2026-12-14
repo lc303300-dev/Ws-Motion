@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>三维工作室 · WsMotion</title>
-  <link rel="stylesheet" href="/static/three.css">
+  <link rel="stylesheet" href="/static/three.css?v=2">
   <script type="importmap">{"imports":{"three":"/static/vendor/three/build/three.module.min.js","three/addons/":"/static/vendor/three/examples/jsm/"}}</script>
 </head>
 <body>
@@ -21,6 +21,10 @@
       <div class="row"><h2>场景</h2><button id="new">＋ 新建</button></div>
       <select id="scenes" aria-label="切换场景"></select>
       <label>名称<input id="name" maxlength="100"></label>
+      <label class="row" title="烘焙时以原尺寸处理一次，保留透明度。预览不运行增强。">
+        <input id="dlss5" type="checkbox" disabled aria-describedby="dlss5-info">DLSS 5 · Style 0 单遍
+      </label>
+      <small id="dlss5-info" role="status">正在检测显卡兼容性…</small>
       <div class="pair">
         <label>入点 / 秒<input type="number" min="0" step=".01" id="start"></label>
         <label>时长 / 秒<input type="number" step=".01" id="duration"></label>
@@ -52,6 +56,6 @@
     </section>
     <aside id="properties"><div id="params"></div></aside>
   </main>
-  <script type="module" src="/static/js/three-studio.js"></script>
+  <script type="module" src="/static/js/three-studio.js?v=4"></script>
 </body>
 </html>

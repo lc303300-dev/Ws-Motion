@@ -234,8 +234,24 @@ function menu() {
   const items={...doc.spec.scenes3d,[id]:scene};
   for (const [key,s] of Object.entries(items)) $("scenes").add(new Option(s.name,key,false,key===id));
 }
+async function checkDLSS5() {
+  const option=$("dlss5"), info=$("dlss5-info");
+  try {
+    const result=await api("three/dlss5");
+    option.disabled=result.available!==true;
+    info.hidden=!option.disabled;
+    info.textContent=option.disabled ? result.message : "";
+  } catch {
+    option.disabled=true;
+    info.textContent="无法检测 DLSS 5，仍可正常烘焙";
+  }
+  // Machine capability never overwrites the scene preference.
+  option.checked=!option.disabled && scene.dlss5!==false;
+  option.dataset.ready="true";
+}
 function refresh() {
   menu();
+  $("dlss5").checked=!$("dlss5").disabled && scene.dlss5!==false;
   for (const k of ["name","start","duration"]) $(k).value=scene[k];
   objects(); controls(); fit(); schedule();
 }
@@ -245,6 +261,7 @@ async function select(key) {
   const next=key?structuredClone(doc.spec.scenes3d[key]):{
     name:"三维场景 "+(Object.keys(doc.spec.scenes3d||{}).length+1),start,
     duration:Math.min(4,duration-start),objects:preset("knot"),camera:camera(),lighting:lighting()};
+  next.dlss5 ??= true;
   next.camera.keys ??= [];
   next.objects=next.objects.map(obj=>make(obj.kind,obj));
   for (const obj of [next.camera,...next.objects]) for (const k of obj.keys) k.ease ??= "smooth";
@@ -291,7 +308,7 @@ async function bake() {
           }
           const n=msg.count||0;
           $("progress").value=n;
-          status("ProRes 4444 · "+n+" / "+plan.frames+" 帧");
+          status(plan.dlss5Status+" · ProRes 4444 · "+n+" / "+plan.frames+" 帧");
           if (n===plan.frames) { $("cancel").disabled=true;return; }
           const rgba=await stage.draw(scene,n/plan.fps,plan.width,plan.height,true);
           for (let p=0;p<rgba.length;p+=plan.chunk) {
@@ -303,7 +320,7 @@ async function bake() {
     });
     doc.revision=done.revision;
     const elapsed=((performance.now()-started)/1000).toFixed(1);
-    status((done.cached?"缓存命中":"烘焙完成")+" · 已入轨 · "+(done.bytes/1048576).toFixed(2)+" MiB · "+elapsed+" 秒");
+    status((done.cached?"缓存命中":"烘焙完成")+" · 已入轨 · "+done.dlss5Status+" · "+(done.bytes/1048576).toFixed(2)+" MiB · "+elapsed+" 秒");
   } finally {
     socket?.close();socket=null;
     $("cancel").disabled=false;
@@ -315,6 +332,7 @@ function bind() {
   $("back").href="/"+query;
   $("save").onclick=()=>action(save);
   $("bake").onclick=()=>action(bake);
+  $("dlss5").onchange=()=>{if (!$("dlss5").disabled) {scene.dlss5=$("dlss5").checked;change();}};
   $("new").onclick=()=>action(async()=>{ if (dirty) await save(); await select(); });
   $("scenes").onchange=()=>{
     const key=$("scenes").value;
@@ -438,5 +456,6 @@ async function init() {
   try { await select(first); }
   catch (e) { await select();fail(e); }
   setBusy(false);schedule();
+  checkDLSS5();
 }
 init().catch(fail);

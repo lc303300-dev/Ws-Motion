@@ -24,6 +24,8 @@ button:disabled{opacity:.43;cursor:default}
 input{background:#10151c;width:100%;font-variant-numeric:tabular-nums}
 input[type=color]{padding:2px;height:31px}
 input[type=checkbox]{width:auto}
+label:has(#dlss5:disabled),#dlss5:disabled{color:#84909d;cursor:not-allowed}
+#dlss5-info:not([hidden]){display:block;color:var(--muted);margin:-4px 0 10px;font-size:11px}
 label{display:grid;gap:5px;color:#afbdcc;font-size:12px;margin:9px 0}
 input,select{color:#f1f6ff}
 h2{font-weight:600;font-size:13px;margin:4px 0;flex:1}

@@ -13,6 +13,8 @@ import av
 import moderngl as gl
 import numpy as np
 
+from motionforge.export import dlss5
+
 SCREEN = """#version 430
 out vec2 uv;
 void main(){
@@ -203,10 +205,14 @@ def _encode(a, stage, tmp: Path, output: Path):
            '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
            '-c:v', a.codec, *options, '-g', str(a.fps), '-movflags', '+faststart', str(tmp)]
     start = time.monotonic()
+    enabled = getattr(a, "dlss5", None)
+    plan = dict(width=a.width, height=a.height, frames=count,
+                **dlss5.settings(a.width, a.height, enabled, strict=enabled is True, announce=True))
     try:
-        with subprocess.Popen(cmd, stdin=subprocess.PIPE) as p:
+        with subprocess.Popen(cmd, stdin=subprocess.PIPE) as p, dlss5.session(plan) as nr:
             for i in range(count):
-                p.stdin.write(stage.frame(draw, a.start+(i+.5)/a.fps, a.fps, a.samples, a.shutter))
+                pixels = stage.frame(draw, a.start+(i+.5)/a.fps, a.fps, a.samples, a.shutter)
+                p.stdin.write(nr.apply(pixels, channels=3) if nr else pixels)
                 if i % a.fps == 0:
                     print(i, '/', count, round(time.monotonic()-start, 2), flush=True, file=sys.stderr)
                     if (err := stage.ctx.error) != 'GL_NO_ERROR':

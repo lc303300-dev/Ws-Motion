@@ -16,6 +16,7 @@ from fastapi import HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, TypeAdapter
 
+from motionforge.export import dlss5
 from motionforge.export.ffmpeg_pipe import frame_count
 from motionforge.schema.scene3d import Digest, SceneID
 from motionforge.studio.state import Conflict
@@ -81,12 +82,16 @@ def recipe(project, scene):
         raise ValueError("三维片段超出主时间轴，请调整入点或时长")
     if not any(obj.visible for obj in scene.objects):
         raise ValueError("请至少保留一个可见物体")
-    data = scene.model_dump(exclude={"name", "start"})
+    data = scene.model_dump(exclude={"name", "start", "dlss5"})
     for obj in data["objects"]:
         obj.pop("name")
     params = [renderer_version(), "prores-4444-straight-709-v1", w, h, fps, data]
+    enhancement = dlss5.settings(w, h, scene.dlss5)
+    if enhancement["dlss5"]:
+        params.append(enhancement["dlss5Key"])
     key = hashlib.sha256(json.dumps(params, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
-    return dict(width=w, height=h, fps=fps, frames=max(1, frame_count(scene.duration, fps)), key=key)
+    return dict(width=w, height=h, fps=fps, frames=max(1, frame_count(scene.duration, fps)),
+                key=key, **enhancement)
 
 
 def valid_movie(path, plan):
@@ -138,6 +143,8 @@ def attach(item, request, scene, plan, path):
                 if previous != asset_id and not any(
                     other is not old and other.get("assetId") == previous
                     for comp in doc["compositions"].values() for other in comp["layers"]
+                ) and not any((a.get("neural") or {}).get("sourceId") == previous
+                              for a in doc["assets"].values()
                 ) and doc["assets"][previous]["src"].startswith("assets/three/renders/"):
                     escaped = previous.replace("~", "~0").replace("/", "~1")
                     ops.append(dict(op="remove", path="/assets/" + escaped))
@@ -167,18 +174,26 @@ def encoder(plan, path, log):
 async def encode(ws, plan, destination):
     pending = destination.with_name(uuid4().hex + ".tmp" + destination.suffix.lower())
     try:
-        with tempfile.TemporaryFile(dir=destination.parent) as log:
+        with tempfile.TemporaryFile(dir=destination.parent) as log, dlss5.session(plan) as nr:
             process = encoder(plan, pending, log)
             try:
                 await ws.send_json({"type": "ready", "chunk": CHUNK, **plan})
                 for i in range(plan["frames"]):
                     remaining = plan["width"] * plan["height"] * 4
+                    rgba = bytearray() if nr else None
                     while remaining:
                         data = await asyncio.wait_for(ws.receive_bytes(), timeout=120)
                         if len(data) != min(remaining, CHUNK):
                             raise ValueError("RGBA 帧长度错误")
-                        await asyncio.to_thread(process.stdin.write, data)
+                        if nr:
+                            rgba.extend(data)
+                        else:
+                            await asyncio.to_thread(process.stdin.write, data)
                         remaining -= len(data)
+                    if nr:
+                        enhanced = await asyncio.to_thread(nr.apply, rgba)
+                        await asyncio.to_thread(process.stdin.write, enhanced)
+                        del enhanced, rgba
                     await ws.send_json({"type": "frame", "count": i + 1})
                 await asyncio.to_thread(process.stdin.close)
                 if await asyncio.to_thread(process.wait, timeout=90):
@@ -205,6 +220,13 @@ def install_three(app, workspace):
     @app.get("/3d")
     def studio_3d():
         return FileResponse(WEB / "three.html", headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/three/dlss5")
+    def dlss5_support(project: str | None = None):
+        doc, _ = workspace(project).store.snapshot()
+        size = doc.meta.renderCanvas
+        plan = dlss5.settings(size.width, size.height)
+        return {"available": plan["dlss5"], "message": plan["dlss5Status"]}
 
     @app.post("/api/three/model")
     async def import_model(request: Request, project: str | None = None):
@@ -259,7 +281,8 @@ def install_three(app, workspace):
             if not cached:
                 await encode(ws, plan, destination)
             result = await asyncio.to_thread(attach, item, request, scene, plan, destination)
-            await ws.send_json({**result, "cached": cached})
+            await ws.send_json({**result, "cached": cached, "dlss5": plan["dlss5"],
+                                "dlss5Status": plan["dlss5Status"]})
         except WebSocketDisconnect:
             return
         except (Conflict, KeyError, ValueError, OSError, HTTPException, subprocess.SubprocessError) as error:

@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 import urllib.request
 from pathlib import Path
 
@@ -113,7 +114,27 @@ class TestThreeStudio(unittest.TestCase):
         print(self.status())
         self.assertIn("已入轨", self.status())
 
+    def test_unsupported_gpu(self):
+        with patch("motionforge.export.dlss5._runtime", return_value=("worker","dll","driver","test")), \
+                patch("motionforge.export.dlss5._probe", return_value="显卡不支持 DLSS 5"):
+            self.js("document.documentElement.dataset.oldPage='1'")
+            self.call("Page.reload",ignoreCache=True)
+            self.wait(lambda: self.js("!document.documentElement.dataset.oldPage && document.querySelector('#dlss5')?.dataset.ready"))
+            self.assertTrue(self.js("document.querySelector('#dlss5').disabled"))
+            self.assertIn("显卡不支持",self.js("document.querySelector('#dlss5-info').textContent"))
+            self.js("document.querySelector('#dlss5').click()")
+            self.assertFalse(self.js("document.querySelector('#dlss5').checked"))
+            self.js("document.querySelector('#duration').value=.25;document.querySelector('#duration').dispatchEvent(new Event('change'))")
+            self.bake()
+            self.assertIn("已跳过 DLSS 5",self.status())
+            saved = Project.model_validate_json(self.spec.read_text(encoding="utf-8"))
+            self.assertTrue(next(iter(saved.scenes3d.values())).dlss5)
+            self.assertTrue(validate_project(self.spec)["valid"])
+
     def test_end_to_end(self):
+        self.wait(lambda: self.js("document.querySelector('#dlss5').dataset.ready"))
+        supported = not self.js("document.querySelector('#dlss5').disabled")
+        self.assertEqual(self.js("document.querySelector('#dlss5').checked"), supported)
         time.sleep(.5)
         screenshot = self.call("Page.captureScreenshot", format="png")
         (ROOT/"tasks/_cache/three-studio.png").write_bytes(base64.b64decode(screenshot["data"]))
@@ -144,6 +165,16 @@ class TestThreeStudio(unittest.TestCase):
         self.bake()
         self.assertIn("缓存命中", self.status())
         self.assertEqual(path.stat().st_mtime_ns,stamp)
+        if supported:
+            self.js("document.querySelector('#dlss5').click()")
+            self.bake()
+            self.assertIn("DLSS 5 已关闭", self.status())
+            bypass = Project.model_validate_json(self.spec.read_text(encoding="utf-8"))
+            self.assertFalse(next(iter(bypass.scenes3d.values())).dlss5)
+            self.js("document.querySelector('#dlss5').click()")
+            self.bake()
+            self.assertIn("缓存命中", self.status())
+            self.assertEqual(path.stat().st_mtime_ns, stamp)
         self.js("document.querySelector('#add').click()")
         self.bake()
         p = Project.model_validate_json(self.spec.read_text(encoding="utf-8"))
@@ -181,7 +212,10 @@ class TestThreeStudio(unittest.TestCase):
         self.assertEqual(len(masks),2)
         self.assertGreater(masks[0].sum(),masks[1].sum())
         self.assertGreater(masks[1].sum(),1000)
+        # Don't let the old DOM satisfy the post-reload readiness check.
+        self.js("document.documentElement.dataset.oldPage='1'")
         self.call("Page.reload",ignoreCache=True)
+        self.wait(lambda: self.js("!document.documentElement.dataset.oldPage && document.querySelector('#bake')?.disabled===false"))
         self.wait(lambda: self.js("document.querySelector('#objects')?.textContent.includes('example.glb')"))
         self.bake()
         self.assertIn("缓存命中",self.status())

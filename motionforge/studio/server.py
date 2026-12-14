@@ -1402,5 +1402,7 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
 
     from motionforge.studio.three import install_three
     install_three(app, workspace)
+    from motionforge.studio.neural import install_neural
+    install_neural(app, workspace)
     app.mount("/static", StaticFiles(directory=WEB), name="static")
     return app

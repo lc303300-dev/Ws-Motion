@@ -586,6 +586,8 @@ def parser():
     from motionforge.cinema import add_command
     add_command(commands)
     three = commands.add_parser("render-3d", help="Render a custom local Three.js module directly to MP4 or MOV")
+    from motionforge.export.dlss5 import add_switch
+    add_switch(three)
     three.add_argument("source", type=Path)
     three.add_argument("-o", "--output", type=Path, required=True)
     three.add_argument("--assets", type=Path, help="Local resources exposed under ./assets/")

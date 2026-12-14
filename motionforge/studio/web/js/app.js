@@ -5,6 +5,7 @@ import { editedValue, inspector, transformAt, transformPatch } from "./inspector
 import { RAMPlayer } from "./ram_player.js?v=3";
 import { GPUPlayer, precisionReason } from "./gpu_player.js?v=6";
 import { SourceInspector } from "./media.js?v=2";
+import { neuralPanel } from "./neural.js?v=1";
 
 const $ = id => document.getElementById(id);
 const stage = $("stage"), canvas = $("preview"), ctx = canvas.getContext("2d");
@@ -409,9 +410,12 @@ clipActions.onclick = event => {
   if (event.target.dataset.action) editClip(event.target.dataset.action);
 };
 
+const neural = neuralPanel({ api, commit, projectId, stop: () => { if (ram.session || gpu.session) stop(); },
+  current: () => ({ layer: selectedLayer(), index: selectedIndex(), project, time }) });
 function refreshInspector() {
   const selection = selectedClip();
   updateClipActions(selection);
+  neural.update(selection.audio ? null : selection.clip, project.spec);
   sourceInspector.update(project, selection.clip?.assetId ?? selection.clip?.sourceInk?.assetId);
   inspector(inspectorDom, selectedLayer(), selectedIndex(), time, project.spec.meta.duration, project.fontWarnings, {
     field: (field, value) => void fieldPatch(selected, field, value),

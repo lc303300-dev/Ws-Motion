@@ -83,6 +83,7 @@ class Lighting(Record):
 
 
 class Scene3D(Record):
+    dlss5: bool = True
     name: str = Field(min_length=1, max_length=100)
     start: float = Field(ge=0)
     duration: float = Field(gt=0)

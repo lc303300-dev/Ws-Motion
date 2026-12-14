@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from motionforge.export.ffmpeg_pipe import frame_count
+from motionforge.export import dlss5
 from motionforge.studio.three import WEB, encode
 
 
@@ -49,6 +50,8 @@ def render_script(args):
     output.parent.mkdir(parents=True, exist_ok=True)
     plan = dict(width=args.width,height=args.height,fps=args.fps,duration=args.duration,
                 frames=max(1,frame_count(args.duration,args.fps)),alpha=output.suffix.lower()==".mov")
+    enabled = getattr(args, "dlss5", None)
+    plan.update(dlss5.settings(args.width, args.height, enabled, strict=enabled is True, announce=True))
     host = "127.0.0.1"
     token = "/" + uuid4().hex
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)

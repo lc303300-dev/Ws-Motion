@@ -1,0 +1,33 @@
+#nr-open { margin: 8px 14px 0; border-color: #395e5c; color:var(--accent); background:#1c3235; }
+#nr { width:min(1080px,96vw); max-height:94vh; padding:0; background:var(--panel); border:1px solid #425264; border-radius:13px; color:inherit; }
+#nr::backdrop { background:#060a10bc; }
+#nr header,#nr footer,.nr-actions,.nr-transport { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+#nr header,#nr footer { padding:14px 18px; border-bottom:1px solid var(--border); }
+#nr footer { border:0; border-top:1px solid var(--border); }
+#nr h2 { margin:0; font-size:16px; }
+#nr header span,#nr footer span { color:var(--muted); flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#nr footer span { text-align:right; }
+.nr-layout { display:grid; grid-template-columns:minmax(0,1fr) 276px; }
+.nr-preview,.nr-controls { padding:18px; min-width:0; }
+.nr-preview { background: #131920; display:flex; flex-direction:column; }
+.nr-view { background:#090e12; flex:1; position:relative; min-height:240px; border-radius:7px; overflow:hidden; }
+.nr-view canvas { width:100%; height:100%; position:absolute; object-fit:contain; }
+.nr-view span { position:absolute; top:10px; border-radius:5px; font-size:12px; padding:4px 9px; background:#081215bd; }
+.nr-before { left:10px; }
+.nr-after { right:10px; color:var(--accent); }
+#nr-placeholder { position:absolute; inset:0; display:grid; place-items:center; padding:18px; text-align:center; color:var(--muted); }
+#nr-status { color:var(--muted); overflow-wrap:anywhere; max-height:76px; overflow:auto; min-height:20px; }
+#nr-status[data-error="true"], #nr-cancel { color:var(--danger); }
+.nr-transport { margin-top:12px; }
+.nr-transport input { flex:1; min-width:70px; }
+#nr input { accent-color:var(--accent); padding:0; }
+#nr-full { margin-left:auto; color:var(--accent); }
+#nr-fields { border:0; margin:0; padding:0; }
+.nr-controls label { display:flex; align-items:center; justify-content:space-between; margin-bottom:11px; gap:8px; }
+.nr-controls select { width:136px; }
+#nr-sliders { border-top:1px solid var(--border); padding-top:14px; margin-top:14px; }
+#nr-sliders label { flex-wrap:wrap; gap:4px; }
+#nr-sliders output { color:var(--accent); font-variant-numeric:tabular-nums; }
+#nr-sliders input { width:100%; }
+.nr-controls small { color:var(--muted); font-size:12px; }
+@media(max-width:790px) { .nr-layout { grid-template-columns:1fr; } .nr-view { height:32vh; flex:none; } }
