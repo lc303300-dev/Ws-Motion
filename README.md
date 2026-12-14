@@ -6,6 +6,8 @@ MotionForge 在 Windows 上用 `spec.json` 驱动 Skia 渲染、Studio Lite 和�
 
 三维镜头可从 [Three.js 独立脚本或 Studio 三维工作室](THREE-STUDIO.md) 制作。运行 `python -m motionforge render-3d` 可直接输出 MP4 或透明 ProRes 4444 MOV。
 
+复杂程序化镜头另有 [Cinema 离线渲染与声音合成](CINEMA.md)。可用 `python -m motionforge cinema` 渲染 Python + GLSL 场景，支持深度景深、多次时空采样、嵌套场景和 GPU 粒子。
+
 ## 制作任务与版本管理
 
 将 `Ws-Motion` 选为 Agent 工作区。Agent 按 [落盘规范](AGENTS.md#制作文件落盘) 在 `tasks/<YYYYMMDD-HHMM-slug>/` 为每项制作建目录，将需求、工程、素材和交付收在同一个任务下，并更新本机台账 `tasks/TASKS.local.md`。

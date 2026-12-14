@@ -583,6 +583,8 @@ def handoff_command(args):
 def parser():
     app = argparse.ArgumentParser(prog="motionforge", description=__doc__)
     commands = app.add_subparsers(dest="command", required=True)
+    from motionforge.cinema import add_command
+    add_command(commands)
     three = commands.add_parser("render-3d", help="Render a custom local Three.js module directly to MP4 or MOV")
     three.add_argument("source", type=Path)
     three.add_argument("-o", "--output", type=Path, required=True)
