@@ -25,7 +25,7 @@ def point(matrix: Matrix, x: float, y: float) -> tuple[float, float]:
 def layer_matrix(layer: Layer, t: float) -> Matrix:
     transform = layer.transform
     x, y = value_at(transform.x, t), value_at(transform.y, t)
-    ax, ay = transform.anchor
+    ax, ay = value_at(transform.anchor, t)
     sx, sy = (component / 100 for component in value_at(transform.scale, t))
     theta = math.radians(value_at(transform.rotation, t))
     skew = math.tan(math.radians(value_at(transform.skew, t)))

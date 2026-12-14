@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>MotionForge Studio Lite</title>
   <link rel="stylesheet" href="/static/style.css?v=9">
+  <link rel="stylesheet" href="/static/neural.css?v=1">
 </head>
 <body>
   <header class="toolbar">
@@ -13,6 +14,7 @@
     <span id="project-name" class="project-name"></span>
     <span id="save-status" class="save-status" role="status">正在读取工程</span>
     <div class="spacer"></div>
+    <a class="toolbar-link" id="three-link" href="/3d">三维工作室</a>
     <a class="toolbar-link" id="reference-link" href="/references">动态参考</a>
     <a class="toolbar-link" id="settings-link" href="/settings">设置</a>
     <button id="undo" class="quiet" type="button" title="撤销 Ctrl+Z" disabled>撤销</button>
@@ -37,7 +39,7 @@
       <select id="resolution"><option value="native">项目分辨率</option><option value="720">720p（短边）</option><option value="1080">1080p（短边）</option><option value="1440">2K（短边 1440）</option><option value="2160">4K（短边 2160）</option></select>
       <label for="export-bitrate" data-export-for="mp4">比特率（Mbps）</label>
       <input id="export-bitrate" data-export-for="mp4" type="number" min="1" max="200" step="0.5" value="25" required>
-      <p class="minor" data-export-for="mov" hidden>ProRes 4444 · 包含 Alpha 通道</p>
+      <p class="minor" data-export-for="mov" hidden>ProRes 4444 · 保留 Alpha 通道。若有底图，请在底图属性中勾选「透明导出时隐藏此层」。</p>
       <label for="export-engine" data-export-for="aep" hidden>导出引擎</label>
       <select id="export-engine" data-export-for="aep" hidden>
         <option value="direct">Python 直写</option><option value="legacy">旧版（需要 After Effects）</option>
@@ -126,6 +128,7 @@
         <button type="button" data-action="raise" title="向上移动一层" aria-label="向上移动一层">↑</button>
         <button type="button" data-action="lower" title="向下移动一层" aria-label="向下移动一层">↓</button>
       </div>
+      <button type="button" hidden id="nr-open">AI 神经渲染</button>
       <div id="inspector-content" class="inspector-content"><p class="empty">选择图层或音轨查看属性。</p></div>
       <div id="font-notice" class="font-notice" role="status" hidden></div>
       <section id="source-properties" class="source-properties" aria-labelledby="media-heading" hidden>
@@ -170,6 +173,38 @@
       </div>
     </form>
   </dialog>
-  <script type="module" src="/static/js/app.js?v=15"></script>
+  <dialog id="nr" aria-labelledby="nr-heading">
+    <header><h2 id="nr-heading">AI 神经渲染</h2><span id="nr-name"></span><button id="nr-close">关闭</button></header>
+    <div class="nr-layout">
+      <section class="nr-preview">
+        <div class="nr-view">
+          <video id="nr-video" muted playsinline loop hidden></video>
+          <canvas id="nr-canvas"></canvas>
+          <span class="nr-before">原片</span><span class="nr-after">增强</span>
+          <div id="nr-placeholder">预览后拖动滑块，对比同一帧的原片与增强效果</div>
+        </div>
+        <div class="nr-transport"><button id="nr-play" disabled>播放</button>
+          <input type="range" min="0" max="100" value="50" id="nr-wipe" disabled aria-label="左右对比位置">
+          <button id="nr-center" disabled>居中</button></div>
+        <p id="nr-status" role="status"></p>
+        <div class="nr-actions"><button id="nr-frame">预览当前帧</button><button id="nr-clip">预览 3 秒</button>
+          <button id="nr-full">渲染整段源视频</button><button id="nr-cancel" hidden>取消渲染</button></div>
+      </section>
+      <section class="nr-controls">
+        <label>预设<select id="nr-preset"><option value="material">材质优先 · 单遍</option><option value="natural">自然写实</option><option value="cinema">电影质感</option>
+          <option value="detail">深度写实</option><option value="custom">自定义</option></select></label>
+        <fieldset id="nr-fields">
+          <label>渲染遍数<select id="nr-passes"><option>1</option><option>2</option><option>3</option><option>4</option></select></label>
+          <label>渲染配置<select id="nr-profile"><option value="b">B · 均衡</option><option value="a">A · 质感</option></select></label>
+          <label>风格<select id="nr-style"><option>0</option><option>1</option><option>2</option></select></label>
+          <label>光流质量<select id="nr-flow"><option value="High">高</option><option value="Medium">中</option><option value="Low">低</option></select></label>
+          <div id="nr-sliders"></div>
+        </fieldset>
+        <small>保留源尺寸、帧率与工程音轨。每遍沿用相同参数，最后混回原片。文字和图形在增强后合成。</small>
+      </section>
+    </div>
+    <footer><button hidden id="nr-restore">恢复原片</button><span>仅应用到所选图层，可撤销</span><button class="primary" id="nr-apply" disabled>应用整段</button></footer>
+  </dialog>
+  <script type="module" src="/static/js/app.js?v=22"></script>
 </body>
 </html>

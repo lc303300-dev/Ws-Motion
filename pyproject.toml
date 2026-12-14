@@ -24,9 +24,12 @@ dependencies = [
     "websockets==17.4",
 ]
 
+[project.optional-dependencies]
+cinema = ["moderngl==5.13.0", "scipy==1.17.1", "soundfile==0.14.0"]
+
 [tool.setuptools.packages.find]
 include = ["motionforge*"]
 
 [tool.setuptools.package-data]
 "motionforge.ae" = ["jsx/*.jsx"]
-"motionforge.studio" = ["web/*.html", "web/*.css", "web/js/*.js"]
+"motionforge.studio" = ["web/*.html", "web/*.css", "web/js/*.js", "web/vendor/three/LICENSE", "web/vendor/three/build/*.js", "web/vendor/three/examples/jsm/*/*.js"]

@@ -100,3 +100,18 @@ def trimmed_path(path, start, end, offset):
                 measure.nextContour()
     result.setFillType(path.getFillType())
     return result
+
+
+def morph(left, right, amount):
+    """Interpolate matching SVG contours in absolute cubic coordinates."""
+    def pair(p, q):
+        return " ".join(str(a + (b - a) * amount) for a, b in zip(p, q, strict=True))
+
+    commands = []
+    for a, b in zip(contours(left), contours(right), strict=True):
+        commands.append("M" + pair(a.start, b.start))
+        for c, d in zip(a.curves, b.curves, strict=True):
+            commands.append("C" + " ".join(pair(p, q) for p, q in zip(c, d, strict=True)))
+        if a.closed:
+            commands.append("Z")
+    return " ".join(commands)

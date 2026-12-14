@@ -103,7 +103,7 @@
         var f = segs[j][1], a = String(f.a), p = String(f.p);
         if (f.n === "elastic" && nEl === 1) {
           // each addProperty invalidates the references before it: names are kept as strings, the group fetched again
-          var base = prop.name, nA = base + " Amplitude", nP = base + " Period";
+          var base = prop.name + " " + path.join("."), nA = base + " Amplitude", nP = base + " Period";
           var sa = layer.property("ADBE Effect Parade").addProperty("ADBE Slider Control"); sa.name = nA; sa.property("ADBE Slider Control-0001").setValue(f.a);
           var sp = layer.property("ADBE Effect Parade").addProperty("ADBE Slider Control"); sp.name = nP; sp.property("ADBE Slider Control-0001").setValue(f.p);
           a = "effect(" + jsStr(nA) + ")(1)"; p = "effect(" + jsStr(nP) + ")(1)";
@@ -184,9 +184,13 @@
         "var s=Math.sqrt(1+k*k/2+Math.abs(k)*Math.sqrt(1+k*k/4)); [s*100,100/s];";
     }
     // CSS blur(σ) -> Gaussian Blur; mix-blend-mode -> blending mode
-    var BLEND = { "multiply": "MULTIPLY", "screen": "SCREEN", "overlay": "OVERLAY", "darken": "DARKEN", "lighten": "LIGHTEN", "color-dodge": "COLOR_DODGE",
-      "color-burn": "COLOR_BURN", "hard-light": "HARD_LIGHT", "soft-light": "SOFT_LIGHT", "difference": "DIFFERENCE", "exclusion": "EXCLUSION",
-      "hue": "HUE", "saturation": "SATURATION", "color": "COLOR", "luminosity": "LUMINOSITY" };
+    function blendMode(name) {
+      var key = name.toUpperCase().replace(/-/g, "_");
+      // Older AE scripting dictionaries spell this with a single T.
+      if (key === "SILHOUETTE_ALPHA" && BlendingMode[key] === undefined) key = "SILHOUETE_ALPHA";
+      if (BlendingMode[key] === undefined) throw Error("Unsupported AE blending mode: " + name);
+      return BlendingMode[key];
+    }
     var BLUR_K = 2.0; // After Effects Blurriness per CSS blur px (calibrated by verify)
     function effects(layer, L) {
       if (L.blur && anyOf(L.blur, function (v) { return v[0] > 0.05; })) {
@@ -194,7 +198,7 @@
         gb.property("ADBE Gaussian Blur 2-0003").setValue(0); // before apply(): a slider it may add invalidates gb
         apply(gb.property("ADBE Gaussian Blur 2-0001"), L.blur, function (v) { return v[0] * BLUR_K; });
       }
-      if (L.blend && BLEND[L.blend]) layer.blendingMode = BlendingMode[BLEND[L.blend]];
+      if (L.blend && L.blend !== "normal") layer.blendingMode = blendMode(L.blend);
       // a two-colour gradient: the shape's Gradient Fill (white -> black) is mapped onto the two colours by Tint
       if (L.grad) {
         var tn = layer.property("ADBE Effect Parade").addProperty("ADBE Tint");
@@ -399,7 +403,7 @@
       }
       if (D.alpha !== undefined && D.alpha < 1) {
         var opacity = layer.property("ADBE Transform Group").property("ADBE Opacity");
-        opacity.expression = "value*" + D.alpha + ";";
+        opacity.expression = (opacity.expression ? opacity.expression + "\nv" : "value") + "*" + D.alpha + ";";
       }
       layer.name = L.label || (txt || "text").substr(0, 40);
       if (L.textAnimator) motionTextAnimator(layer, L.textAnimator);
@@ -412,21 +416,19 @@
       return { an: an, sel: an.property("ADBE Text Selectors").addProperty("ADBE Text Selector"), props: an.property("ADBE Text Animator Properties") };
     }
     function motionTextAnimator(layer, S) {
-      var an = animator(layer, "MotionForge Stagger");
-      an.props.addProperty("ADBE Text Position 3D").setValue([S.offset[0], S.offset[1], 0]);
-      an.props.addProperty("ADBE Text Opacity").setValue(S.opacity);
-      var select = an.sel, advanced = select.property("ADBE Text Range Advanced");
-      advanced.property("ADBE Text Range Type2").setValue(S.by === "word" ? 3 : 2);
-      if (S.stagger <= 0) {
-        var strength = advanced.property("ADBE Text Selector Max Amount");
-        strength.setValuesAtTimes([S.start, S.start + S.duration], [100, 0]);
-      } else {
-        advanced.property("ADBE Text Range Shape").setValue(2); // Ramp Up
-        var width = Math.min(100, 100 * S.duration / (S.count * S.stagger));
-        select.property("ADBE Text Percent Start").setValue(0);
-        select.property("ADBE Text Percent End").setValue(width);
-        var offset = select.property("ADBE Text Percent Offset");
-        offset.setValuesAtTimes([S.start, S.start + S.duration + S.stagger * (S.count - 1)], [-width, 100]);
+      for (var i = 0; i < S.ranges.length; i++) {
+        var range = S.ranges[i], an = animator(layer, "MotionForge Stagger " + (i + 1));
+        an.props.addProperty("ADBE Text Position 3D").setValue([S.offset[0], S.offset[1], 0]);
+        an.props.addProperty("ADBE Text Opacity").setValue(S.opacity);
+        if (S.scale[0] !== 100 || S.scale[1] !== 100)
+          an.props.addProperty("ADBE Text Scale 3D").setValue([S.scale[0], S.scale[1], 100]);
+        if (S.rotation) an.props.addProperty("ADBE Text Rotation").setValue(S.rotation);
+        var select = an.sel, advanced = select.property("ADBE Text Range Advanced");
+        advanced.property("ADBE Text Range Type2").setValue(2); // characters excluding spaces
+        advanced.property("ADBE Text Range Units").setValue(2); // index
+        select.property("ADBE Text Index End").setValue(range.last);
+        select.property("ADBE Text Index Start").setValue(range.first);
+        apply(advanced.property("ADBE Text Selector Max Amount"), range.amount, scalarValue);
       }
     }
     function colourAnimator(layer, colors) {
@@ -688,7 +690,9 @@
       var fit = (L.t === "image" || L.t === "video") ? fitOf(L) : null;
       var masks = layer.property("ADBE Mask Parade");
       for (var m = 0; m < L.masks.length; m++) {
-        var spec = L.masks[m], data = spec.flat.slice(0);
+        var spec = L.masks[m];
+        if (spec.empty) { layer.enabled = false; return; }
+        var data = spec.flat.slice(0);
         if (fit) for (var k = 0; k < data.length; k += 2) {
           data[k] = (data[k] - fit.ox) / fit.sx;
           data[k + 1] = (data[k + 1] - fit.oy) / fit.sy;
@@ -696,32 +700,56 @@
         var shapes = subsOf(data, spec.structure);
         for (var j = 0; j < shapes.length; j++) {
           var mode = spec.inverted ? MaskMode.SUBTRACT : (!masks.numProperties ? MaskMode.ADD : MaskMode.INTERSECT);
+          if (spec.evenOdd && j) mode = MaskMode.DIFFERENCE;
           var item = masks.addProperty("ADBE Mask Atom");
           item.maskMode = mode;
           item.property("ADBE Mask Shape").setValue(shapes[j]);
         }
       }
     }
+    function scalarValue(v) { return v[0]; }
     function motionEffects(layer, L) {
       if (!L.motionEffects) return;
+      // Re-resolve after every apply: an elastic slider can invalidate the effect reference.
+      var idx, name;
+      function param(n) {
+        return layer.property("ADBE Effect Parade").property(idx).property(name + "-000" + n);
+      }
       for (var i = 0; i < L.motionEffects.length; i++) {
-        var e = L.motionEffects[i], group = layer.property("ADBE Effect Parade"), effect;
-        if (e.type === "ramp") {
-          effect = group.addProperty("ADBE Ramp");
-          effect.property("ADBE Ramp-0001").setValue(e.start);
-          effect.property("ADBE Ramp-0002").setValue(e.rgb);
-          effect.property("ADBE Ramp-0003").setValue(e.end);
-          effect.property("ADBE Ramp-0004").setValue(e.rgb2);
-          effect.property("ADBE Ramp-0008").setValue((1-e.opacity)*100);
+        var e = L.motionEffects[i], group = layer.property("ADBE Effect Parade");
+        if (e.type === "blur") name = "ADBE Gaussian Blur 2";
+        else if (e.type === "ramp") name = "ADBE Ramp";
+        else if (e.type === "tint") name = "ADBE Tint";
+        else if (e.type === "hue_saturation") name = "ADBE HUE SATURATION";
+        else name = "ADBE Drop Shadow";
+        if (!group.canAddProperty(name) && e.type === "blur" && group.canAddProperty("ADBE Gaussian Blur")) {
+          name = "ADBE Gaussian Blur";
+          log("  " + L.k + ": using legacy Gaussian Blur");
+        }
+        if (!group.canAddProperty(name)) throw Error(L.k + ": effect unavailable: " + name);
+        idx = group.addProperty(name).propertyIndex;
+        if (e.type === "blur") {
+          if (param(3)) param(3).setValue(0);
+          apply(param(1), e.radius, scalarValue);
+        } else if (e.type === "ramp") {
+          param(1).setValue(e.start);
+          param(2).setValue(e.rgb);
+          param(3).setValue(e.end);
+          param(4).setValue(e.rgb2);
+          apply(param(8), e.opacity, function (v) { return (1-v[0])*100; });
         } else if (e.type === "tint") {
-          effect = group.addProperty("ADBE Tint");
-          effect.property("ADBE Tint-0001").setValue(e.rgb);
-          effect.property("ADBE Tint-0002").setValue(e.rgb);
-          effect.property("ADBE Tint-0003").setValue(e.opacity*100);
+          param(1).setValue(e.rgb);
+          param(2).setValue(e.rgb);
+          apply(param(3), e.opacity, function (v) { return v[0]*100; });
         } else if (e.type === "hue_saturation") {
-          effect = group.addProperty("ADBE HUE SATURATION");
-          effect.property("ADBE HUE SATURATION-0002").setValue(e.hue);
-          effect.property("ADBE HUE SATURATION-0003").setValue(e.saturation*100);
+          apply(param(2), e.hue, scalarValue);
+          apply(param(3), e.saturation, scalarValue);
+        } else {
+          param(1).setValue(e.rgb);
+          apply(param(2), e.opacity, function (v) { return v[0]*255; });
+          apply(param(3), e.angle, scalarValue);
+          apply(param(4), e.distance, scalarValue);
+          apply(param(5), e.radius, scalarValue);
         }
       }
     }
@@ -729,9 +757,28 @@
       if (!duration) return;
       var rate = L.rate === undefined ? 1 : L.rate, t0 = L.inF / FPS, inMedia = L.mediaStart || 0;
       var end = Math.max(0, duration - (sourceFps ? 1 / sourceFps : 1 / FPS));
+      if (rate < 0 && !inMedia) inMedia = end;
+      if (L.reverseTrim) inMedia += L.reverseTrim * rate;
       layer.timeRemapEnabled = true;
-      layer.property("ADBE Time Remapping").expression = "var m=Math.max(0," + inMedia + " + (time-" + t0 + ")*" + rate + ");\n" +
-        (L.loop ? "m % " + duration : "Math.min(m," + end + ")") + ";";
+      var remap = layer.property("ADBE Time Remapping");
+      var prefix = "var m=" + inMedia + " + (time-" + t0 + ")*" + rate + ";\n";
+      if (L.timeRemap) {
+        // Seed real keys first. Removing the last default key can disable remapping.
+        var wanted = [], j, k;
+        for (j = 0; j < L.timeRemap.k.length; j++) {
+          wanted.push(L.timeRemap.k[j][0] / FPS);
+          remap.setValueAtTime(wanted[j], L.timeRemap.k[j][1][0]);
+        }
+        for (j = remap.numKeys; j > 0; j--) {
+          for (k = 0; k < wanted.length; k++) if (Math.abs(remap.keyTime(j)-wanted[k]) < 1e-6) break;
+          if (k === wanted.length) remap.removeKey(j);
+        }
+        apply(remap, L.timeRemap, scalarValue);
+        remap = layer.property("ADBE Time Remapping");
+        prefix = remap.expression ? remap.expression + "\nvar m=v;\n" : "var m=value;\n";
+      }
+      remap.expression = prefix +
+        (L.loop ? "m-Math.floor(m/" + duration + ")*" + duration : "Math.max(0,Math.min(m," + end + "))") + ";";
       layer.inPoint = t0;
       layer.outPoint = L.outF / FPS;
     }
@@ -818,7 +865,9 @@
           else if (L.t === "still") { var ly = comp.layers.add(importFile(L.src, { folder: fImages, name: L.assetName })); var m = L.scaleMul; transform(ly, L, [m, m], [-L.offset[0] / m, -L.offset[1] / m]); effects(ly, L); outL = [{ l: ly }]; }
           else if (L.t === "image") outL = [{ l: footageLayer(comp, L, importFile(L.src, { folder: fImages, name: L.assetName })) }];
           else if (L.t === "video") {
-            var vl = footageLayer(comp, L, importFile(L.src, { folder: fVideo, name: L.assetName }));
+            var videoItem = importFile(L.src, { folder: fVideo, name: L.assetName });
+            if (L.straightAlpha && videoItem.mainSource.hasAlpha) videoItem.mainSource.alphaMode = AlphaMode.STRAIGHT;
+            var vl = footageLayer(comp, L, videoItem);
             remapTime(vl, L, L.sourceDuration || vl.source.duration, L.sourceFps);
             if (vl.hasAudio) {
               if (L.muted || !L.audio) vl.audioEnabled = false;
@@ -835,7 +884,7 @@
             effects(pl, L);
             if (L.inF !== null && L.inF !== undefined) pl.inPoint = Math.max(0, L.inF / FPS);
             if (L.outF !== null && L.outF !== undefined) pl.outPoint = Math.min(dur, L.outF / FPS);
-            if (L.loop || L.mediaStart || (L.rate !== undefined && L.rate !== 1)) remapTime(pl, L, pl.source.duration, FPS);
+            if (L.timeRemap || L.loop || L.mediaStart || (L.rate !== undefined && L.rate !== 1)) remapTime(pl, L, pl.source.duration, FPS);
             pl.name = META[L.cid].label;
             outL = [{ l: pl, trimmed: true }];
           }
@@ -853,8 +902,13 @@
               lay.outPoint = L.outF === undefined ? dur : Math.min(dur, L.outF / FPS);
             }
             if (!outL[u].innerParent) {
-              motionMasks(lay, L);
-              motionEffects(lay, L);
+              try {
+                motionMasks(lay, L);
+                motionEffects(lay, L);
+              } catch (errFX) {
+                failed++;
+                log("  " + meta.cid + ": masks/effects " + L.k + " -> " + errFX.toString());
+              }
             }
             if (L.enabled === false) lay.enabled = false;
             if (L.shy) lay.shy = true;

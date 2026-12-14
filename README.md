@@ -2,6 +2,12 @@
 
 MotionForge 在 Windows 上用 `spec.json` 驱动 Skia 渲染、Studio Lite 和原生 After Effects 工程。项目使用 Python 3.11、FFmpeg 和浏览器原生模块，画布渲染、编码和验帧均在本地运行。
 
+编写关键帧前可查阅[动画字段、预览模式与 AE 导出方式](ANIMATION-SUPPORT.md)。
+
+三维镜头可从 [Three.js 独立脚本或 Studio 三维工作室](THREE-STUDIO.md) 制作。运行 `python -m motionforge render-3d` 可直接输出 MP4 或透明 ProRes 4444 MOV。
+
+复杂程序化镜头另有 [Cinema 离线渲染与声音合成](CINEMA.md)。可用 `python -m motionforge cinema` 渲染 Python + GLSL 场景，支持深度景深、多次时空采样、嵌套场景和 GPU 粒子。
+
 ## 制作任务与版本管理
 
 将 `Ws-Motion` 选为 Agent 工作区。Agent 按 [落盘规范](AGENTS.md#制作文件落盘) 在 `tasks/<YYYYMMDD-HHMM-slug>/` 为每项制作建目录，将需求、工程、素材和交付收在同一个任务下，并更新本机台账 `tasks/TASKS.local.md`。
@@ -134,10 +140,9 @@ AE 脚本模式在空闲的独立本机 After Effects 进程中启动。默认�
 ```powershell
 $task = 'tasks/golden'
 & $py -m motionforge inspire --query '建筑 地产 室内 镜头 横移' --dynamic --top 4 --json "$task/02-work/动态参考候选.json"
-& $py -m motionforge dsh-check
 ```
 
-观看后在任务 brief 记下可复查的案例时间段与实际借鉴点。DSH 检查用于确认外部工作进程能运行 headless profile；默认探测 `headless`，Desktop 的 `desktop` profile 由 Electron 独占、不能从 CLI 进程探测（脚本会返回对应提示）。`dsh-check --smoke` 可另行验证已配置模型的实际应答，制作时记录实际分工。
+观看后在任务 brief 记下可复查的案例时间段与实际借鉴点。Codex 可通过全局 OAR MCP 委派独立任务给 DSH，安装与验收见 [OAR 部署手册](OAR-DEPLOYMENT.md)。
 
 ### 逐画板底图
 

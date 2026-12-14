@@ -134,10 +134,14 @@ class TextShaper:
         self.layouts = {}
 
     def layout(self, layer):
+        # Sampled layers are short-lived. Keep a strong identity guard against id reuse.
         key = id(layer)
-        if key not in self.layouts:
-            self.layouts[key] = self._layout(layer)
-        return self.layouts[key]
+        cached = self.layouts.get(key)
+        if cached is None or cached[0] is not layer:
+            if len(self.layouts) >= 512:
+                self.layouts.pop(next(iter(self.layouts)))
+            self.layouts[key] = (layer, self._layout(layer))
+        return self.layouts[key][1]
 
     def _layout(self, layer):
         positioned = layer.source_positions

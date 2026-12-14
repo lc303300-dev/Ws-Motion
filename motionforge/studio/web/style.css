@@ -186,6 +186,8 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, input:focus-
 .layer-name { font-size: 14px; margin: 0 0 14px; font-weight: 650; }
 .properties { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px 9px; }
 .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; color: var(--muted); font-size: 11px; }
+.alpha-exclude { grid-column: 1 / -1; display: flex; gap: 6px; align-items: center; font-size: 12px; }
+.alpha-exclude input { margin: 0; accent-color: var(--accent); }
 .field input, .field textarea { width: 100%; min-width: 0; color: #e7eded; padding: 6px; }
 .wide { grid-column: 1 / -1; }
 .field textarea { resize: vertical; min-height: 64px; }

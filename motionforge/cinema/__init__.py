@@ -1,0 +1,31 @@
+"""Optional offline GL film renderer. Keep GPU imports out of ordinary Studio sessions."""
+from pathlib import Path
+
+
+def add_command(commands):
+    from motionforge.export.dlss5 import add_switch
+    parser = commands.add_parser("cinema", help="Render a trusted Python/GL scene to an offline video plate")
+    add_switch(parser)
+    parser.add_argument("source", type=Path)
+    parser.add_argument("-o", "--output", type=Path, required=True)
+    parser.add_argument("--width", type=int, default=1920)
+    parser.add_argument("--height", type=int, default=1080)
+    parser.add_argument("--duration", type=float, required=True)
+    parser.add_argument("--start", type=float, default=0)
+    parser.add_argument("--fps", type=int, default=60)
+    parser.add_argument("--samples", type=int, default=4)
+    parser.add_argument("--shutter", type=float, default=.46)
+    parser.add_argument("--codec", choices=["libx264", "h264_nvenc"], default="libx264")
+    parser.add_argument("--replace", action="store_true")
+    parser.set_defaults(handler=run)
+
+
+def run(args):
+    try:
+        from .render import render
+    except ModuleNotFoundError as exc:
+        if exc.name not in {"moderngl", "glcontext"}:
+            raise
+        raise RuntimeError('Install the cinema extra with python -m pip install -e ".[cinema]"') from exc
+    render(args)
+    return 0

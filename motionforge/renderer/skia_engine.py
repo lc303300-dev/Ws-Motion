@@ -8,12 +8,14 @@ from pathlib import Path
 
 import skia
 
+from motionforge.core.animation import animation_end, curves, needs_sampling, sample_content, source_time, tracks
 from motionforge.core.font_registry import FontRegistry
 from motionforge.core.media_video import VideoClip, probe_video_size
 from motionforge.core.paths import skia_path
 from motionforge.core.text_shaper import TextShaper, blob_for, ink_bounds
 from motionforge.core.timeline import evaluate
-from motionforge.renderer.fx import color, image_filter, overlay
+from motionforge.renderer.blend import blend_canvas
+from motionforge.renderer.fx import color, image_filter, overlay, sample_effect
 from motionforge.renderer.hit_test import hit_box
 from motionforge.renderer.layer_drawers import SAMPLING, draw_media, draw_shape, draw_text
 from motionforge.schema.project import Keys, Project, resolve_asset
@@ -57,6 +59,7 @@ class Renderer:
         self._current_target_edge = None
         self.filtered_images = {}
         self.filters = {}
+        self.sample_ids = {id(l) for c in project.compositions.values() for l in c.layers if needs_sampling(l)}
         self.buffers = {}
         self.static_prefix = {}
         self.playback_plates = OrderedDict()
@@ -80,6 +83,7 @@ class Renderer:
         if self.project.assets != project.assets:
             self.close()
             self.images.clear()
+            self.source_video_sizes.clear()
             self.scaled_images.clear()
             self.filtered_images.clear()
         if self.project.meta.renderCanvas != project.meta.renderCanvas:
@@ -90,6 +94,8 @@ class Renderer:
             self.registry = FontRegistry(project, self.root)
             self.shaper = TextShaper(self.registry)
         self.filters.clear()
+        self.sample_ids = {id(l) for c in project.compositions.values() for l in c.layers if needs_sampling(l)}
+        self.shaper.layouts.clear()
         self.static_prefix.clear()
         self.playback_plates.clear()
         self.tail_start = self._still_tail()
@@ -171,11 +177,10 @@ class Renderer:
     def _static_layers(comp):
         parents = set()
         for index, layer in enumerate(comp.layers):
-            xf = layer.transform
-            if (layer.type in {"video", "precomp"} or layer.textAnimator is not None or layer.shimmer is not None
-                    or layer.trim is not None or layer.start != 0 or (layer.out or comp.duration) < comp.duration
-                    or layer.parent is not None and layer.parent not in parents
-                    or any(isinstance(k, Keys) for k in (xf.x, xf.y, xf.scale, xf.rotation, xf.opacity, xf.skew))):
+            if (layer.blend == "dancing-dissolve" or layer.type in {"video", "precomp"}
+                    or layer.textAnimator or next(curves(layer), None) is not None
+                    or layer.start != 0 or (layer.out or comp.duration) < comp.duration
+                    or layer.parent is not None and layer.parent not in parents):
                 return index
             parents.add(layer.id)
         return len(comp.layers)
@@ -189,7 +194,7 @@ class Renderer:
         if tail and key in self.tail_frames:
             return self.tail_frames[key]
         if tail:
-            # Always render the window's own start frame. Rendering each t in the
+            # Always render the first known static time. Rendering each t in the
             # hold gives visually identical but not bit-identical pixels, and with
             # the export split across processes every block would anchor on its own
             # first frame - which shows up as a jump at each block boundary.
@@ -222,41 +227,26 @@ class Renderer:
         return bytearray(out.tobytes())
 
     def _still_tail(self):
-        """Time from which the frame no longer changes, or None if it never settles.
-
-        `meta.stillWindows` is the project's explicit declaration of its closing
-        hold, so trust it first. Re-rendering frames that are visually identical
-        reintroduces sub-pixel AA noise (~800 px off by >8 per frame), which made
-        the delivery fail its own anti-jitter check.
-        """
-        comp = self.project.compositions["main"]
+        """Verification windows must never change the rendered frames."""
         if self.preview:
             return None
-        closing_holds = [start for start, end in self.project.meta.stillWindows if end >= comp.duration]
-        if closing_holds:
-            return min(closing_holds)
+        comp = self.project.compositions["main"]
         time = 0.0
         for layer in comp.layers:
-            if layer.type in {"video", "precomp"}:
-                end = layer.out if layer.out is not None else comp.duration
-                if end >= comp.duration - 1e-6:
+            end = animation_end(layer)
+            if layer.blend == "dancing-dissolve" or end is None:
+                if layer.out is None or layer.out >= comp.duration:
                     return None
-            if layer.textAnimator or layer.shimmer or layer.trim:
-                if (layer.out if layer.out is not None else comp.duration) >= comp.duration - 1e-6:
-                    return None
-            xf = layer.transform
-            time = max(time, layer.start)
+            else:
+                time = max(time, end)
             if layer.out is not None and layer.out < comp.duration:
                 time = max(time, layer.out)
-            for field in (xf.x, xf.y, xf.scale, xf.rotation, xf.opacity, xf.skew):
-                if isinstance(field, Keys):
-                    if field.loop:
-                        return None
-                    time = max(time, field.k[-1].t)
         return min(time, comp.duration)
 
     def opaque_plate_covers(self, t, scale):
         comp = self.project.compositions["main"]
+        if any(layer.blend != "normal" for layer in comp.layers):
+            return False
         width, height = self.size(scale)
         if width * comp.height != height * comp.width:
             return False
@@ -319,15 +309,16 @@ class Renderer:
     def _playback_composition(self, canvas, cid, comp, t, width, height):
         def settled_image(state):
             layer = state.layer
-            if layer.type != "image" or layer.parent is not None or layer.effects or layer.masks:
+            if layer.type != "image" or layer.parent is not None or layer.effects or layer.masks or layer.blend != "normal":
                 return False
             xf = layer.transform
             return not any(isinstance(value, Keys) and len(value.k) > 1 and (
                 value.k[0].t < t < value.k[-1].t or value.loop and t > value.k[-1].t
-            ) for value in (xf.x, xf.y, xf.scale, xf.rotation, xf.opacity, xf.skew))
+            ) for _, value in tracks(xf))
 
         # Bake adjacent settled image layers into a transparent preview-sized plate.
-        states = (state for state in evaluate(comp, t) if state.opacity > 0 and state.layer.type != "null")
+        states = (state for state in evaluate(comp, t) if state.layer.type != "null"
+                  and (state.opacity > 0 or state.layer.blend.startswith("stencil-")))
         for settled, group in groupby(states, key=settled_image):
             layers = list(group)
             if not settled or len(layers) < 2:
@@ -350,39 +341,50 @@ class Renderer:
                 canvas.resetMatrix()
                 canvas.drawImage(image, 0, 0)
 
-    def _composition(self, canvas, cid, comp, t, boxes, instance, *, skip=0, states=None):
+    def _composition(self, target, cid, comp, t, boxes, instance, *, skip=0, states=None):
         skipped = {layer.id for layer in comp.layers[:skip]}
         for state in evaluate(comp, t) if states is None else states:
             layer = state.layer
             if layer.type == "null" or layer.id in skipped:
                 continue
-            if self.playback and boxes is None and state.opacity <= 0:
+            invisible = state.opacity <= 0 and not layer.blend.startswith("stencil-")
+            if self.playback and boxes is None and invisible:
                 continue
+            cache_id = id(layer)
+            if cache_id in self.sample_ids:
+                layer = sample_content(layer, t)
             bounds, content = self._content(layer, comp, t, (*instance, layer.id))
             if boxes is not None:
                 boxes.append(hit_box(state, bounds, cid))
-            if state.opacity <= 0:
+            if invisible:
                 continue
-            with saved(canvas):
+            with blend_canvas(target, layer.blend, int(t * self.project.meta.fps)) as canvas:
                 canvas.concat(matrix_to_skia(state.matrix))
                 for mask in layer.masks:
                     operation = skia.ClipOp.kDifference if mask.inverted else skia.ClipOp.kIntersect
                     canvas.clipPath(skia_path(mask.path), operation, True)
                 effects = layer.effects
+                animated = any(e.tracks for e in effects)
                 has_fill = any(effect.type in {"tint", "ramp"} for effect in effects)
-                if id(layer) not in self.filters:
-                    self.filters[id(layer)] = image_filter(effects)
-                image_effect = self.filters[id(layer)]
-                if layer.type == "image" and image_effect is not None and not layer.masks:
+                if animated:
+                    effects = [sample_effect(e, t) for e in effects]
+                    image_effect = image_filter(effects)
+                else:
+                    if cache_id not in self.filters:
+                        self.filters[cache_id] = image_filter(effects)
+                    image_effect = self.filters[cache_id]
+                if not animated and layer.type == "image" and image_effect is not None and not layer.masks:
                     canvas.drawImage(*self._filtered_image(layer, bounds, content, image_effect),
                                      paint=skia.Paint(Alphaf=state.opacity))
                     continue
                 layered = state.opacity < 0.999999 or image_effect is not None or has_fill
                 layer_bounds = None if layer.collapse else skia.Rect.MakeLTRB(*bounds)
-                if layer.type == "text" and layer.textAnimator:
+                if layer.type == "text" and layer.textAnimator and layer_bounds is not None:
                     offset = layer.textAnimator.initial
                     layer_bounds.outset(abs(offset.x) * layer.glyphScale[0] + 2,
                                         abs(offset.y) * layer.glyphScale[1] + 2)
+                    if offset.rotation or offset.scale != (100, 100):
+                        layer_bounds = None
                 if layered:
                     paint = skia.Paint(Alphaf=state.opacity)
                     if image_effect is not None:
@@ -433,13 +435,7 @@ class Renderer:
                 image, original = self.preview_image(layer.assetId, self._current_target_edge)
             else:
                 clip = self.clip(layer, layer_path)
-                local_time = max(0, layer.mediaStart + (t - layer.start) * layer.playbackRate)
-                if clip.duration:
-                    if layer.loop:
-                        local_time %= clip.duration
-                    else:
-                        local_time = min(local_time, max(0, clip.duration - 1 / clip.rate))
-                image = clip.at(local_time)
+                image = clip.at(source_time(layer, t, clip.duration, clip.rate))
                 original = (image.width(), image.height())
                 if layer.assetId in self.proxy_paths:
                     if layer.assetId not in self.source_video_sizes:
@@ -474,15 +470,19 @@ class Renderer:
             l, top, r, bottom = layout.bounds
             return (l * sx, top * sy, r * sx, bottom * sy), lambda canvas: draw_text(canvas, layer, layout, t)
         sub = self.project.compositions[layer.compId]
-        local_time = max(0, layer.mediaStart + (t - layer.start) * layer.playbackRate)
-        if layer.loop:
-            local_time %= sub.duration
+        local_time = source_time(layer, t, sub.duration, self.project.meta.fps)
 
         def draw(canvas):
             if not layer.collapse:
                 canvas.clipRect(skia.Rect.MakeWH(sub.width, sub.height), True)
             if local_time < sub.duration:
-                self._composition(canvas, layer.compId, sub, local_time, None, layer_path)
+                if any(child.blend != "normal" for child in sub.layers) and not layer.collapse:
+                    # A precomp has its own backdrop; a stencil must not punch through its parent.
+                    plate = skia.Surface(sub.width, sub.height)
+                    self._composition(plate.getCanvas(), layer.compId, sub, local_time, None, layer_path)
+                    canvas.drawImage(plate.makeImageSnapshot(), 0, 0, SAMPLING)
+                else:
+                    self._composition(canvas, layer.compId, sub, local_time, None, layer_path)
 
         return (0, 0, sub.width, sub.height), draw
 
@@ -518,6 +518,8 @@ class Renderer:
         layer = next((item for item in comp.layers if item.id == layer_id), None)
         if layer is None:
             raise KeyError(layer_id)
+        if needs_sampling(layer) or any(e.tracks for e in layer.effects):
+            raise ValueError("Animated content requires per-frame Skia rendering")
         if layer.type == "text" and not (layer.sourceInk and layer.source_positions and not layer.textAnimator and not layer.shimmer):
             layout = self.shaper.layout(layer)
             sx_g, sy_g = layer.glyphScale
@@ -581,6 +583,8 @@ class Renderer:
             raise KeyError(layer_id)
         if layer.type != "text":
             raise ValueError(f"{layer_id} is not a text layer")
+        if needs_sampling(layer) or any(e.tracks for e in layer.effects):
+            raise ValueError("Animated content requires per-frame Skia rendering")
         layout = self.shaper.layout(layer)
         gx, gy = layer.glyphScale
         l, top, r, bottom = layout.bounds
@@ -642,6 +646,7 @@ class Renderer:
 
                 self._draw_with_effects(canvas, layer, s_bounds, draw_block)
             blocks_meta.append({
+                "pivot": [(s_bounds[0] + s_bounds[2]) / 2, grouped[block_id][0].y * gy],
                 "block": block_id, "x": dx0, "y": dy0, "w": dx1 - dx0, "h": dy1 - dy0,
                 "sx": ax, "sy": ay, "sw": pw, "sh": ph,
             })

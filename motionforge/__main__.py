@@ -11,7 +11,7 @@ from pathlib import Path
 from motionforge.core.canvas import LONG_EDGE, plan as canvas_plan
 from motionforge.export.ffmpeg_pipe import render_project
 from motionforge.export.verify import verify
-from motionforge.io import project_delivery_directory
+from motionforge.io import is_golden_fixture, project_delivery_directory
 from motionforge.renderer.skia_engine import Renderer
 from motionforge.schema import load_project
 
@@ -26,6 +26,12 @@ def report(value, destination=None):
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text(rendered + "\n", encoding="utf-8")
     print(rendered)
+
+
+def render_three_command(args):
+    from motionforge.export.three import render_script
+    report(render_script(args))
+    return 0
 
 
 def render_command(args):
@@ -55,6 +61,25 @@ def snapshot_command(args):
     return 0
 
 
+def _schema_changed():
+    # MCP reloads this CLI module but existing model classes in the renderer
+    # still belong to the previous schema. Never mix those class identities.
+    from motionforge import schema
+    if __name__ == "__main__":
+        return False
+    folder = Path(schema.__file__).parent
+    stamp = tuple(sorted((file.name, file.stat().st_mtime_ns) for file in folder.glob("*.py")))
+    return stamp != getattr(schema, "SOURCE_STAMP", None)
+
+
+def _fresh_cli(*arguments):
+    result = subprocess.run([sys.executable, "-X", "utf8", "-m", "motionforge", *arguments],
+                            cwd=Path(__file__).resolve().parents[1], capture_output=True, encoding="utf-8")
+    if not result.stdout.strip():
+        raise ValueError(result.stderr.strip() or "MotionForge CLI returned no result")
+    return json.loads(result.stdout)
+
+
 def render_contact_sheet(
     location: Path,
     *,
@@ -67,6 +92,13 @@ def render_contact_sheet(
     from PIL import Image, ImageDraw
 
     path = spec_path(location)
+    if _schema_changed():
+        args = ["contact-sheet", str(path), "--count", str(count), "--columns", str(columns), "--scale", str(scale)]
+        if output is not None:
+            args.extend(["-o", str(output.resolve())])
+        if times:
+            args.extend(["--times", *map(str, times)])
+        return _fresh_cli(*args)
     project = load_project(path)
     duration = project.meta.duration
     fps = project.meta.fps
@@ -137,6 +169,8 @@ def contact_sheet_command(args):
 
 def validate_project(location: Path):
     path = spec_path(location)
+    if _schema_changed():
+        return _fresh_cli("validate", str(path))
     project = load_project(path)
     from motionforge.core.font_registry import FontRegistry
     from motionforge.schema.project import resolve_asset
@@ -146,6 +180,12 @@ def validate_project(location: Path):
             resolve_asset(path.parent, asset.src)
         except (OSError, ValueError) as error:
             raise ValueError(f"assets.{key}.src ({path.parent / asset.src}): {error}") from error
+    for key in {obj.model for scene in project.scenes3d.values() for obj in scene.objects if obj.model}:
+        import hashlib
+        model = resolve_asset(path.parent, f"assets/three/models/{key}.glb")
+        with model.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != key:
+                raise ValueError(f"scenes3d: GLB content changed: {model}")
     warnings = FontRegistry(project, path.parent).warnings()
     render = project.meta.renderCanvas
     # Odd sides break MP4/WebM encoders outright; a different long edge is only a preference.
@@ -297,7 +337,7 @@ def _wait_health(port, timeout=6.0, process=None, previous_pid=None):
     return None
 
 
-def resolve_studio_target(project=None):
+def resolve_studio_target(project=None, *, for_test=False):
     from motionforge.studio.server import TASKS, task_projects
 
     projects_map = task_projects(TASKS)
@@ -311,10 +351,16 @@ def resolve_studio_target(project=None):
             target = projects_map[default_key]
         else:
             target = (TASKS / "_template/project/spec.json").resolve()
+    elif str(project).casefold() == "golden":
+        target = TASKS / "golden/project/spec.json"
     elif isinstance(project, str) and project in projects_map:
         target = projects_map[project]
     else:
         target = spec_path(Path(project)).resolve()
+    if is_golden_fixture(target, TASKS):
+        if not for_test:
+            raise ValueError("黄金样例仅供 Agent 回归测试，不能在 Studio 中打开。")
+        return target, "golden", TASKS
     project_id = next((k for k, v in projects_map.items() if v == target), ".")
     return target, project_id, TASKS
 
@@ -524,59 +570,6 @@ def backgrounds_command(args):
     return 0
 
 
-def dsh_check_command(args):
-    if sys.platform == "darwin":
-        install = Path(os.environ.get("DSH_HARNESS_DIR", "/Applications/DSH NEXT.app"))
-        binary = install / "Contents/MacOS/DSH NEXT"
-        cli = install / "Contents/Resources/app.asar/lib/desktop-cli.js"
-    else:
-        install = Path(os.environ.get("DSH_HARNESS_DIR", "C:/Program Files/DSH NEXT"))
-        binary = install / "DSH NEXT.exe"
-        cli = install / "resources/app.asar/lib/desktop-cli.js"
-    if not binary.is_file():
-        raise ValueError("找不到 DSH NEXT，可用 DSH_HARNESS_DIR 指定安装目录")
-    command = [str(binary), "--expose-internals", str(cli), "--profile", args.profile]
-    env = {**os.environ, "ELECTRON_RUN_AS_NODE": "1", "OPENMOTION_TELEMETRY": "0"}
-    options = {"env": env, "capture_output": True, "encoding": "utf-8", "errors": "replace"}
-    if os.name == "nt":
-        options["creationflags"] = subprocess.CREATE_NO_WINDOW
-    checked = subprocess.run([*command, "--help"], timeout=25, **options)
-    available = checked.returncode == 0 and "--json" in checked.stdout and "--permission-mode" in checked.stdout
-    result = {"profile": args.profile, "headlessAvailable": available, "exitCode": checked.returncode}
-    if not available and checked.returncode != 0:
-        detail = (checked.stderr or "").strip().splitlines()
-        if detail:
-            result["error"] = detail[0]
-        if args.profile == "desktop":
-            result["hint"] = (
-                "The desktop profile is managed exclusively by the Electron application and cannot be "
-                "probed from a CLI process. Use --profile headless."
-            )
-    if available and args.smoke:
-        provider, separator, model = args.model.partition(":")
-        if not separator or not provider or not model:
-            raise ValueError("--model expects provider:model")
-        cache = Path(__file__).resolve().parents[1] / "tasks/_cache"
-        cache.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=cache, suffix=".yml", delete=False, mode="w", encoding="utf-8") as overlay:
-            path = Path(overlay.name)
-            json.dump([{"id": "agent-default-model", "name": "@deepseek-ai/dsh-agent-default-model",
-                        "config": {"provider": provider, "model": model}}], overlay)
-        try:
-            smoke = subprocess.run([*command, "--patch", str(path), "--json", "--permission-mode", "read-only",
-                                    "--approval-policy", "never", "-"], cwd=cache, timeout=35, **options,
-                                   input="Reply only with MOTIONFORGE_DSH_OK. Do not call tools.\n")
-            final = next((json.loads(line) for line in reversed(smoke.stdout.splitlines())
-                          if line.startswith('{"type":"final"')), {})
-            passed = smoke.returncode == 0 and final.get("text", "").strip() == "MOTIONFORGE_DSH_OK"
-            result.update(model=args.model, smokePassed=passed, exitCode=smoke.returncode,
-                          errorCode=final.get("reason", {}).get("error", {}).get("code"))
-        except subprocess.TimeoutExpired:
-            result.update(model=args.model, smokePassed=False, errorCode="timeout")
-        finally:
-            path.unlink(missing_ok=True)
-    report(result)
-    return int(not (available and result.get("smokePassed", True)))
 
 
 def handoff_command(args):
@@ -590,6 +583,22 @@ def handoff_command(args):
 def parser():
     app = argparse.ArgumentParser(prog="motionforge", description=__doc__)
     commands = app.add_subparsers(dest="command", required=True)
+    from motionforge.cinema import add_command
+    add_command(commands)
+    three = commands.add_parser("render-3d", help="Render a custom local Three.js module directly to MP4 or MOV")
+    from motionforge.export.dlss5 import add_switch
+    add_switch(three)
+    three.add_argument("source", type=Path)
+    three.add_argument("-o", "--output", type=Path, required=True)
+    three.add_argument("--assets", type=Path, help="Local resources exposed under ./assets/")
+    three.add_argument("--width", type=int, default=2560)
+    three.add_argument("--height", type=int, default=1440)
+    three.add_argument("--fps", type=float, default=30)
+    three.add_argument("--duration", type=float, default=6)
+    three.add_argument("--browser", type=Path)
+    three.add_argument("--software", action="store_true", help="Force SwiftShader software rendering")
+    three.add_argument("--replace", action="store_true", help="Replace an existing output after validation")
+    three.set_defaults(handler=render_three_command)
     resume = commands.add_parser("handoff", help="Find a task by project name and read its handoff context")
     resume.add_argument("project", help="Project name, alias, or task ID")
     resume.set_defaults(handler=handoff_command)
@@ -688,13 +697,6 @@ def parser():
     backgrounds.add_argument("--wait", type=int, default=600, help="Time budget in seconds")
     backgrounds.set_defaults(handler=backgrounds_command)
 
-    dsh = commands.add_parser("dsh-check", help="Check the installed external DSH headless profile")
-    dsh.add_argument("--profile", default="headless",
-                     help="DSH profile to probe; must be a CLI profile (headless, acp, web). "
-                          "The desktop profile is managed exclusively by the Electron application")
-    dsh.add_argument("--smoke", action="store_true", help="Send a fixed read-only prompt through the configured model")
-    dsh.add_argument("--model", default="workbuddy-ai:deepseek-v4.1-flash", help="Provider and model for the smoke test")
-    dsh.set_defaults(handler=dsh_check_command)
     return app
 
 

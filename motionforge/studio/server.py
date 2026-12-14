@@ -31,6 +31,7 @@ from starlette.responses import FileResponse, Response
 from starlette.staticfiles import StaticFiles
 
 from motionforge.ae.runner import ae_export_supported, ensure_ae_idle, resolve_ae
+from motionforge.core.animation import needs_sampling
 from motionforge.core.font_registry import FontRegistry
 from motionforge.core import media_video as _media_video
 if not hasattr(_media_video, "generate_alpha_web_proxy"):
@@ -41,7 +42,7 @@ needs_web_proxy = _media_video.needs_web_proxy
 probe_video_size = _media_video.probe_video_size
 from motionforge.export.ffmpeg_pipe import frame_count, render_project
 from motionforge.export.verify import verify
-from motionforge.io import atomic_json, project_delivery_directory
+from motionforge.io import atomic_json, is_golden_fixture, project_delivery_directory
 from motionforge.knowledge import case_asset, search
 from motionforge.renderer.skia_engine import Renderer
 from motionforge.schema.project import Canvas, read_spec, resolve_asset
@@ -120,6 +121,26 @@ class DeleteExport(BaseModel):
 
 class DeleteProject(BaseModel):
     projectId: str
+
+
+def publish_movie(pending: Path, target: Path, inspection: dict):
+    """Publish on the same volume. Windows viewers can deny replacement of an open file."""
+    warnings = []
+    try:
+        os.replace(pending, target)
+    except PermissionError:
+        if not target.exists():
+            raise
+        alternate = target.with_name(f"{target.stem}-{uuid4().hex[:8]}{target.suffix}")
+        os.replace(pending, alternate)
+        target = alternate
+        warnings.append(f"原文件被占用或不可替换，已另存为 {target.name}")
+    inspection["path"] = str(target)
+    try:
+        atomic_json(target.with_suffix(".verify.json"), inspection)
+    except PermissionError:
+        warnings.append("视频已保存，质检报告无写入权限")
+    return target, warnings
 
 
 def list_exports(project_root: Path):
@@ -265,7 +286,7 @@ def task_projects(tasks):
     projects = {}
     for path in candidates:
         task = path.parent.parent.relative_to(tasks)
-        if len(task.parts) == 1 and task.name.startswith("_"):
+        if (len(task.parts) == 1 and task.name.startswith("_")) or is_golden_fixture(path, tasks):
             continue
         resolved = path.resolve()
         if resolved.is_relative_to(tasks) and resolved.is_file():
@@ -558,6 +579,8 @@ def studio_signature():
 
 def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
     tasks = tasks.resolve()
+    if is_golden_fixture(path, tasks):
+        raise ValueError("黄金样例仅供 Agent 回归测试，不能在 Studio 中打开。")
     signature = studio_signature()
     initial = StudioProject(path)
     initial_id = next((key for key, value in task_projects(tasks).items() if value == initial.store.path), ".")
@@ -655,6 +678,8 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                     entry["width"], entry["height"] = size
             metadata[name] = entry
         return {"path": str(store.path), "projectId": initial_id if key is None else key,
+                "precisionReason": "逐帧属性" if any(needs_sampling(layer)
+                    for comp in project.compositions.values() for layer in comp.layers) else "",
                 "spec": doc, "revision": revision, "canUndo": can_undo, "canRedo": can_redo,
                 "fontWarnings": FontRegistry(project, item.root).warnings(), "assets": metadata, "externalError": external_error,
                 "exports": list_exports(item.root),
@@ -731,15 +756,19 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                                             else report("finalizing"))
                     report("verifying")
                     inspection = verify(pending, project, progress=lambda n, total: report("verifying", n, total))
-                    inspection["path"] = str(path)
-                    pending_report = pending.with_suffix(".verify.json")
-                    atomic_json(pending_report, inspection)
                     begin_publish()
-                    os.replace(pending, path)
-                    os.replace(pending_report, path.with_suffix(".verify.json"))
+                    path, warnings = publish_movie(pending, path, inspection)
+                    if kind == "mov":
+                        alpha = inspection["alpha"]
+                        if not alpha["channel"]:
+                            warnings.append("未检测到 Alpha 通道")
+                        elif not alpha["framesWithTransparency"]:
+                            warnings.append("所有帧均不透明，请在底图属性中勾选「透明导出时隐藏此层」")
+                        elif not alpha["max"]:
+                            warnings.append("所有帧均完全透明，请检查可见图层")
                     result["output"] = str(path)
             stage(job_id, status="done" if inspection["pass"] else "failed", progress=1,
-                  render=result, verification=inspection)
+                  render=result, verification=inspection, warning=" · ".join(warnings) or None)
         except Exception as error:
             with job_lock:
                 job = jobs[job_id]
@@ -851,6 +880,8 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
 
     def deletable_task_dir(path):
         directory = (path.parent.parent if path.parent.name == "project" else path.parent).resolve()
+        if is_golden_fixture(directory, tasks):
+            return None
         if directory.is_relative_to(tasks) and directory != tasks and not directory.name.startswith("_"):
             return directory
         return None
@@ -1369,5 +1400,9 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                         viewports.pop(project_key, None)
             viewport.close()
 
+    from motionforge.studio.three import install_three
+    install_three(app, workspace)
+    from motionforge.studio.neural import install_neural
+    install_neural(app, workspace)
     app.mount("/static", StaticFiles(directory=WEB), name="static")
     return app
