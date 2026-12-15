@@ -1,5 +1,6 @@
 // Optional single-pass, offline D3D12 adapter. Uses the OpenNR direct interface.
 // Wire format: one packed RGBA8 frame followed by backward RG32F pixel motion.
+// --passes-v1 inserts reversed device depth (R32F) between color and motion.
 // Emit RGBA8 in the same orientation. MotionForge restores straight alpha.
 #include <fcntl.h>
 #include <io.h>
@@ -29,7 +30,8 @@ void check(bool b, const char *label) {
     fail(label, s.last_result);
 }
 int wmain(int argc, wchar_t **argv) {
-  if (argc != 5)
+  const bool passes = argc == 6 && wcscmp(argv[5], L"--passes-v1") == 0;
+  if (argc != 5 && !passes)
     fail("args");
   _setmode(_fileno(stdin), _O_BINARY);
   _setmode(_fileno(stdout), _O_BINARY);
@@ -172,7 +174,9 @@ int wmain(int argc, wchar_t **argv) {
       transition(p, srv);
     };
     upload(color);
-    if (i == 0)
+    if (passes)
+      upload(depth);
+    else if (i == 0)
       upload(depth, true);
     upload(motion);
     transition(out, uav);

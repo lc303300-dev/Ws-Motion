@@ -580,11 +580,102 @@ def handoff_command(args):
     return {"found": 0, "not_found": 1, "ambiguous": 2}[result["result"]]
 
 
+def blender_command(args):
+    try:
+        from motionforge.blender.bridge import command
+    except ModuleNotFoundError as error:
+        if error.name not in {"motionforge.blender", "motionforge.blender.bridge"}:
+            raise
+        raise ValueError("当前安装未包含可选 Blender 模块") from error
+    return command(args)
+
+
 def parser():
     app = argparse.ArgumentParser(prog="motionforge", description=__doc__)
     commands = app.add_subparsers(dest="command", required=True)
     from motionforge.cinema import add_command
     add_command(commands)
+    blender = commands.add_parser("blender", help="Run native Blender and receive completed footage (optional)")
+    blender.set_defaults(handler=blender_command)
+    actions = blender.add_subparsers(dest="action", required=True)
+    fab = actions.add_parser("fab", help="Find, acquire owned files, or stage Quixel assets from Fab")
+    fab.add_argument("operation", choices=["index", "search", "stage", "login", "cloud", "files", "fetch"])
+    fab.add_argument("query", nargs="?", help="Keywords, listing UUID for files/fetch, or package key for stage")
+    fab.add_argument("--library", type=Path, help="Epic Launcher FabLibrary directory")
+    fab.add_argument("--variant", help="FBX variant, e.g. A")
+    fab.add_argument("--lod", type=int, help="FBX LOD index")
+    fab.add_argument("--limit", type=int, default=20)
+    fab.add_argument("--file-id", help="Exact owned file ID returned by files")
+    fab.add_argument("--format", choices=["fbx","gltf","texture-set"], help="Select with --quality instead of --file-id")
+    fab.add_argument("--quality", choices=["low","mid","high","raw"])
+    fab.add_argument("--cursor", help="Next page cursor from cloud")
+    fab.add_argument("--max-mib", type=int, default=512, help="Single archive size limit in MiB")
+    fab.add_argument("-o", "--output", type=Path, help="New task-local directory for staged files")
+    batch = actions.add_parser("workflow", help="Resume trusted native scripts with checkpoints and review gates")
+    batch.add_argument("plan", type=Path)
+    batch.add_argument("--work", type=Path, required=True)
+    batch.add_argument("--status", action="store_true", help="Inspect progress without running scripts")
+    fit = actions.add_parser("match", help="Solve reference camera and measure planar points from control pairs")
+    fit.add_argument("source", type=Path)
+    fit.add_argument("-o", "--output", type=Path, required=True)
+    actions.add_parser("doctor", help="Probe Blender, Cycles devices and media tools")
+    passes = actions.add_parser("passes", help="Validate or enhance existing Cycles PNG and multilayer EXR sequences")
+    passes.add_argument("--color", required=True, type=Path, help="Display-referred PNG sequence directory")
+    passes.add_argument("--exr", required=True, type=Path, help="Multilayer EXR directory with Depth and Vector")
+    passes.add_argument("--layer", required=True, help="View layer name")
+    passes.add_argument("--near", type=float, required=True)
+    passes.add_argument("--far", type=float, required=True)
+    passes.add_argument("--projection", choices=["PERSP", "ORTHO"], required=True)
+    passes.add_argument("--cuts", type=int, nargs="+", default=[], help="Frame numbers starting new shots")
+    passes.add_argument("-o", "--output", type=Path, help="New directory. Omit for CPU validation only")
+    raw = actions.add_parser("geo-raw", help="Check local OSM XML buildings against classified LAS/LAZ")
+    raw.add_argument("source", type=Path)
+    raw.add_argument("--points", required=True, type=Path)
+    raw.add_argument("--cell", required=True, type=float, help="Grid spacing in metres")
+    raw.add_argument("--fill", type=int, default=0, help="Optional terrain interpolation radius in pixels")
+    raw.add_argument("-o", "--output", required=True, type=Path)
+    geo = actions.add_parser("geo", help="Check local GeoJSON footprints against metric DTM and DSM raster files")
+    geo.add_argument("source", type=Path)
+    geo.add_argument("--dtm", type=Path, required=True)
+    geo.add_argument("--dsm", type=Path, required=True)
+    geo.add_argument("-o", "--output", type=Path, required=True, help="New data report, no Blender geometry")
+    for name, help_text in (("api", "Query installed RNA types, node sockets or operators"),
+                            ("inspect", "Inventory a saved Blender scene without saving changes"),
+                            ("review", "Render camera samples and diagnostic views"),
+                            ("motion", "Analyze consecutive frames of a finished video without Blender")):
+        tool = actions.add_parser(name, help=help_text)
+        tool.add_argument("--work", type=Path, required=True, help="Task-local directory for review artifacts")
+        if name == "api":
+            tool.add_argument("queries", nargs="+", help="Camera.lens, bpy.ops.render.render, ShaderNodeBsdfPrincipled")
+        else:
+            tool.add_argument("source", type=Path)
+        if name in {"inspect", "review"}:
+            tool.add_argument("--scene", help="Scene name, defaults to the active scene")
+        if name == "review":
+            tool.add_argument("--frames", type=int, nargs="+", help="Blender frame numbers")
+            tool.add_argument("--views", nargs="+", choices=("front", "side", "top", "iso"))
+            tool.add_argument("--subject", help="Object or hierarchy to measure and frame in diagnostic views")
+            tool.add_argument("--ground-z", type=float, help="Check subject lower bound against this world Z")
+            tool.add_argument("--tolerance", type=float, default=.001, help="Ground gap tolerance in scene units")
+            tool.add_argument("--size", type=int, default=640, help="Preview long edge")
+            tool.add_argument("--samples", type=int, default=4, help="Cycles preview sample cap")
+            tool.add_argument("--previous", type=Path, help="Prior review.json for matched A/B sheets")
+        if name == "motion":
+            tool.add_argument("--cuts", nargs="+", type=int, default=[], help="First frame after each cut (zero-based)")
+            tool.add_argument("--loop", action="store_true", help="Also measure the end to start transition")
+            tool.add_argument("--alpha", action="store_true", help="Measure full-resolution silhouette margins")
+    run = actions.add_parser("run", help="Pass arguments after -- to the local Blender executable")
+    run.add_argument("--work", type=Path, required=True, help="Blender working directory, e.g. task/02-work/blender")
+    run.add_argument("--expect", type=Path, action="append", default=[], help="Require a new file relative to work")
+    run.add_argument("--video", type=Path, help="Verify a newly rendered video relative to work")
+    run.add_argument("native", nargs=argparse.REMAINDER, help="-- <native Blender arguments, in order>")
+    receive = actions.add_parser("receive", help="Check existing Blender footage without re-rendering")
+    receive.add_argument("video", type=Path)
+    for sub in (run, receive):
+        sub.add_argument("--project", help="Optionally place the verified video in a task or project directory")
+        sub.add_argument("--at", type=float, default=0, help="Timeline in point in seconds")
+        sub.add_argument("--shot", help="Stable shot name for replacing a previous import")
+        sub.add_argument("--mute", action="store_true", help="Skip the embedded audio mix")
     three = commands.add_parser("render-3d", help="Render a custom local Three.js module directly to MP4 or MOV")
     from motionforge.export.dlss5 import add_switch
     add_switch(three)

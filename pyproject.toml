@@ -25,7 +25,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+fab = ["pywebview==6.2.1; sys_platform=='win32'"]
 cinema = ["moderngl==5.13.0", "scipy==1.17.1", "soundfile==0.14.0"]
+passes = ["OpenEXR==3.5.5"]
+lidar = ["laspy==2.7.0", "lazrs==0.9.0", "defusedxml==0.7.1"]
+geo = ["pyproj==3.7.2", "rasterio==1.4.4", "shapely==2.2.0"]
 
 [tool.setuptools.packages.find]
 include = ["motionforge*"]

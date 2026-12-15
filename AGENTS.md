@@ -32,6 +32,8 @@
 
 ## 动态参考与执行路线
 
+- Blender 只使用[原生制作模式](BLENDER.md)。用 [wsmotion-blender](.agents/skills/wsmotion-blender/SKILL.md) 按镜头查专业资料、验帧和修正。通过本机 Blender 执行原生命令、`.blend` 与可信 `bpy` 脚本，镜头设计以 Blender 能力为准。需要合成时只接收成品媒体。保持可选与解耦，常规命令、Studio 启动和其他渲染器不探测或依赖 Blender。
+
 - 核对素材时，从题材和镜头动作提炼三到五个关键词，用 `python -m motionforge inspire --dynamic --json` 检索 OpenMotion 案例并直接抽帧看关键画面（或通过 `av`/Pillow 对 `01-ref/` 参考片出多帧拼图），**不要专门开浏览器去 `/references` 网页点播视频**。以项目参考原片和案例原片判断气质、镜头运动和剪辑完成度，记录参考片段及可借鉴点。
 - 开工后把候选写入任务的 `02-work/动态参考候选.json`。在 brief 记录看过的案例、关键时间段，以及实际采用的构图、转场或节拍。没有合适案例时记下检索结果和选择依据。便于接手者用同一入口复查动态。
 - 用本地 MotionForge 负责工程、预览和交付。确有适合委派的批量工作时，可用 [全局 OAR MCP](OAR-DEPLOYMENT.md) 调用 DSH，并在 brief 记下实际执行路线。已有素材可直接进入本地合成。逐画板需要底图处理时，用 `python -m motionforge backgrounds` 读取已确认的方案、接入即梦或应用本地运镜。分镜提示词按视频导演提示词线路准备。遇到即梦要求积分批准时记录待确认状态，收到批准后复用原提交。

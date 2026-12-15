@@ -30,6 +30,8 @@ $py = './.venv/Scripts/python.exe'
 
 ## 3. 安装并验证社区增强组件
 
+若要处理现有 Cycles 深度和运动向量，见 [Blender 离线数据工具](BLENDER.md#离线数据工具)。完整构建同时安装 `style0.exe` 和 `style0-passes.exe`。已有运行库时可单独构建多通道组件，用数值测试验证。
+
 三维增强采用 [Magpie 实验版 v0.6.14](https://github.com/SAOG0721/Magpie/releases/tag/v0.6.14-experimental) 的社区修改版 310.9.16 DLL。视频图层使用 [Visual Enhancer v28.0](https://github.com/Merserk/dlss5-visual-enhancer/releases/tag/v28.0)。这是第三方兼容方案，测试结果仅适用于实际验收的软硬件组合。确认接受两者来源和许可后再执行。仓库只保存代码、下载地址与摘要。
 
 ```powershell

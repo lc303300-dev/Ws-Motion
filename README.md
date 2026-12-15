@@ -6,6 +6,10 @@ MotionForge 在 Windows 上用 `spec.json` 驱动 Skia 渲染、Studio Lite 和�
 
 三维镜头可从 [Three.js 独立脚本或 Studio 三维工作室](THREE-STUDIO.md) 制作。运行 `python -m motionforge render-3d` 可直接输出 MP4 或透明 ProRes 4444 MOV。
 
+[Blender 原生制作](BLENDER.md)为可选功能。通过 `python -m motionforge blender run` 调用本机 Blender 原生命令、工程和脚本。可直接交付 Blender 产物，也可将成片作为普通视频入轨。没有 Blender 的机器能接收视频并使用其余功能。
+
+[wsmotion-blender 技能](.agents/skills/wsmotion-blender/SKILL.md)支持本机 API 查询、场景检查、多视角预览、同帧对照和动态检查。[检查命令与示例](BLENDER.md#agent-检查与复验)中的 `motion` 可直接检查其他来源的视频。
+
 复杂程序化镜头另有 [Cinema 离线渲染与声音合成](CINEMA.md)。可用 `python -m motionforge cinema` 渲染 Python + GLSL 场景，支持深度景深、多次时空采样、嵌套场景和 GPU 粒子。
 
 ## 制作任务与版本管理

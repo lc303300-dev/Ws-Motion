@@ -15,6 +15,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--headers", type=Path, default=CACHE / "ngx-probe")
     parser.add_argument("--dll", type=Path, default=CACHE / "magpie-research/nvngx_dlssnr.dll")
+    parser.add_argument("--passes-only", action="store_true", help="Leave installed legacy worker and DLL untouched")
     args = parser.parse_args()
     with args.dll.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
@@ -27,10 +28,13 @@ def main():
                     "/Fe:style0.exe", str(HERE / "worker.cpp"), "d3d12.lib", "dxgi.lib"],
                    cwd=out, env=dict(os.environ, TEMP=str(out), TMP=str(out)), check=True)
     INSTALL.mkdir(exist_ok=True, parents=True)
-    for file in (args.dll, out / "style0.exe"):
-        tmp = INSTALL / (file.name + ".tmp")
+    targets = {"style0-passes.exe": out / "style0.exe"}
+    if not args.passes_only:
+        targets.update({"nvngx_dlssnr.dll": args.dll, "style0.exe": out / "style0.exe"})
+    for name, file in targets.items():
+        tmp = INSTALL / (name + ".tmp")
         shutil.copyfile(file, tmp)
-        tmp.replace(INSTALL / ("nvngx_dlssnr.dll" if file == args.dll else file.name))
+        tmp.replace(INSTALL / name)
 
 
 if __name__ == "__main__":
