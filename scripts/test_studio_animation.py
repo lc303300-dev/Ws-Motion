@@ -37,14 +37,14 @@ document.body.textContent=JSON.stringify([trim({timeRemap:remap}),trim({playback
 
 @unittest.skipUnless(BROWSER, "Chrome/Chromium unavailable")
 class StudioAnimation(unittest.TestCase):
-    def test_editor_modules(self):
+    def run_page(self, page):
         cache = ROOT / "tasks/_cache"
         cache.mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir=cache, ignore_cleanup_errors=True) as temp:
             folder = Path(temp)
             site = folder / "web"
             shutil.copytree(ROOT / "motionforge/studio/web/js", site)
-            (site / "index.html").write_text(PAGE, encoding="utf-8")
+            (site / "index.html").write_text(page, encoding="utf-8")
 
             class Handler(SimpleHTTPRequestHandler):
                 def __init__(self, *args, **kwargs):
@@ -67,6 +67,36 @@ class StudioAnimation(unittest.TestCase):
                     worker.join()
             body = result.stdout.split("<body>")[-1].split("</body>")[0]
             self.assertTrue(body.startswith("["), result.stderr[-1000:] + body[:100])
-            self.assertEqual(json.loads(body), [{"in": .25}, {"in": .25, "reverseTrim": .25},
-                                                {"in": .25, "mediaStart": .5}, True, .5, [-9.5, -5],
-                                                {"t": .5, "v": .6}, {"t": .5, "v": [2, 3]}])
+            return json.loads(body)
+
+    def test_editor_modules(self):
+        self.assertEqual(self.run_page(PAGE), [{"in": .25}, {"in": .25, "reverseTrim": .25},
+                                               {"in": .25, "mediaStart": .5}, True, .5, [-9.5, -5],
+                                               {"t": .5, "v": .6}, {"t": .5, "v": [2, 3]}])
+
+    def test_viewport_only_sends_latest_waiting_seek(self):
+        self.assertEqual(self.run_page("""<!doctype html><body>waiting<script type="module">
+import { ViewportSocket } from "./ws.js";
+const sent = [];
+window.WebSocket = class extends EventTarget {
+  static OPEN = 1;
+  readyState = 1;
+  send(data) { sent.push(JSON.parse(data).requestId); }
+};
+const client = new ViewportSocket({ frame() {}, status() {} });
+const receive = data => client.socket.dispatchEvent(new MessageEvent("message", { data }));
+const seek = () => client.send({cmd:"seek", t:.1});
+seek();
+seek();
+client.send({cmd:"ram_preview"});
+seek();
+receive(JSON.stringify({type:"frame", requestId:3, ram:true}));
+receive(new ArrayBuffer(4));
+seek();
+receive(JSON.stringify({type:"frame", requestId:1, ram:false}));
+receive(new ArrayBuffer(4));
+client.send({cmd:"preview_patch"});
+seek();
+receive(JSON.stringify({type:"error", requestId:5}));
+document.body.textContent = JSON.stringify(sent);
+</script>"""), [1, 3, 5, 7])

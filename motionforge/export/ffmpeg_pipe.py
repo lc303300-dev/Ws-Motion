@@ -6,10 +6,12 @@ import subprocess
 import tempfile
 import time
 import uuid
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, wait
 from functools import lru_cache
+from multiprocessing.shared_memory import SharedMemory
 from pathlib import Path
 
+from motionforge.core.render_plan import continuous_plate, per_frame_filters
 from motionforge.export.audio_mix import audio_args
 from motionforge.renderer.skia_engine import Renderer
 from motionforge.schema import Project
@@ -17,27 +19,114 @@ from motionforge.schema import Project
 
 FORMATS = {"mp4": ".mp4", "mov": ".mov", "webm": ".webm"}
 
-# Rendering is pure CPU in Skia and the GIF/PNG encoders, so it is GIL-bound:
+# Skia CPU rendering is GIL-bound:
 # a thread pool gives almost no speedup. Workers render disjoint frame blocks in
 # separate processes. Measured on the 293-layer project: 1 process 1.04 fps,
 # 4 processes 3.61 fps, 6 processes 3.11 fps (oversubscribed), so cap at 4.
 MAX_RENDER_PROCESSES = 4
-_PROCESS_PROJECT = None
-_PROCESS_ROOT = None
+FRAME_POOL_BYTES = 256 * 1024**2
+_PROCESS_RENDERER = None
+_PROCESS_FRAMES = None
 
 
-def _process_worker_init(project_json, root):
+def _process_worker_init(project_json, root, name):
     """Use the export's project snapshot, including any canvas override."""
-    global _PROCESS_PROJECT, _PROCESS_ROOT
-    _PROCESS_PROJECT = Project.model_validate_json(project_json)
-    _PROCESS_ROOT = Path(root)
+    global _PROCESS_RENDERER, _PROCESS_FRAMES
+    _PROCESS_RENDERER = Renderer(Project.model_validate_json(project_json), Path(root))
+    _PROCESS_FRAMES = SharedMemory(name=name)
 
 
-def _process_render_block(spec):
-    """Render one contiguous block of frames in this process."""
-    start, stop, fps, alpha = spec
-    with Renderer(_PROCESS_PROJECT, _PROCESS_ROOT) as renderer:
-        return [bytes(renderer.rgba(index / fps, alpha=alpha)) for index in range(start, stop)]
+def _process_render_block(start, stop, offset, stride, alpha):
+    """Only send completion over IPC. The parent owns and recycles each slot."""
+    renderer = _PROCESS_RENDERER
+    for index in range(start, stop):
+        with _PROCESS_FRAMES.buf[offset:offset + stride] as frame:
+            renderer.write_bgra(index / renderer.project.meta.fps, frame, alpha=alpha)
+        offset += stride
+
+
+def _stream_local(project, root, pipe, stop, count, stride, alpha, check_cancel, progress):
+    """Render into one buffer while the other drains to the encoder."""
+    with Renderer(project, root) as renderer, ThreadPoolExecutor(max_workers=1) as writer:
+        buffers = [bytearray(stride) for _ in range(min(stop, 2))]
+        pending = None
+        for index in range(stop):
+            if check_cancel is not None:
+                check_cancel()
+            frame = buffers[index % 2]
+            renderer.write_bgra(index / project.meta.fps, frame, alpha=alpha)
+            if pending is not None:
+                pending.result()
+                if progress is not None:
+                    progress(index, count)
+            pending = writer.submit(pipe.write, frame)
+        if pending is not None:
+            pending.result()
+            if progress is not None:
+                progress(stop, count)
+
+
+def _stream_frames(project, root, pipe, count, workers, alpha, check_cancel, progress):
+    size = project.meta.renderCanvas
+    stride = size.width * size.height * 4
+    # Leave one block for the writer while all workers are busy. Bound live
+    # pixel storage independently of duration and the process queue length.
+    budget = FRAME_POOL_BYTES
+    if os.name == "posix" and os.path.isdir("/dev/shm"):
+        stat = os.statvfs("/dev/shm")
+        budget = min(budget, stat.f_bavail * stat.f_frsize // 2)
+    workers = min(workers, budget // stride - 1)
+    shared = None
+    if workers > 1:
+        slots = workers + 1
+        block = min(12, budget // (slots * stride), math.ceil(count / slots))
+        try:
+            shared = SharedMemory(create=True, size=slots * block * stride)
+        except OSError:
+            pass  # Low memory or unavailable shared storage: stream one frame at a time.
+    if shared is None:
+        _stream_local(project, root, pipe, count, count, stride, alpha, check_cancel, progress)
+        return
+
+    try:
+        with ProcessPoolExecutor(max_workers=workers, initializer=_process_worker_init,
+                                 initargs=(project.model_dump_json(by_alias=True), str(root), shared.name)) as pool:
+            pending = {}
+
+            first = min(24, count // 8) if os.name == "nt" and not per_frame_filters(project) else 0
+
+            def submit(start):
+                offset = ((start - first) % (slots * block)) * stride
+                stop = min(count, start + block)
+                future = pool.submit(_process_render_block, start, stop, offset, stride, alpha)
+                pending[start] = future, offset, stop
+
+            # On Windows the parent can produce the opening frames while
+            # spawned workers import Skia and open their first assets.
+            for start in range(first, min(count, first + slots * block), block):
+                submit(start)
+            if first:
+                _stream_local(project, root, pipe, first, count, stride, alpha, check_cancel, progress)
+            for start in range(first, count, block):
+                future, offset, stop = pending.pop(start)
+                if check_cancel is not None:
+                    while not wait([future], timeout=.1).done:
+                        check_cancel()
+                future.result()
+                for index in range(start, stop):
+                    if check_cancel is not None:
+                        check_cancel()
+                    with shared.buf[offset:offset + stride] as frame:
+                        pipe.write(frame)
+                    offset += stride
+                    if progress is not None:
+                        progress(index + 1, count)
+                # Reuse only after the last byte in this slot has been consumed.
+                if start + slots * block < count:
+                    submit(start + slots * block)
+    finally:
+        shared.close()
+        shared.unlink()
 
 
 def frame_count(duration, fps):
@@ -134,56 +223,25 @@ def render_project(project: Project, root: Path, output: Path, *, bitrate_mbps=2
     partial = output.with_name(f".{output.stem}.{uuid.uuid4().hex}.tmp{ext}")
     more_inputs, mix = audio_args(project.audio, project.assets, root, count / fps, ext)
     args = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-filter_threads", str(threads),
-            "-filter_complex_threads", str(threads), "-f", "rawvideo", "-pixel_format", "rgba", "-video_size",
+            "-filter_complex_threads", str(threads), "-f", "rawvideo", "-pixel_format", "bgra", "-video_size",
             f"{width}x{height}", "-framerate", f"{fps:.12g}", "-i", "pipe:0", *more_inputs, "-map", "0:v:0",
             *mix, *encoder_options(ext, bitrate_mbps, threads, use_nvenc=use_nvenc), "-colorspace", "bt709",
             "-color_primaries", "bt709", "-color_trc", "bt709", str(partial)]
     started = time.perf_counter()
-    # Rendering is GIL-bound, so use processes rather than threads for real speedup.
-    render_workers = min(MAX_RENDER_PROCESSES, max(1, cpu // 4)) if count >= 32 else 1
-    chunk_frames = 12 if width * height > 2_500_000 else 24
+    # Windows spawn/import costs dominate short clips. Keep a sequential
+    # decoder for those and amortise worker startup over longer timelines.
+    frames_per_worker = 32 if per_frame_filters(project) else 128
+    render_workers = min(MAX_RENDER_PROCESSES, max(1, cpu // 4), max(1, count // frames_per_worker))
+    if continuous_plate(project):
+        # Keep long-GOP decoding sequential on short clips. Two workers suffice
+        # to feed the encoder on long plates without decoding each GOP four times.
+        render_workers = min(render_workers, 2 if count >= 480 else 1)
     try:
         with tempfile.TemporaryFile(dir=output.parent, mode="w+", encoding="utf-8", errors="replace") as log:
-            # Raw RGBA must retain its byte values instead of passing through a text stream.
+            # Keep Skia's native byte order all the way to FFmpeg's colour conversion.
             process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=log)
             try:
-                if render_workers == 1:
-                    with Renderer(project, root) as renderer:
-                        for n in range(count):
-                            if check_cancel is not None:
-                                check_cancel()
-                            process.stdin.write(renderer.rgba(n / fps, alpha=alpha))
-                            if progress is not None:
-                                progress(n + 1, count)
-                else:
-                    chunks = [(s, min(count, s + chunk_frames)) for s in range(0, count, chunk_frames)]
-                    # Keep a small window in flight so stdin writing stays ahead of the slowest block.
-                    max_in_flight = render_workers * 2
-                    written = 0
-                    with ProcessPoolExecutor(max_workers=render_workers,
-                                             initializer=_process_worker_init,
-                                             initargs=(project.model_dump_json(by_alias=True), str(root))) as pool:
-                        pending = {}
-                        next_submit = 0
-                        while next_submit < len(chunks) and len(pending) < max_in_flight:
-                            s, e = chunks[next_submit]
-                            pending[next_submit] = pool.submit(_process_render_block, (s, e, fps, alpha))
-                            next_submit += 1
-                        for idx in range(len(chunks)):
-                            if check_cancel is not None:
-                                check_cancel()
-                            frames = pending.pop(idx).result()
-                            if next_submit < len(chunks):
-                                s, e = chunks[next_submit]
-                                pending[next_submit] = pool.submit(_process_render_block, (s, e, fps, alpha))
-                                next_submit += 1
-                            for raw in frames:
-                                if check_cancel is not None:
-                                    check_cancel()
-                                process.stdin.write(raw)
-                                written += 1
-                                if progress is not None:
-                                    progress(written, count)
+                _stream_frames(project, root, process.stdin, count, render_workers, alpha, check_cancel, progress)
                 process.stdin.close()
                 if check_cancel is None:
                     process.wait(timeout=180)

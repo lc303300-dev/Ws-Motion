@@ -5,6 +5,7 @@ import base64
 import gc
 import hashlib
 import importlib
+import io
 import json
 import math
 import os
@@ -23,6 +24,7 @@ from urllib.parse import quote, urlsplit
 from uuid import uuid4
 
 import skia
+from PIL import Image
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
@@ -40,6 +42,7 @@ generate_alpha_web_proxy = _media_video.generate_alpha_web_proxy
 generate_proxy = _media_video.generate_proxy
 needs_web_proxy = _media_video.needs_web_proxy
 probe_video_size = _media_video.probe_video_size
+from motionforge.core.render_plan import continuous_plate
 from motionforge.export.ffmpeg_pipe import frame_count, render_project
 from motionforge.export.verify import verify
 from motionforge.io import atomic_json, is_golden_fixture, project_delivery_directory
@@ -48,6 +51,7 @@ from motionforge.renderer.skia_engine import Renderer
 from motionforge.schema.project import Canvas, read_spec, resolve_asset
 from motionforge.studio.api_settings import APISettings, SettingsError
 from motionforge.studio.media_import import import_name, place_import, probe_import
+from motionforge.studio.movie_cache import fingerprints, movie_key
 from motionforge.studio.state import Conflict, ProjectStore
 
 
@@ -56,6 +60,8 @@ TASKS = WEB.parents[2] / "tasks"
 RAM_CHUNK_FRAMES = 16
 RAM_CACHE_BYTES = 256 * 1024 * 1024
 RAM_CACHE_FRAMES = 4096
+SEEK_CACHE_BYTES = 48 * 1024**2
+SEEK_CACHE_FRAMES = 96
 RAM_WORKERS = min(4, max(2, (os.cpu_count() or 4) // 4))
 BAKE_CACHE_BYTES = 64 * 1024 * 1024
 BAKE_CACHE_ITEMS = 512
@@ -270,6 +276,7 @@ class StudioProject:
         self.bake_cache = OrderedDict()
         self.bake_bytes = 0
         self.video_sizes = {}
+        self.verified_movies = {}
 
     def close_bake(self):
         with self.bake_lock:
@@ -344,13 +351,32 @@ def changed_time_intervals(old_project, new_project) -> list[tuple[float, float]
     return merged
 
 
+def encode_preview(surface, quality, *, png=False):
+    """Compress opaque native Skia rows with Pillow's SIMD JPEG codec."""
+    if not png and surface.imageInfo().isOpaque():
+        pixels = skia.Pixmap()
+        if surface.peekPixels(pixels) and pixels.colorType() == skia.kBGRA_8888_ColorType:
+            image = Image.frombytes("RGB", (surface.width(), surface.height()), pixels.addr(),
+                                    "raw", "BGRX", pixels.rowBytes(), 1)
+            stream = io.BytesIO()
+            image.save(stream, format="JPEG", quality=quality, subsampling=2)
+            return stream.getvalue()
+    encoded = surface.makeImageSnapshot().encodeToData(skia.kPNG if png else skia.kJPEG, quality)
+    if encoded is None:
+        raise RuntimeError("Skia preview compression failed")
+    return bytes(encoded)
+
+
 class Viewport:
     def __init__(self, root, proxies):
         self.root = root
         self.proxies = proxies
         self.lock = Lock()
         self.closed = False
-        self.renderers = {}
+        self.renderers = OrderedDict()
+        self.seek_project = None
+        self.seek_frames = OrderedDict()
+        self.seek_bytes = 0
         self.ram_identity = None
         self.ram_project = None
         self.ram_frames = OrderedDict()
@@ -364,6 +390,9 @@ class Viewport:
             for _, renderer in self.renderers.values():
                 renderer.close()
             self.renderers.clear()
+            self.seek_project = None
+            self.seek_frames.clear()
+            self.seek_bytes = 0
             for worker_lock, _, worker_renderer in self.ram_workers.values():
                 with worker_lock:
                     if worker_renderer is not None:
@@ -439,7 +468,11 @@ class Viewport:
                     misses.append(idx)
 
         if misses:
-            worker_count = min(RAM_WORKERS, len(misses))
+            # Contiguous runs let a decoder and its held-frame cache do useful
+            # work before the next seek. Avoid four decoders for eight frames.
+            worker_count = min(RAM_WORKERS, math.ceil(len(misses) / 4))
+            if quality == "sharp" and continuous_plate(project):
+                worker_count = 1
             chunk_size = math.ceil(len(misses) / worker_count)
             chunks = [misses[i * chunk_size:(i + 1) * chunk_size] for i in range(worker_count)]
 
@@ -451,9 +484,9 @@ class Viewport:
                     if slot_entry is None:
                         slot_entry = [Lock(), None, None]
                         self.ram_workers[slot] = slot_entry
-                slot_lock, old_id, renderer = slot_entry
                 rendered = []
-                with slot_lock:
+                with slot_entry[0]:
+                    _, old_id, renderer = slot_entry
                     if renderer is None or old_id != identity:
                         if renderer is not None:
                             renderer.close()
@@ -463,14 +496,16 @@ class Viewport:
                         slot_entry[2] = renderer
                     else:
                         renderer.replace_project(project)
+                    last_key = None
+                    w, h = renderer.size(scale)
                     for idx in indices:
                         t0 = time.perf_counter()
                         t = idx / fps
-                        surface, _ = renderer.render(t, scale=scale, collect_boxes=False)
-                        encoded = surface.makeImageSnapshot().encodeToData(skia.kJPEG, jpeg_quality)
-                        if encoded is None:
-                            raise RuntimeError("Skia preview compression failed")
-                        w, h = surface.width(), surface.height()
+                        key = renderer.frame_key(t)
+                        if key is None or key != last_key:
+                            surface, _ = renderer.render(t, scale=scale, collect_boxes=False)
+                            encoded = encode_preview(surface, jpeg_quality)
+                        last_key = key
                         factor = min(w / comp.width, h / comp.height)
                         meta = {
                             "type": "frame", "revision": revision, "t": t, "scale": scale, "width": w, "height": h,
@@ -479,7 +514,7 @@ class Viewport:
                             "frameIndex": idx,
                             "serverMs": round((time.perf_counter() - t0) * 1000, 2),
                         }
-                        rendered.append((idx, meta, bytes(encoded)))
+                        rendered.append((idx, meta, encoded))
                 return rendered
 
             futures = [self.ram_pool.submit(render_chunk, slot, indices) for slot, indices in enumerate(chunks) if indices]
@@ -528,7 +563,19 @@ class Viewport:
                 self.ram_frames.move_to_end(ram_index)
                 metadata, binary = self.ram_frames[ram_index]
                 return {**metadata, "serverMs": round((time.perf_counter() - start) * 1000, 2)}, binary
-        renderer_key = "ram" if ram_index is not None else round(scale, 4)
+        else:
+            # Temporary patches share a revision with the saved document. Only
+            # the exact same validated snapshot may share pixels and hit boxes.
+            if self.seek_project is not project:
+                self.seek_frames.clear()
+                self.seek_bytes = 0
+                self.seek_project = project
+            seek_key = revision, t, orig_scale, scale, boxes, identity
+            if seek_key in self.seek_frames:
+                self.seek_frames.move_to_end(seek_key)
+                metadata, binary = self.seek_frames[seek_key]
+                return {**metadata, "serverMs": round((time.perf_counter() - start) * 1000, 2)}, binary
+        renderer_key = "ram" if ram_index is not None else scale
         _, video_edge, jpeg_quality = RAM_QUALITIES[ram_quality] if ram_quality else (None, None, 92 if orig_scale == 1 else 85)
         old_identity, renderer = self.renderers.get(renderer_key, (None, None))
         if renderer is None or old_identity != identity:
@@ -537,13 +584,15 @@ class Viewport:
             renderer = Renderer(project, self.root, preview=True, proxy_paths=proxy_paths,
                                 playback_edge=video_edge)
             self.renderers[renderer_key] = identity, renderer
+            if len(self.renderers) > 3:
+                _, (_, evicted) = self.renderers.popitem(last=False)
+                evicted.close()
         else:
+            self.renderers.move_to_end(renderer_key)
             renderer.replace_project(project)
         surface, bounds = renderer.render(t, scale=scale, collect_boxes=boxes)
         png = bool(project.meta.transparent) and orig_scale == 1 and ram_quality is None
-        encoded = surface.makeImageSnapshot().encodeToData(skia.kPNG if png else skia.kJPEG, jpeg_quality)
-        if encoded is None:
-            raise RuntimeError("Skia preview compression failed")
+        binary = encode_preview(surface, jpeg_quality, png=png)
         w, h = surface.width(), surface.height()
         comp = project.compositions["main"]
         factor = min(w / comp.width, h / comp.height)
@@ -552,7 +601,6 @@ class Viewport:
                     "mime": "image/png" if png else "image/jpeg", "hitBoxes": bounds or [],
                     "designBox": [(w - comp.width * factor) / 2, (h - comp.height * factor) / 2, factor],
                     "serverMs": round((time.perf_counter() - start) * 1000, 2)}
-        binary = bytes(encoded)
         if ram_index is not None:
             metadata["frameIndex"] = ram_index
             self.ram_frames[ram_index] = metadata, binary
@@ -560,6 +608,12 @@ class Viewport:
             while self.ram_bytes > RAM_CACHE_BYTES or len(self.ram_frames) > RAM_CACHE_FRAMES:
                 _, (_, removed) = self.ram_frames.popitem(last=False)
                 self.ram_bytes -= len(removed)
+        else:
+            self.seek_frames[seek_key] = metadata, binary
+            self.seek_bytes += len(binary)
+            while self.seek_bytes > SEEK_CACHE_BYTES or len(self.seek_frames) > SEEK_CACHE_FRAMES:
+                _, (_, removed) = self.seek_frames.popitem(last=False)
+                self.seek_bytes -= len(removed)
         return metadata, binary
 
 
@@ -748,6 +802,17 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
             else:
                 path = project_delivery_directory(item.root) / f"studio.{kind}"
                 path.parent.mkdir(parents=True, exist_ok=True)
+                started = time.monotonic()
+                key = movie_key(project, item.root, bitrate, check_cancel)
+                cached = item.verified_movies.get(kind)
+                files = (path, path.with_suffix(".verify.json"))
+                if (cached and key is not None and cached[0] == key
+                        and fingerprints(files, check_cancel) == cached[1]):
+                    begin_publish()
+                    result = {**cached[2], "reused": True, "seconds": round(time.monotonic() - started, 3)}
+                    stage(job_id, status="done", progress=1, render=result, verification=cached[3],
+                          warning="工程、素材和成片均未变化，已复用上次通过质检的文件。")
+                    return
                 with tempfile.TemporaryDirectory(prefix=".studio-export-", dir=path.parent) as directory:
                     pending = Path(directory) / path.name
                     report("rendering")
@@ -756,6 +821,8 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                                             else report("finalizing"))
                     report("verifying")
                     inspection = verify(pending, project, progress=lambda n, total: report("verifying", n, total))
+                    if key is not None and inspection["pass"] and key != movie_key(project, item.root, bitrate, check_cancel):
+                        key = None
                     begin_publish()
                     path, warnings = publish_movie(pending, path, inspection)
                     if kind == "mov":
@@ -767,6 +834,10 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                         elif not alpha["max"]:
                             warnings.append("所有帧均完全透明，请检查可见图层")
                     result["output"] = str(path)
+                    if key is not None and inspection["pass"] and not warnings:
+                        outputs = fingerprints(files, check_cancel)
+                        if outputs is not None:
+                            item.verified_movies[kind] = key, outputs, result, inspection
             stage(job_id, status="done" if inspection["pass"] else "failed", progress=1,
                   render=result, verification=inspection, warning=" · ".join(warnings) or None)
         except Exception as error:
@@ -1306,11 +1377,31 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
         with project_lock:
             viewports.setdefault(project_key, set()).add(viewport)
         _, observed_revision = store.snapshot()
+        send_lock = asyncio.Lock()
+        precache = None
 
-        async def transmit(result, command, *, ram=False):
-            meta, binary = await result
-            await ws.send_json({**meta, "requestId": command.get("requestId"), "ram": ram})
-            await ws.send_bytes(binary)
+        async def send_message(message):
+            async with send_lock:
+                await ws.send_json(message)
+
+        async def send_frame(meta, binary, request_id, ram):
+            # An interactive seek can overtake prefetch, but its header and
+            # pixels must stay together on the shared WebSocket.
+            async with send_lock:
+                await ws.send_json({**meta, "requestId": request_id, "ram": ram})
+                await ws.send_bytes(binary)
+
+        async def send_batch(project, revision, start, stop, quality, request_id):
+            try:
+                frames = await asyncio.to_thread(viewport.ram_batch, project, revision, start, stop, quality)
+                for meta, binary in frames:
+                    await send_frame({**meta, "quality": quality}, binary, request_id, True)
+                ranges = await asyncio.to_thread(viewport.ram_ranges)
+                response = {"type": "ram_done", "requestId": request_id, "frames": stop - start,
+                            "revision": revision, "quality": quality, "ranges": ranges}
+            except (ValueError, OSError, RuntimeError, OverflowError, TypeError, AttributeError) as error:
+                response = {"type": "error", "requestId": request_id, "detail": str(error)}
+            await send_message(response)
 
         try:
             while not viewport.closed:
@@ -1321,7 +1412,7 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                         break
                     _, revision = store.snapshot()
                     if revision != observed_revision:
-                        await ws.send_json({"type": "reload", "revision": revision})
+                        await send_message({"type": "reload", "revision": revision})
                         observed_revision = revision
                     continue
                 try:
@@ -1331,7 +1422,7 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                     if previous is None or previous == revision:
                         observed_revision = revision
                     else:
-                        await ws.send_json({"type": "reload", "revision": revision})
+                        await send_message({"type": "reload", "revision": revision})
                         observed_revision = revision
                     fps = project.meta.fps
                     total = frame_count(project.meta.duration, fps)
@@ -1352,10 +1443,15 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                             max_edge = int(round(edge_val))
                         if kind == "preview_patch":
                             project, revision = store.temporary(command.get("operations", []), previous)
-                        result = asyncio.to_thread(viewport.frame, project, revision, min(last, max(0.0, t)), scale,
-                                                   max_edge=max_edge)
-                        await transmit(result, command)
+                        result = await asyncio.to_thread(viewport.frame, project, revision,
+                                                         min(last, max(0.0, t)), scale, max_edge=max_edge)
+                        await send_frame(*result, command.get("requestId"), False)
                     elif kind == "ram_preview":
+                        # Only one prefetch at a time. Blocking playback requests
+                        # keep the existing order and reuse its cached frames.
+                        if precache is not None:
+                            await precache
+                            precache = None
                         chunked = "frameStart" in command or "frameEnd" in command
                         quality = command.get("quality", "quarter")
                         if chunked:
@@ -1367,38 +1463,39 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                             if (type(start) is not int or type(stop) is not int or not 0 <= start < stop <= total
                                     or stop - start > RAM_CHUNK_FRAMES):
                                 raise ValueError(f"RAM preview requires up to {RAM_CHUNK_FRAMES} consecutive project frames")
-                            frames = await asyncio.to_thread(viewport.ram_batch, project, revision, start, stop, quality)
-                            req_id = command.get("requestId")
-                            for meta, binary in frames:
-                                await ws.send_json({**meta, "requestId": req_id, "ram": True})
-                                await ws.send_bytes(binary)
-                        else:
-                            start = max(0, round(float(command.get("tStart", 0)) * fps))
-                            stop = min(total, math.ceil(float(command.get("tEnd", last)) * fps))
-                            if not 0 <= start < stop or (stop - start) / fps > 20:
-                                raise ValueError("RAM preview requires a 0–20 second segment inside the project")
-                            for i in range(start, stop):
-                                result = asyncio.to_thread(viewport.frame, project, revision, i / fps, .5, boxes=False)
-                                await transmit(result, command, ram=True)
+                            batch = send_batch(project, revision, start, stop, quality, command.get("requestId"))
+                            if command.get("precache") is True:
+                                precache = asyncio.create_task(batch)
+                            else:
+                                await batch
+                            continue
+                        start = max(0, round(float(command.get("tStart", 0)) * fps))
+                        stop = min(total, math.ceil(float(command.get("tEnd", last)) * fps))
+                        if not 0 <= start < stop or (stop - start) / fps > 20:
+                            raise ValueError("RAM preview requires a 0–20 second segment inside the project")
+                        for i in range(start, stop):
+                            result = await asyncio.to_thread(viewport.frame, project, revision, i / fps, .5, boxes=False)
+                            await send_frame(*result, command.get("requestId"), True)
                         message = {"type": "ram_done", "requestId": command.get("requestId"), "frames": stop - start}
-                        if chunked:
-                            message.update(revision=revision, quality=quality, ranges=viewport.ram_ranges())
-                        await ws.send_json(message)
+                        await send_message(message)
                     else:
                         raise ValueError(f"Unsupported viewport command: {kind}")
                 except (ValueError, OSError, RuntimeError, OverflowError, TypeError, AttributeError) as error:
-                    await ws.send_json({"type": "error", "requestId": command.get("requestId") if isinstance(command, dict)
+                    await send_message({"type": "error", "requestId": command.get("requestId") if isinstance(command, dict)
                                         else None, "detail": str(error)})
         except (WebSocketDisconnect, json.JSONDecodeError):
             pass
         finally:
+            if precache is not None:
+                precache.cancel()
+                await asyncio.gather(precache, return_exceptions=True)
             with project_lock:
                 peers = viewports.get(project_key)
                 if peers is not None:
                     peers.discard(viewport)
                     if not peers:
                         viewports.pop(project_key, None)
-            viewport.close()
+            await asyncio.to_thread(viewport.close)
 
     from motionforge.studio.three import install_three
     install_three(app, workspace)

@@ -1,13 +1,17 @@
+import asyncio
 import json
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import skia
 
 from motionforge.renderer.skia_engine import Renderer
 from motionforge.schema.project import load_project
-from motionforge.studio.server import Viewport, changed_time_intervals
+from motionforge.studio.server import Viewport, changed_time_intervals, create_app
+from starlette.websockets import WebSocketDisconnect
 
 
 def _write_large_png(path: Path, width: int = 2400, height: int = 1600):
@@ -162,6 +166,103 @@ class PreviewSkiaPerfTests(unittest.TestCase):
         self.assertEqual(t_meta["mime"], "image/png")
         self.assertTrue(t_meta["settled"])
         self.assertTrue(t_binary.startswith(b"\x89PNG\r\n\x1a\n"))
+
+    def test_seek_cache_keeps_patch_boxes_and_sizes_separate(self):
+        viewport = Viewport(self.project_dir, {})
+        self.addCleanup(viewport.close)
+        base = load_project(self.spec_path)
+        meta, data = viewport.frame(base, 1, .75, 1, max_edge=960)
+        with patch.object(Renderer, "render", side_effect=AssertionError("unexpected raster")):
+            cached, encoded = viewport.frame(base, 1, .75, 1, max_edge=960)
+        self.assertEqual(meta["hitBoxes"], cached["hitBoxes"])
+        self.assertIs(data, encoded)
+        no_boxes, _ = viewport.frame(base, 1, .75, 1, boxes=False, max_edge=960)
+        self.assertEqual(no_boxes["hitBoxes"], [])
+        self.assertEqual(viewport.frame(base, 1, .75, 1, max_edge=1280)[0]["width"], 1280)
+        temporary = base.model_copy(deep=True)
+        temporary.compositions["main"].layers[0].transform.x = 1200
+        edited, edited_data = viewport.frame(temporary, 1, .75, 1, max_edge=960)
+        self.assertNotEqual(edited["hitBoxes"], cached["hitBoxes"])
+        self.assertNotEqual(edited_data, data)
+        self.assertEqual(viewport.frame(base, 1, .75, 1, max_edge=960)[1], data)
+        with patch("motionforge.studio.server.SEEK_CACHE_FRAMES", 1):
+            viewport.frame(base, 1, 1.25, 1, max_edge=960)
+            self.assertEqual(len(viewport.seek_frames), 1)
+
+    def test_held_ram_frames_reuse_only_unchanged_pixels(self):
+        viewport = Viewport(self.project_dir, {})
+        self.addCleanup(viewport.close)
+        project = load_project(self.spec_path)
+        frames = viewport.ram_batch(project, 0, 13, 17, "sharp")
+        self.assertIs(frames[0][1], frames[1][1])
+        self.assertNotEqual(frames[1][1], frames[2][1])
+        self.assertIs(frames[2][1], frames[3][1])
+        self.assertEqual([m["frameIndex"] for m, _ in frames], list(range(13, 17)))
+
+    def test_sparse_plate_preserves_fades_edges_and_hit_boxes(self):
+        image = skia.Surface(1920, 1080)
+        canvas = image.getCanvas()
+        canvas.clear(skia.ColorTRANSPARENT)
+        canvas.drawCircle(1432, 801, 104.5, skia.Paint(Color=0xC0803070, AntiAlias=True))
+        canvas.drawRect(skia.Rect.MakeXYWH(1301, 7, 1, 1), skia.Paint(Color=0x01FFFFFF))
+        (self.assets_dir / "big.png").write_bytes(bytes(image.makeImageSnapshot().encodeToData(skia.kPNG, 90)))
+        self.spec["compositions"]["main"]["layers"] = [
+            {"id": "title", "type": "image", "assetId": "big", "fit": "contain",
+             "transform": {"opacity": {"k": [{"t": 0, "v": 0}, {"t": 1, "v": 100}]}}}
+        ]
+        project = self._project_from_spec(self.spec)
+        with Renderer(project, self.project_dir) as optimized, Renderer(project, self.project_dir) as original:
+            with patch.object(original, "_clip_sparse_image"):
+                for scale in (.25, .5, .75, 1):
+                    for t in (.3, 1):
+                        a, boxes = optimized.render(t, scale=scale, collect_boxes=True)
+                        b, expected_boxes = original.render(t, scale=scale, collect_boxes=True)
+                        self.assertEqual(boxes, expected_boxes)
+                        self.assertTrue(a.toarray().tobytes() == b.toarray().tobytes(), (scale, t))
+            self.assertTrue(any(optimized.image_clips.values()))
+
+    def test_interactive_seek_can_pass_pending_precache(self):
+        app = create_app(self.spec_path, tasks=self.root)
+        endpoint = next(route.endpoint for route in app.routes if route.path == "/ws/viewport")
+        entered, release = threading.Event(), threading.Event()
+        original = Viewport.ram_batch
+        received = []
+
+        def delayed(viewport, *args):
+            entered.set()
+            if not release.wait(5):
+                raise RuntimeError("seek never overtook prefetch")
+            return original(viewport, *args)
+
+        class Socket:
+            headers = query_params = {}
+            requests = 0
+
+            async def accept(self):
+                pass
+
+            async def receive_json(self):
+                self.requests += 1
+                if self.requests == 1:
+                    return dict(cmd="ram_preview", precache=True, frameStart=0, frameEnd=2, requestId=1)
+                if self.requests == 2:
+                    await asyncio.to_thread(entered.wait, 2)
+                    return dict(cmd="seek", scale=1, t=.1, requestId=2, maxEdge=480)
+                while not received or not isinstance(received[-1], dict) or received[-1]["type"] != "ram_done":
+                    await asyncio.sleep(.005)
+                raise WebSocketDisconnect()
+
+            async def send_json(self, message):
+                received.append(message)
+
+            async def send_bytes(self, data):
+                received.append(data)
+                release.set()
+
+        with patch.object(Viewport, "ram_batch", delayed):
+            asyncio.run(asyncio.wait_for(endpoint(Socket()), 7))
+        self.assertEqual([msg["requestId"] for msg in received if isinstance(msg, dict)], [2, 1, 1, 1])
+        self.assertTrue(all(data.startswith(b"\xff\xd8") for data in received[1::2]))
 
 
 if __name__ == "__main__":

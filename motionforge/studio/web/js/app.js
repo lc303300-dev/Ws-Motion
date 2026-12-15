@@ -1,4 +1,4 @@
-import { ViewportSocket, api, projectId } from "./ws.js?v=7";
+import { ViewportSocket, api, projectId } from "./ws.js?v=8";
 import { Gizmo } from "./gizmo.js";
 import { Timeline } from "./timeline.js?v=5";
 import { editedValue, inspector, transformAt, transformPatch } from "./inspector.js?v=4";
@@ -25,6 +25,52 @@ let settle, previewTimer, seekTimer, lastPreview = 0, exportTimer, editing, last
 let chain = Promise.resolve();
 let cachedRanges = [];
 const precache = { timer: null, requestId: null, startFrame: 0 };
+// Only settled Skia seeks own these bitmaps. Playback and temporary patches
+// have separate lifetimes, and a patch can share the saved revision.
+const settledFrames = new Map();
+let settledBytes = 0, pendingFull = null;
+
+function dropSettled(key) {
+  const entry = settledFrames.get(key);
+  if (!entry) return;
+  settledBytes -= entry.bytes;
+  entry.bitmap.close();
+  settledFrames.delete(key);
+}
+
+function clearSettled() {
+  pendingFull = null;
+  for (const key of settledFrames.keys()) dropSettled(key);
+}
+
+function keepSettled(key, bitmap, meta) {
+  dropSettled(key);
+  const bytes = bitmap.width * bitmap.height * 4;
+  settledFrames.set(key, { bitmap, meta, bytes });
+  settledBytes += bytes;
+  while (settledBytes > 64 * 1024 ** 2 || settledFrames.size > 32) {
+    dropSettled(settledFrames.keys().next().value);
+  }
+}
+
+function viewportEdge() {
+  const dpr = window.devicePixelRatio || 1;
+  return Math.min(2560, Math.max(960, Math.ceil(Math.max(stage.clientWidth, stage.clientHeight) * dpr)));
+}
+
+function showSettled(maxEdge, settled) {
+  const key = `${project.revision}:${time}:${maxEdge}`;
+  const entry = settledFrames.get(key);
+  if (!entry) return false;
+  settledFrames.delete(key);
+  settledFrames.set(key, entry);
+  latest = 0;
+  pendingFull = null;
+  draw(entry.bitmap, { ...entry.meta, serverMs: 0 });
+  if (settled) schedulePrecache(120);
+  return true;
+}
+
 const exportFormat = $("format"), exportOptions = $("export-options"), exportSettings = $("export-settings");
 const exportButton = $("export"), exportStatus = $("export-status"), exportMessage = $("export-message");
 const exportEta = $("export-eta"), exportProgress = $("export-progress");
@@ -108,7 +154,7 @@ function stepPrecache() {
   if (!next) return;
   precache.startFrame = startFrame;
   precache.requestId = socket.send({
-    cmd: "ram_preview", frameStart: next[0], frameEnd: next[1], quality, revision: project.revision,
+    cmd: "ram_preview", precache: true, frameStart: next[0], frameEnd: next[1], quality, revision: project.revision,
   });
 }
 
@@ -175,16 +221,21 @@ const connectViewport = () => new ViewportSocket({
     if (isGpu()) return;
     if (meta.ram) {
       if (meta.revision === project.revision) {
-        ram.accept(meta, blob, previewQuality.disabled ? "quarter" : previewQuality.value);
+        ram.accept(meta, blob, meta.quality ?? (previewQuality.disabled ? "quarter" : previewQuality.value));
       }
       return;
     }
     if (meta.requestId !== latest) return;
     try {
       const bitmap = await createImageBitmap(blob);
-      if (meta.requestId === latest && meta.revision === project.revision) {
+      if (!isGpu() && meta.requestId === latest && meta.revision === project.revision) {
         draw(bitmap, meta);
         if ((meta.settled || meta.scale === 1) && !ram.session) schedulePrecache(120);
+        if (meta.settled && pendingFull?.id === meta.requestId) {
+          keepSettled(pendingFull.key, bitmap, meta);
+          pendingFull = null;
+          return;
+        }
       }
       bitmap.close();
     } catch (error) { status(error.message, true); }
@@ -209,6 +260,8 @@ const connectViewport = () => new ViewportSocket({
   },
   status: (message, id) => {
     if (id === undefined) {
+      clearSettled();
+      latest = 0;
       cachedRanges = [];
       timeline.setCachedFrames([]);
       stopPrecache();
@@ -229,11 +282,13 @@ function seek(seconds, settled = true) {
     gpu.seek(time);
     return;
   }
+  latest = 0;
+  if (showSettled(viewportEdge(), settled)) return;
   const send = () => {
     lastSeek = performance.now();
     latest = socket.send({ cmd: "seek", t: time, scale: .5, revision: project.revision });
   };
-  if (settled) settle = setTimeout(() => renderFull(), 150);
+  if (settled) settle = setTimeout(() => renderFull(), 32);
   else if (performance.now() - lastSeek >= 37) send();
   else seekTimer = setTimeout(send, 37 - (performance.now() - lastSeek));
 }
@@ -243,9 +298,10 @@ function renderFull() {
     gpu.renderFrame(time, { playing: false });
     return;
   }
-  const dpr = window.devicePixelRatio || 1;
-  const maxEdge = Math.min(2560, Math.max(960, Math.ceil(Math.max(stage.clientWidth, stage.clientHeight) * dpr)));
+  const maxEdge = viewportEdge();
+  if (showSettled(maxEdge, true)) return;
   latest = socket.send({ cmd: "seek", t: time, scale: 1, maxEdge, revision: project.revision });
+  pendingFull = { id: latest, key: `${project.revision}:${time}:${maxEdge}` };
 }
 
 function patchTransform(id, changes) {
@@ -467,6 +523,7 @@ function inlineEdit(id) {
 }
 
 function hydrate(data, message) {
+  clearSettled();
   if (data.revision !== project?.revision) {
     stopPrecache();
     if (ram.session || gpu.session) stop();
@@ -569,6 +626,7 @@ $("play").addEventListener("click", () => {
   startPlayback(time >= last ? 0 : time);
 });
 previewEngine.addEventListener("change", () => {
+  clearSettled();
   localStorage.setItem(enginePreference, previewEngine.value);
   stopPrecache();
   if (ram.session || gpu.session) stop();

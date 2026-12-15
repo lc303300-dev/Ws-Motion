@@ -1,5 +1,6 @@
 import json
 import tempfile
+import time
 import unittest
 import wave
 from pathlib import Path
@@ -12,10 +13,12 @@ from py_aep import parse
 
 from motionforge.ae.direct import export_direct
 from motionforge.ae.spec2ae import Compiler
-from motionforge.export.ffmpeg_pipe import render_project
+from motionforge.core.render_plan import continuous_plate
+from motionforge.export.ffmpeg_pipe import _stream_frames, render_project
 from motionforge.export.verify import verify
+from motionforge.renderer.skia_engine import Renderer
 from motionforge.schema.project import load_project
-from motionforge.studio.server import export_canvas
+from motionforge.studio.server import Export, create_app, export_canvas
 
 
 def _write_png(path: Path, width: int = 200, height: int = 120):
@@ -63,6 +66,86 @@ class ExportPerfTests(unittest.TestCase):
         path = self.root / name
         path.write_text(json.dumps(data, indent=2), encoding="utf-8")
         return path
+
+    def _fixture(self):
+        size = {"width": 256, "height": 160}
+        return self._write_spec({
+            "schemaVersion": "1.0",
+            "meta": {"title": "Export", "designCanvas": size, "renderCanvas": size,
+                     "fps": 30, "duration": 2.0},
+            "assets": {"img": {"type": "image", "src": "assets/card.png"},
+                       "clip": {"type": "video", "src": "assets/clip.mp4"}},
+            "compositions": {"main": {**size, "duration": 2.0, "layers": [
+                {"id": "card", "type": "image", "assetId": "img"},
+                {"id": "film", "type": "video", "assetId": "clip", "out": .4},
+                {"id": "ink", "type": "solid", "width": 65, "height": 80, "fill": "#F0123A",
+                 "transform": {"opacity": 55, "x": {"k": [{"t": .5, "v": 0}, {"t": 1.4, "v": 220}]}}},
+            ]}},
+        })
+
+    def test_shared_slots_preserve_order_bgra_alpha_and_held_tail(self):
+        project = load_project(self._fixture())
+        for workers, alpha in ((1, False), (2, True)):
+            with Renderer(project, self.root) as reference:
+                writes = []
+
+                class Pipe:
+                    def write(self, data):
+                        expected = reference.rgba(len(writes) / 30, alpha=alpha)
+                        rgba = np.frombuffer(expected, np.uint8).reshape(-1, 4)
+                        writes.append(bytes(data) == rgba[:, [2, 1, 0, 3]].tobytes())
+
+                _stream_frames(project, self.root, Pipe(), 59, workers, alpha, None, None)
+                self.assertEqual(writes, [True] * 59)
+
+    def test_video_destination_and_letterbox_keep_exact_pixels(self):
+        project = load_project(self._fixture())
+        comp = project.compositions["main"]
+        card, film, ink = comp.layers
+        film.out = 2
+        film.fit = "contain"
+        comp.layers = [film, card]
+        project.assets["clip"].fps = project.meta.fps
+        self.assertTrue(continuous_plate(project))
+        comp.layers.append(ink)
+        self.assertFalse(continuous_plate(project))
+        comp.layers.pop()
+        for fit in ("contain", "cover", "stretch"):
+            film.fit = fit
+            with Renderer(project, self.root) as target, Renderer(project, self.root) as reference:
+                with patch.object(reference, "_video_covers", return_value=False):
+                    for t in (0, .23, .7, .1):
+                        raw = bytearray(b"\x95" * (256 * 160 * 4))
+                        target.write_bgra(t, raw)
+                        rgba = np.frombuffer(reference.rgba(t), np.uint8).reshape(-1, 4)
+                        self.assertTrue(raw == rgba[:, [2, 1, 0, 3]].tobytes(), (fit, t))
+
+    def test_studio_reuses_only_intact_verified_exports(self):
+        spec = self._fixture()
+        app = create_app(spec, tasks=self.root)
+        endpoints = {route.path: route.endpoint for route in app.routes if hasattr(route, "endpoint")}
+
+        def export(rate=25):
+            job = endpoints["/api/export"](Export(format="mp4", bitrateMbps=rate))
+            deadline = time.monotonic() + 40
+            while time.monotonic() < deadline:
+                state = endpoints["/api/export/{job_id}"](job["jobId"])
+                if state["status"] in {"done", "failed"}:
+                    self.assertEqual(state["status"], "done", state)
+                    return state["render"]
+                time.sleep(.01)
+            self.fail("Studio export timed out")
+
+        result = export()
+        self.assertFalse(result.get("reused"))
+        self.assertTrue(export()["reused"])
+        self.assertFalse(export(30).get("reused"))
+        _write_png(self.assets / "card.png", 170, 90)
+        self.assertFalse(export(30).get("reused"))
+        Path(result["output"]).write_bytes(b"replaced")
+        self.assertFalse(export(30).get("reused"))
+        Path(result["output"]).with_suffix(".verify.json").unlink()
+        self.assertFalse(export(30).get("reused"))
 
     def test_parallel_mp4_export_nvenc_and_libx264_pass_verify(self):
         spec = {

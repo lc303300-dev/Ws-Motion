@@ -6,6 +6,8 @@ export class ViewportSocket {
     this.handlers = { frame, reload, done, status };
     this.id = 0;
     this.pending = null;
+    this.activeSeek = null;
+    this.nextSeek = null;
     this.queue = [];
     this.connect();
   }
@@ -20,6 +22,8 @@ export class ViewportSocket {
     });
     this.socket.addEventListener("close", () => {
       this.pending = null;
+      this.activeSeek = null;
+      this.nextSeek = null;
       this.handlers.status("预览连接已断开，正在重连");
       setTimeout(() => this.connect(), 450);
     });
@@ -29,20 +33,45 @@ export class ViewportSocket {
         if (message.type === "frame") this.pending = message;
         else if (message.type === "reload") this.handlers.reload(message);
         else if (message.type === "ram_done") this.handlers.done(message);
-        else if (message.type === "error") this.handlers.status(message.detail, message.requestId);
+        else if (message.type === "error") {
+          this.finishSeek(message.requestId);
+          this.handlers.status(message.detail, message.requestId);
+        }
       } else if (this.pending) {
         const metadata = this.pending;
         this.pending = null;
+        if (!metadata.ram) this.finishSeek(metadata.requestId);
         this.handlers.frame(metadata, new Blob([data], { type: metadata.mime }));
       }
     });
   }
 
+  finishSeek(requestId) {
+    if (requestId !== this.activeSeek) return;
+    const next = this.nextSeek;
+    this.activeSeek = null;
+    this.nextSeek = null;
+    if (next && this.socket.readyState === WebSocket.OPEN) {
+      this.activeSeek = next.requestId;
+      this.socket.send(next.message);
+    }
+  }
+
   send(data) {
     const requestId = ++this.id;
     const message = JSON.stringify({ ...data, requestId });
-    if (this.socket.readyState === WebSocket.OPEN) this.socket.send(message);
-    else {
+    if (this.socket.readyState === WebSocket.OPEN) {
+      // During a scrub only the latest unsent position can reach the canvas.
+      // Never discard playback ranges or queue a chain of obsolete seeks.
+      if (data.cmd === "seek" || data.cmd === "preview_patch") {
+        if (this.activeSeek !== null) {
+          this.nextSeek = { requestId, message };
+          return requestId;
+        }
+        this.activeSeek = requestId;
+      }
+      this.socket.send(message);
+    } else {
       if (data.cmd === "seek") this.queue = [];
       this.queue.push(message);
     }

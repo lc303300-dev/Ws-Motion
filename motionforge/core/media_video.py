@@ -8,7 +8,6 @@ from collections import OrderedDict
 from pathlib import Path
 
 import av
-import numpy as np
 import skia
 
 
@@ -35,26 +34,28 @@ def _has_alpha(source: Path) -> bool:
 
 
 class VideoClip:
-    def __init__(self, path: Path, *, random_access=False, cache_size=0, max_edge=None):
+    def __init__(self, path: Path, *, random_access=False, cache_size=0, max_edge=None, interactive=False):
         self.container = av.open(str(path))
         self.stream = self.container.streams.video[0]
-        self.stream.thread_type = "SLICE" if random_access else "AUTO"
-        self.stream.codec_context.thread_count = 4
+        codec = self.stream.codec_context
+        # A seek into a long GOP may decode hundreds of reference frames.
+        # Let an interactive original-source decoder use the CPU on its own.
+        parallel = interactive and codec.name in {"hevc", "h264"}
+        self.stream.thread_type = "SLICE" if random_access and not parallel else "AUTO"
+        codec.thread_count = min(12, os.cpu_count() or 4) if parallel else 4
         self.origin = (self.stream.start_time or 0) * float(self.stream.time_base)
         self.duration = ((self.stream.duration * float(self.stream.time_base)) if self.stream.duration
                          else (self.container.duration or 0) / 1_000_000)
         self.decoder = iter(self.container.decode(self.stream))
         self.current = None
-        self.next = next(self.decoder, None)
-        name = self.next.format.name if self.next is not None else ""
-        self.opaque = not _stream_has_alpha(name, self.stream.metadata)
+        self.next = None
+        self.opaque = bool(self.stream.pix_fmt) and not _stream_has_alpha(self.stream.pix_fmt, self.stream.metadata)
         self.previous_time = None
         self.cached_frame = None
         self.cached_image = None
         self.cache = OrderedDict()
         self.cache_size = cache_size
         self.rate = float(self.stream.average_rate or 30)
-        self.random_access = random_access
         self.max_edge = max_edge
         self.frame_size = None
 
@@ -72,17 +73,19 @@ class VideoClip:
             self.cache.move_to_end(key)
             return self.cache[key]
         # Exact frame selection keeps variable-rate sources aligned with their proxy.
-        if self.previous_time is not None and (seconds < self.previous_time - 1e-7
-                                               or seconds - self.previous_time > .45):
+        # A worker's first frame can be minutes into a clip. Start at the
+        # preceding keyframe, then use the same PTS walk as a subsequent seek.
+        previous = self.previous_time if self.previous_time is not None else 0
+        if seconds < previous - 1e-7 or seconds - previous > .45:
             self.decoder.close()
             self.container.seek(int((seconds + self.origin) / self.stream.time_base), stream=self.stream,
                                 backward=True, any_frame=False)
             self.decoder = iter(self.container.decode(self.stream))
             self.current = None
+        if self.current is None:
             self.next = next(self.decoder, None)
-        if self.previous_time is None and self.random_access and seconds > .45:
-            self.previous_time = 0
-            return self.at(seconds)
+            if self.next is not None:
+                self.opaque = not _stream_has_alpha(self.next.format.name, self.stream.metadata)
         while self.next is not None and (self.current is None or self.time(self.next) <= seconds + 1e-7):
             self.current, self.next = self.next, next(self.decoder, None)
         self.previous_time = seconds
@@ -96,15 +99,14 @@ class VideoClip:
             # Decode straight to BGRA: the raster canvas draws in BGRA, and an
             # RGBA source image makes every blit pay a per-pixel channel swap
             # (measured 76ms per full-frame video draw vs ~7ms when formats match).
-            if scale < 1:
-                pixels = self.current.to_ndarray(format="bgra", width=max(1, round(width * scale)),
-                                                 height=max(1, round(height * scale)))
-            else:
-                pixels = self.current.to_ndarray(format="bgra")
-            pixels = np.ascontiguousarray(pixels)
-            self.cached_image = skia.Image.fromarray(pixels, colorType=skia.kBGRA_8888_ColorType,
-                                                     alphaType=skia.kOpaque_AlphaType if self.opaque
-                                                     else skia.kUnpremul_AlphaType)
+            frame = self.current.reformat(format="bgra", width=max(1, round(width * scale)),
+                                          height=max(1, round(height * scale)))
+            plane = frame.planes[0]
+            info = skia.ImageInfo.Make(frame.width, frame.height, skia.kBGRA_8888_ColorType,
+                                       skia.kOpaque_AlphaType if self.opaque else skia.kUnpremul_AlphaType)
+            # Consume padded FFmpeg rows directly. One owned copy lets the
+            # decoder recycle its frame without invalidating cached images.
+            self.cached_image = skia.Image.MakeRasterCopy(skia.Pixmap(info, plane, plane.line_size))
             self.cached_frame = self.current
         if self.cache_size:
             self.cache[key] = self.cached_image
