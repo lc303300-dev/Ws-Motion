@@ -32,6 +32,7 @@
 
 ## 动态参考与执行路线
 
+- 多段首尾帧视频串联、连续运镜或修复接点跳动和停顿时，先读[首尾帧串联指南](knowledge/guides/首尾帧串联.md)。分别检查构图、运动速度、重复动作和播放时序，按接点前后连续帧验收。
 - Blender 只使用[原生制作模式](BLENDER.md)。用 [wsmotion-blender](.agents/skills/wsmotion-blender/SKILL.md) 按镜头查专业资料、验帧和修正。通过本机 Blender 执行原生命令、`.blend` 与可信 `bpy` 脚本，镜头设计以 Blender 能力为准。需要合成时只接收成品媒体。保持可选与解耦，常规命令、Studio 启动和其他渲染器不探测或依赖 Blender。
 
 - 核对素材时，从题材和镜头动作提炼三到五个关键词，用 `python -m motionforge inspire --dynamic --json` 检索 OpenMotion 案例并直接抽帧看关键画面（或通过 `av`/Pillow 对 `01-ref/` 参考片出多帧拼图），**不要专门开浏览器去 `/references` 网页点播视频**。以项目参考原片和案例原片判断气质、镜头运动和剪辑完成度，记录参考片段及可借鉴点。
