@@ -151,8 +151,10 @@ def intake(root, name=None):
         result["handoff"] = (
             f"请在「{Path(__file__).resolve().parents[1]}」打开《命令.md》，直接按“索引执行规范”执行。"
             f"素材目录「{root.absolute()}」，库名「{name}」，参考片相对路径为 {json.dumps(data['references'], ensure_ascii=False)}。"
-            "只用 scripts/video_index.py。先 scan，有重复候选时运行一次 dedupe。循环 prepare、逐页看图、填 answers.json、accept。"
-            "不另写脚本、不装模型、不派子任务。仅记录原片事实，不评价、不选段。声音未核实自动留待办，不靠频谱或转写猜声源。"
+            f"只用 scripts/video_index.py。先 scan，有重复候选时运行一次 dedupe。主 Agent 运行 prepare {name} --agents 12，"
+            "按 dispatch.json 每组派一个能看图的子 Agent，只写各自答案。名额不足分轮执行。主 Agent 用 check 验收，"
+            "只返工失败组，全部通过后由主 Agent 独自 accept，再处理下一批。子 Agent 不再分派。"
+            "不另写脚本、不装模型。仅记录原片事实，不评价、不选段。声音未核实自动留待办。"
             "只读原素材，只写本库。遇 no_fresh_windows 停止，运行 status 回报覆盖情况、待办和读取错误。")
     return result
 
@@ -399,7 +401,7 @@ def main():
     check = commands.add_parser("intake", help="剪辑开工时只读检查索引，按需生成转发文字")
     check.add_argument("root", type=Path)
     check.add_argument("--name", help="指定已有库名或新库名，默认按素材目录匹配")
-    for action in ("scan", "status", "next", "find", "packet", "submit", "dedupe", "prepare", "accept"):
+    for action in ("scan", "status", "next", "find", "packet", "submit", "dedupe", "prepare", "split", "check", "accept"):
         sub = commands.add_parser(action)
         sub.add_argument("name", help="库名，find 使用 ALL 可跨库")
         if action == "scan":
@@ -419,11 +421,14 @@ def main():
             sub.add_argument("--step", type=float, default=0.5)
         if action == "submit":
             sub.add_argument("file", type=Path)
+        if action in {"prepare", "split"}:
+            sub.add_argument("--agents", type=int, choices=range(1, 25),
+                             default=12 if action == "split" else 1, help="按拼图页数分配独立标注组")
         if action == "prepare":
-            sub.add_argument("--limit", type=int, default=5)
+            sub.add_argument("--limit", type=int, help="本批工作段总数，默认每组约 5 段")
             sub.add_argument("--workers", type=int, default=2)
             sub.add_argument("--asr", action="store_true", help="用本库已有 Whisper 模型生成未核实候选")
-        if action == "accept":
+        if action in {"accept", "check", "split"}:
             sub.add_argument("batch", help="prepare 返回的批次 ID")
     a = parser.parse_args()
     if a.action == "intake":
@@ -440,7 +445,7 @@ def main():
             p, read(p / "manifest.json"), a.action, a.role, getattr(a, "terms", []),
             getattr(a, "fresh", False), getattr(a, "need", None))), a.limit))
     data = read(folder / "manifest.json")
-    if a.action in {"dedupe", "prepare", "accept"}:
+    if a.action in {"dedupe", "prepare", "split", "check", "accept"}:
         if __package__:
             from . import video_batches as batches
         else:
@@ -449,8 +454,15 @@ def main():
         if a.action == "dedupe":
             return batches.dedupe(vi, folder, data)
         if a.action == "prepare":
-            return batches.prepare(vi, folder, data, a.limit, a.workers, a.asr)
-        return batches.accept(vi, folder, data, a.batch)
+            limit = a.limit if a.limit is not None else 5 * a.agents
+            result = batches.prepare(vi, folder, data, limit, a.workers, a.asr)
+            if result["count"] and a.agents > 1:
+                result.pop("answers")
+                result.update(batches.split(vi, folder, result["batch"], a.agents))
+            return result
+        if a.action == "split":
+            return batches.split(vi, folder, a.batch, a.agents)
+        return batches.accept(vi, folder, data, a.batch, check=a.action == "check")
     if a.action == "status":
         return report(folder, data)
     jobs = {w["key"]: w for w in windows(data)}

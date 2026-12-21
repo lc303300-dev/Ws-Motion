@@ -245,17 +245,70 @@ def prepare(vi, folder, data, limit, workers, asr=False):
                 answers=str(draft), batch=batch_id)
 
 
-def accept(vi, folder, data, batch_id):
-    """Accept only explicit visual observations. Machine audio never becomes verified speech."""
+def batch_path(folder, batch_id):
     if not re.fullmatch("[0-9a-f]{16}", batch_id):
         raise ValueError("需要 prepare 返回的批次 ID")
-    base = folder / "batches" / batch_id
-    inputs = {m["key"]: m for m in vi.read(base / "materials.json")}
+    return folder / "batches" / batch_id
+
+
+def partition(materials, agents):
+    if not 1 <= agents <= 24:
+        raise ValueError("子 Agent 分组数应为 1–24")
+    groups = [[] for _ in range(min(agents, len(materials)))]
+    loads = [0] * len(groups)
+    # Assign the longest sheets first. A source-time window never spans two jobs.
+    for m in sorted(materials, key=lambda m: -len(m["pages"])):
+        i = min(range(len(groups)), key=loads.__getitem__)
+        groups[i].append(m["key"])
+        loads[i] += max(1, len(m["pages"]))
+    return groups
+
+
+def split(vi, folder, batch_id, agents):
+    base = batch_path(folder, batch_id)
+    materials = vi.read(base / "materials.json")
     answers = vi.read(base / "answers.json")
+    drafts = {a["key"]: a for a in answers}
+    by_key = {m["key"]: m for m in materials}
+    if not materials or len(by_key) != len(materials) or len(drafts) != len(answers) or drafts.keys() != by_key.keys():
+        raise ValueError("批次输入和答案 key 不一致或重复")
+    if any(vi.note_path(folder, m).exists() for m in materials):
+        raise ValueError("批次已有提交，请重新 prepare")
+    plan = base / "team.json"
+    if plan.exists():
+        team = vi.read(plan)
+        if team["agents"] != agents:
+            raise ValueError("该批已分组，保持原分组。名额不足可按组分轮执行")
+    else:
+        team = dict(agents=agents, groups=partition(materials, agents),
+                    draftHash=hashlib.sha256((base / "answers.json").read_bytes()).hexdigest())
+        vi.save(plan, team)
+    tasks = []
+    for n, keys in enumerate(team["groups"], 1):
+        sub = base / f"agent-{n:02}"
+        inputs = sub / "materials.json"
+        output = sub / "answers.json"
+        if not inputs.exists():
+            vi.save(inputs, [{k: by_key[key][k] for k in ("key", "start", "end", "pages", "step", "error")
+                              if k in by_key[key]} for key in keys])
+        if not output.exists():
+            vi.save(output, [drafts[key] for key in keys])
+        prompt = (
+            f"你是画面标注子 Agent {n:02}。只读「{inputs}」和其中的全部 pages，"
+            f"只写「{output}」。保留全部 key 和原片起止秒，仅填写 visual 与 tags。"
+            "按可见变化细分时保持首尾对齐且连续。只写可复核的画面事实，禁止评价、推断、选段和剪辑建议。"
+            "单段无法读取时整项改为只含 key 和 missing 原因。完全不能看图就停止并报告。"
+            "不查音频、不执行库命令、不改其他文件、不再派子任务。完成后仅回报组号、段数及异常。")
+        tasks.append(dict(group=n, count=len(keys), pages=sum(len(by_key[k]["pages"]) for k in keys),
+                          prompt=prompt))
+    vi.save(base / "dispatch.json", tasks)
+    return dict(batch=batch_id, groups=len(tasks), windows=len(materials),
+                dispatch=str(base / "dispatch.json"), check=f"check {folder.name} {batch_id}")
+
+
+def validate_answers(vi, folder, inputs, answers, items, jobs):
     if not inputs or len(answers) != len(inputs) or {a["key"] for a in answers} != set(inputs):
         raise ValueError("批次 key 缺失或重复")
-    items = {f["id"]: f for f in data["files"]}
-    jobs = {w["key"]: w for w in vi.windows(data)}
     notes = []
     for answer in answers:
         w = jobs[answer["key"]]
@@ -281,6 +334,40 @@ def accept(vi, folder, data, batch_id):
         note = dict(key=w["key"], segments=rows)
         vi.validate(w, note)
         notes.append(note)
+    return notes
+
+
+def accept(vi, folder, data, batch_id, *, check=False):
+    """Validate every group before any shared note is written."""
+    base = batch_path(folder, batch_id)
+    materials = vi.read(base / "materials.json")
+    inputs = {m["key"]: m for m in materials}
+    items = {f["id"]: f for f in data["files"]}
+    jobs = {w["key"]: w for w in vi.windows(data)}
+    plan = base / "team.json"
+    if plan.exists():
+        team = vi.read(plan)
+        groups = team["groups"]
+        keys = [k for group in groups for k in group]
+        if len(keys) != len(materials) or len(set(keys)) != len(keys) or set(keys) != set(inputs):
+            raise ValueError("分组范围与批次不匹配，不能提交")
+        if hashlib.sha256((base / "answers.json").read_bytes()).hexdigest() != team["draftHash"]:
+            raise ValueError("分组后总答案发生变化，请先核对，不能同时填写总答案")
+    else:
+        groups = [list(inputs)]
+    notes, errors, ready = [], {}, []
+    for i, keys in enumerate(groups, 1):
+        path = (base / f"agent-{i:02}" if plan.exists() else base) / "answers.json"
+        try:
+            notes.extend(validate_answers(vi, folder, {k: inputs[k] for k in keys}, vi.read(path), items, jobs))
+            ready.append(i)
+        except (ValueError, OSError, KeyError, TypeError) as exc:
+            errors[i] = dict(file=str(path), reason=str(exc))
+    if check:
+        return dict(batch=batch_id, valid=not errors, ready=ready, errors=errors,
+                    missing=[n["key"] for n in notes if any(r["picture"] == "pending" for r in n["segments"])])
+    if errors:
+        raise ValueError(f"以下组未通过校验，本批未写库 {errors}")
     for note in notes:
         vi.save(vi.note_path(folder, note), note)
     return vi.report(folder, data)

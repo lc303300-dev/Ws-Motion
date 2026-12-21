@@ -174,3 +174,54 @@ class VideoIndexTest(unittest.TestCase):
         self.assertFalse(vb.candidates(srt+"原话", [], 20, 21))
         self.assertEqual(vb.candidates(srt+"原话", [[20, 21]], 20, 21),
                          [dict(start=20.1, end=21, text="原话")])
+
+    def test_parallel_batch_no_cross_group_or_partial_commit(self):
+        self.probe.return_value["duration"] = 1200
+        self.cli("scan", "甲", self.root)
+        def fake_packet(folder, w, step, **kwargs):
+            return dict(pages=[str(self.clip)] * (1 + int(w["start"]/20) % 3), audio=[], audioErrors=[])
+        with patch.object(vi, "packet", side_effect=fake_packet):
+            result = self.cli("prepare", "甲", "--agents", 12)
+        self.assertEqual((result["groups"], result["windows"]), (12, 60))
+        self.assertNotIn("answers", result)
+        base = Path(result["dispatch"]).parent
+        batch = result["batch"]
+        work = vi.read(base / "dispatch.json")
+        self.assertEqual([task["pages"] for task in work], [10] * 12)
+        files = sorted(base.glob("agent-*/answers.json"))
+        self.assertEqual(len(files), 12)
+        def fill(path):
+            answers = vi.read(path)
+            for record in answers:
+                record["segments"][0].update(visual="树木", tags=["树木"])
+            vi.save(path, answers)
+        with vb.ThreadPoolExecutor(max_workers=12) as pool:
+            list(pool.map(fill, files[:-1]))
+        self.assertEqual(list(self.cli("check", "甲", batch)["errors"]), [12])
+        self.cli("split", "甲", batch)
+        with self.assertRaises(ValueError):
+            self.cli("split", "甲", batch, "--agents", 6)
+        self.assertEqual(len(self.cli("check", "甲", batch)["ready"]), 11)
+        fill(files[-1])
+        original = vi.read(files[0])
+        vi.save(files[0], vi.read(files[1]))
+        self.assertEqual(list(self.cli("check", "甲", batch)["errors"]), [1])
+        with self.assertRaises(ValueError):
+            self.cli("accept", "甲", batch)
+        self.assertFalse((self.lib / "notes").exists())
+        vi.save(files[0], original)
+        self.assertTrue(self.cli("check", "甲", batch)["valid"])
+        self.assertEqual(self.cli("accept", "甲", batch)["stats"]["source"]["fresh"], 0)
+        self.assertEqual(len(list((self.lib / "notes").glob("*.json"))), 60)
+        with self.assertRaises(ValueError):
+            self.cli("accept", "甲", batch)
+
+    def test_split_existing_batch_and_protect_lead_answers(self):
+        self.cli("scan", "甲", self.root)
+        with patch.object(vi, "packet", side_effect=OSError("不可读")):
+            result = self.cli("prepare", "甲")
+        batch = result["batch"]
+        self.assertEqual(self.cli("split", "甲", batch, "--agents", 24)["groups"], 2)
+        vi.save(Path(result["answers"]), [])
+        with self.assertRaisesRegex(ValueError, "总答案"):
+            self.cli("accept", "甲", batch)
