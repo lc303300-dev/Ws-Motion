@@ -66,7 +66,9 @@ class VideoIndexTest(unittest.TestCase):
         def submit():
             vi.save(batch, [{"key": a["key"], "segments": [row]}])
             return self.cli("submit", "甲", batch)
-        self.assertEqual(submit()["pending"], 2)
+        result = submit()
+        self.assertEqual((result["pending"], result["soundPending"]), (1, 2))
+        self.assertEqual([r["key"] for r in self.cli("next", "甲")], [b["key"]])
         self.assertEqual([r["key"] for r in self.cli("next", "甲", "--fresh")], [b["key"]])
         row.pop("missing")
         row.update(sound="reviewed", audio="风声", evidence=["frames", "audio"])
@@ -138,7 +140,10 @@ class VideoIndexTest(unittest.TestCase):
             self.assertEqual((again["count"], again["reused"]), (0, 2))
             self.assertEqual(self.cli("next", "甲", "--need", "picture"), [])
             self.assertEqual(len(self.cli("next", "甲", "--need", "sound")), 6)
-            self.assertEqual(self.cli("intake", self.root)["state"], "review")
+            intake = self.cli("intake", self.root)
+            self.assertEqual((intake["state"], intake["pendingWindows"], intake["soundPendingWindows"]),
+                             ("ready", 0, 6))
+            self.assertEqual(self.cli("next", "甲"), [])
             self.assertEqual(len({r["path"] for r in self.cli("find", "甲", "河道")}), 3)
             with self.assertRaises(ValueError):
                 self.cli("accept", "甲", first["batch"])
@@ -158,6 +163,50 @@ class VideoIndexTest(unittest.TestCase):
         self.cli("accept", "甲", first["batch"])
         self.assertEqual(self.cli("prepare", "甲")["state"], "no_fresh_windows")
         self.assertEqual(self.cli("status", "甲")["pending"], 2)
+        self.assertEqual(self.cli("intake", self.root)["state"], "review")
+
+    def test_visual_default_and_optional_audio_cache(self):
+        self.cli("scan", "甲", self.root)
+        with patch.object(vi, "packet", return_value=dict(
+                pages=[str(self.clip)], audio=[], audioErrors=[])) as packet:
+            self.cli("prepare", "甲", "--limit", 1)
+            self.assertFalse(packet.call_args.kwargs["audio"])
+            packet.return_value["audio"] = [str(self.clip)]
+            with patch.object(vb, "measure", return_value=dict(wav=str(self.clip))):
+                self.cli("prepare", "甲", "--limit", 1, "--audio")
+            self.assertTrue(packet.call_args.kwargs["audio"])
+            with patch.object(vb, "whisper", return_value={"asr": "test"}) as whisper:
+                self.cli("prepare", "甲", "--limit", 1, "--asr")
+                whisper.assert_called_once()
+            batch = self.cli("prepare", "甲", "--limit", 1)
+            self.assertEqual(vi.read(Path(batch["materials"]))[0]["tracks"], [])
+            self.assertEqual(packet.call_count, 2)
+
+    def test_sound_scope_depends_on_edit_not_library(self):
+        refs = self.root / "参考视频"
+        refs.mkdir()
+        (refs / "参考.mp4").touch()
+        self.assertIn("--audio", self.cli("intake", self.root, "--mode", "dialogue")["handoff"])
+        self.cli("scan", "甲", self.root)
+        windows = self.cli("next", "甲")
+        a, b = [w for w in windows if w["role"] == "source"]
+        for w in windows:
+            row = dict(start=w["start"], end=w["end"], tags=[], visual="人物", picture="reviewed",
+                       evidence=["video"], sound="pending", missing="未核实原声")
+            if w == a:
+                row.pop("missing")
+                row.update(sound="reviewed", audio="人声", evidence=["video", "audio"])
+            vi.save(vi.note_path(self.lib, w), dict(key=w["key"], segments=[row]))
+        self.assertEqual(self.cli("intake", self.root)["state"], "ready")
+        dialogue = self.cli("intake", self.root, "--mode", "dialogue")
+        self.assertEqual((dialogue["state"], dialogue["requiredSoundWindows"], dialogue["requiredSoundPending"]),
+                         ("review", 2, 1))
+        self.assertEqual(dialogue["soundReviewKeys"], [b["key"]])
+        mixed = ["intake", self.root, "--mode", "mixed", "--sound-key"]
+        self.assertEqual(self.cli(*mixed, a["key"])["state"], "ready")
+        self.assertEqual(self.cli(*mixed, b["key"])["state"], "review")
+        with self.assertRaises(ValueError):
+            self.cli(*mixed, "stale")
 
     def test_audio_measurements_and_asr_filters(self):
         path = self.root / "静音.wav"

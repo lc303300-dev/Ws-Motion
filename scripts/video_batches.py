@@ -144,21 +144,26 @@ def whisper(folder, w, info):
         return {"asr": "unavailable", "reason": str(exc)[:300]}
 
 
-def material(vi, folder, item, w, asr=False):
+def material(vi, folder, item, w, asr=False, *, audio=False):
+    audio = audio or asr
     cache = folder / "cache" / w["key"] / "materials.json"
     try:
         current(Path(w["path"]), item)
         if cache.exists():
             saved = vi.read(cache)
-            paths = saved["pages"] + [t["wav"] for t in saved["tracks"]]
-            if saved.get("version") == 1 and saved["pages"] and all(Path(p).is_file() for p in paths):
+            pages = saved["pages"]
+            if saved.get("version") == 1 and pages and all(Path(p).is_file() for p in pages):
+                if not audio:
+                    return {**saved, "tracks": [], "audioErrors": []}
+            if (saved.get("version") == 1 and pages and len(saved["tracks"]) == w["audioTracks"]
+                    and all(Path(p).is_file() for p in pages + [t["wav"] for t in saved["tracks"]])):
                 if asr:
                     for info in saved["tracks"]:
                         if "asr" not in info:
                             info.update(whisper(folder, w, info))
                     vi.save(cache, saved)
                 return saved
-        pkt = vi.packet(folder, w, .5, tolerate_audio_error=True)
+        pkt = vi.packet(folder, w, .5, audio=audio, tolerate_audio_error=True)
         tracks = []
         for file in pkt["audio"]:
             try:
@@ -195,7 +200,7 @@ def queue(vi, folder, data):
     return items, sorted(groups.values(), key=lambda group: ranks[group[0]["role"]])
 
 
-def prepare(vi, folder, data, limit, workers, asr=False):
+def prepare(vi, folder, data, limit, workers, asr=False, *, audio=False):
     if limit < 1 or not 1 <= workers <= 4:
         raise ValueError("limit 至少 1，workers 为 1 到 4")
     items, groups = queue(vi, folder, data)
@@ -233,7 +238,7 @@ def prepare(vi, folder, data, limit, workers, asr=False):
     batch = folder / "batches" / batch_id
     draft = batch / "answers.json"
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        materials = list(pool.map(lambda w: material(vi, folder, items[w["id"]], w, asr), selected))
+        materials = list(pool.map(lambda w: material(vi, folder, items[w["id"]], w, asr, audio=audio), selected))
     vi.save(batch / "materials.json", materials)
     if not draft.exists():
         vi.save(draft, [dict(key=m["key"], segments=[dict(start=m["start"], end=m["end"],
