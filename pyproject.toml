@@ -26,6 +26,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+index-audio = ["webrtcvad-wheels==2.0.14.post1"]
 jianying = ["pyJianYingDraft==0.3.1"]
 grading = ["moderngl==5.13.0", "scipy==1.17.1", "onnxruntime==1.32.0"]
 cast = ["onnxruntime==1.32.0", "usd-core==26.11"]

@@ -132,26 +132,28 @@ def intake(root, name=None):
     known = [f for f in data["files"] if "duration" in f]
     added = sum(f["id"] not in previous for f, _ in jobs)
     removed = len(previous.keys() - {f["id"] for f in data["files"]})
-    unfinished = total = 0
+    unfinished = total = fresh = 0
     for w in windows({**data, "files": known}):
         total += 1
+        fresh += not note_path(folder, w).exists()
         unfinished += any(pending(row) for row in rows(folder, w))
     state = "ready"
     if not data["files"]:
         state = "empty"
-    elif jobs or removed or unfinished:
+    elif jobs or removed or fresh:
         state = "index"
+    elif unfinished:
+        state = "review"
     result = dict(state=state, library=name, root=str(root.absolute()), files=len(data["files"]),
                   newFiles=added, changedOrFailedFiles=len(jobs)-added, removedFiles=removed,
-                  currentWindows=total, pendingWindows=unfinished)
+                  currentWindows=total, pendingWindows=unfinished, freshWindows=fresh)
     if state == "index":
         result["handoff"] = (
             f"请在「{Path(__file__).resolve().parents[1]}」打开《命令.md》，直接按“索引执行规范”执行。"
             f"素材目录「{root.absolute()}」，库名「{name}」，参考片相对路径为 {json.dumps(data['references'], ensure_ascii=False)}。"
-            "你是索引执行 Agent，不再转派。先 scan，保留有效记录，连续分批补齐所有未读时段。"
-            "实际看画面并核对声音，只写可按原片时间和来源复核的事实。禁止评价、打分、选段、创意推断和剪辑建议。"
-            "无法核实的部分标 pending 并写明原因。只读原素材，只写本库，不建工程、不剪辑、不导出。"
-            "完成后运行 status，回报库名、索引路径、覆盖情况、未核实项及读取错误。")
+            "只用 scripts/video_index.py。先 scan，有重复候选时运行一次 dedupe。循环 prepare、逐页看图、填 answers.json、accept。"
+            "不另写脚本、不装模型、不派子任务。仅记录原片事实，不评价、不选段。声音未核实自动留待办，不靠频谱或转写猜声源。"
+            "只读原素材，只写本库。遇 no_fresh_windows 停止，运行 status 回报覆盖情况、待办和读取错误。")
     return result
 
 
@@ -271,6 +273,9 @@ def report(folder, data):
         s = stats[w["role"]]
         s["windows"] += 1
         segments = rows(folder, w)
+        s["fresh"] += int(not note_path(folder, w).exists())
+        s["picturePending"] += int(any(r["picture"] == "pending" for r in segments))
+        s["soundPending"] += int(any(r["sound"] == "pending" for r in segments))
         if any(pending(r) for r in segments):
             missing.append(w["key"])
             s["pending"] += 1
@@ -283,12 +288,13 @@ def report(folder, data):
                   pending=len(missing), errors=[f["path"] for f in files if "error" in f])
     lines = [f"# {folder.name} · 视频索引", "", data["root"], "",
              "索引只记录视听事实。覆盖秒数按已标注的原片区间统计，抽帧间隔及声音来源见每段记录。", "",
-             "| 分类 | 文件 | 小时 | 工作段 | 待核对段 | 画面标注覆盖（秒） | 声音标注覆盖（秒） | 读取失败 |",
-             "|---|---:|---:|---:|---:|---:|---:|---:|"]
+             "| 分类 | 文件 | 小时 | 工作段 | 未提交 | 画面待核实 | 声音待核实 | 画面覆盖（秒） | 声音覆盖（秒） | 读取失败 |",
+             "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
     for role, s in sorted(stats.items()):
         lines.append(f"| {role} | {s['files']} | {s['seconds']/3600:.3f} | {s['windows']} | "
-                     f"{s['pending']} | {s['pictureSeconds']:.1f} | {s['soundSeconds']:.1f} | {s['errors']} |")
-    lines += ["", f"同名同大小候选共 {result['possibleDuplicateGroups']} 组，未自动合并。",
+                     f"{s['fresh']} | {s['picturePending']} | {s['soundPending']} | "
+                     f"{s['pictureSeconds']:.1f} | {s['soundSeconds']:.1f} | {s['errors']} |")
+    lines += ["", f"同名同大小候选共 {result['possibleDuplicateGroups']} 组。哈希一致时可复用记录，保留各条原路径。",
               "source 为原片，reference 为参考片，proxy 为缺少同名原片的代理。", "",
               "| 子目录 | 文件数 | 分钟 |", "|---|---:|---:|"]
     for group, items in sorted(groups.items()):
@@ -301,7 +307,7 @@ def report(folder, data):
     return result
 
 
-def lookup(folder, data, action, role, words, fresh=False):
+def lookup(folder, data, action, role, words, fresh=False, need=None):
     by_id = {f["id"]: f for f in data["files"]}
     for w in windows(data):
         if role != "all" and w["role"] != role:
@@ -311,6 +317,8 @@ def lookup(folder, data, action, role, words, fresh=False):
         f = by_id[w["id"]]
         parts = rows(folder, w)
         if action == "next":
+            if need and not any(r[need] == "pending" for r in parts):
+                continue
             if any(pending(r) for r in parts):
                 yield {**w, "prior": parts, "sidecars": f["sidecars"]}
             continue
@@ -321,7 +329,7 @@ def lookup(folder, data, action, role, words, fresh=False):
                 yield dict(library=folder.name, **w, fps=f["fps"], size=f["size"], segment=row)
 
 
-def packet(folder, w, step):
+def packet(folder, w, step, *, tolerate_audio_error=False):
     """Decode a complete window and retain timed previews and abrupt changes."""
     import subprocess
     import numpy as np
@@ -330,11 +338,12 @@ def packet(folder, w, step):
         raise ValueError("预览间隔范围为 0.04–1 秒")
     out = folder / "cache" / w["key"] / str(step)
     out.mkdir(exist_ok=True, parents=True)
-    frames, pages, tracks = [], [], []
+    frames, pages, tracks, errors = [], [], [], []
     start, end = w["start"], w["end"]
     with av.open(w["path"]) as c:
         v = stream(c)
         v.thread_type = "AUTO"
+        v.thread_count = 4
         origin = v.start_time or 0
         if start:
             c.seek(origin + int(start / v.time_base), stream=v)
@@ -368,13 +377,19 @@ def packet(folder, w, step):
         pages.append(str(path))
     for i in range(w["audioTracks"]):
         path = out / f"audio-{i}.wav"
-        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-ss", str(start),
-                        "-i", w["path"], "-t", str(end-start), "-map", f"0:a:{i}",
-                        "-ac", "1", "-ar", "16000", str(path)], check=True)
-        if path.stat().st_size < 100:
-            raise ValueError("音轨为空，需检查时间范围")
-        tracks.append(str(path))
-    return {**w, "pages": pages, "audio": tracks, "timestamps": [round(t, 6) for t, _ in frames]}
+        try:
+            subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-ss", str(start),
+                            "-i", w["path"], "-t", str(end-start), "-map", f"0:a:{i}",
+                            "-ac", "1", "-ar", "16000", str(path)], check=True, timeout=90)
+            if path.stat().st_size < 100:
+                raise ValueError("音轨为空，需检查时间范围")
+            tracks.append(str(path))
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            if not tolerate_audio_error:
+                raise
+            errors.append({"track": i, "error": str(exc)})
+    return {**w, "pages": pages, "audio": tracks, "audioErrors": errors,
+            "timestamps": [round(t, 6) for t, _ in frames]}
 
 
 def main():
@@ -384,7 +399,7 @@ def main():
     check = commands.add_parser("intake", help="剪辑开工时只读检查索引，按需生成转发文字")
     check.add_argument("root", type=Path)
     check.add_argument("--name", help="指定已有库名或新库名，默认按素材目录匹配")
-    for action in ("scan", "status", "next", "find", "packet", "submit"):
+    for action in ("scan", "status", "next", "find", "packet", "submit", "dedupe", "prepare", "accept"):
         sub = commands.add_parser(action)
         sub.add_argument("name", help="库名，find 使用 ALL 可跨库")
         if action == "scan":
@@ -398,11 +413,18 @@ def main():
             sub.add_argument("terms", nargs="*")
         if action == "next":
             sub.add_argument("--fresh", action="store_true", help="跳过已有部分记录的段")
+            sub.add_argument("--need", choices=("picture", "sound"), help="按待核实画面或声音筛选")
         if action == "packet":
             sub.add_argument("key")
             sub.add_argument("--step", type=float, default=0.5)
         if action == "submit":
             sub.add_argument("file", type=Path)
+        if action == "prepare":
+            sub.add_argument("--limit", type=int, default=5)
+            sub.add_argument("--workers", type=int, default=2)
+            sub.add_argument("--asr", action="store_true", help="用本库已有 Whisper 模型生成未核实候选")
+        if action == "accept":
+            sub.add_argument("batch", help="prepare 返回的批次 ID")
     a = parser.parse_args()
     if a.action == "intake":
         return intake(a.root, a.name)
@@ -416,8 +438,19 @@ def main():
             a.action == "find" and a.name == "ALL") else [folder]
         return list(islice((match for p in folders for match in lookup(
             p, read(p / "manifest.json"), a.action, a.role, getattr(a, "terms", []),
-            getattr(a, "fresh", False))), a.limit))
+            getattr(a, "fresh", False), getattr(a, "need", None))), a.limit))
     data = read(folder / "manifest.json")
+    if a.action in {"dedupe", "prepare", "accept"}:
+        if __package__:
+            from . import video_batches as batches
+        else:
+            import video_batches as batches
+        vi = sys.modules[__name__]
+        if a.action == "dedupe":
+            return batches.dedupe(vi, folder, data)
+        if a.action == "prepare":
+            return batches.prepare(vi, folder, data, a.limit, a.workers, a.asr)
+        return batches.accept(vi, folder, data, a.batch)
     if a.action == "status":
         return report(folder, data)
     jobs = {w["key"]: w for w in windows(data)}

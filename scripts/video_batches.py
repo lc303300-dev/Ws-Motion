@@ -1,0 +1,286 @@
+"""Local batch preparation for video_index. No model downloads or project writes."""
+import hashlib
+import math
+import re
+import subprocess
+import sys
+import wave
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import numpy as np
+
+VAD_LIB = Path(__file__).resolve().parents[1] / "tasks" / "_cache" / "video-index" / "vad"
+if VAD_LIB.is_dir():
+    sys.path.append(str(VAD_LIB))
+
+
+def current(path, item):
+    stat = path.stat()
+    if (stat.st_size, stat.st_mtime_ns) != (item["bytes"], item["mtimeNs"]):
+        raise ValueError(f"文件已变化，重新 scan 后再处理 {path}")
+
+
+def digest(vi, folder, data, item):
+    path = Path(data["root"]) / item["path"]
+    current(path, item)
+    dest = folder / "cache" / "sha256" / f"{item['id']}-{item['version']}.json"
+    if dest.exists():
+        return vi.read(dest)["sha256"]
+    with path.open("rb") as source:
+        value = hashlib.file_digest(source, "sha256").hexdigest()
+    current(path, item)
+    vi.save(dest, {"sha256": value})
+    return value
+
+
+def dedupe(vi, folder, data):
+    groups = defaultdict(list)
+    for f in data["files"]:
+        if "duration" in f:
+            groups[f["role"], Path(f["path"]).name.casefold(), f["bytes"]].append(f)
+    targets = [f for group in groups.values() if len(group) > 1 for f in group]
+
+    def check(f):
+        try:
+            return digest(vi, folder, data, f), None
+        except (OSError, ValueError, KeyError) as exc:
+            return None, str(exc)
+
+    errors = {}
+    hashes = set()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        for item, (sha, error) in zip(targets, pool.map(check, targets)):
+            if error:
+                errors[item["path"]] = error
+            else:
+                hashes.add(sha)
+    _, groups = queue(vi, folder, data)
+    return dict(checked=len(targets)-len(errors), distinctHashes=len(hashes),
+                independentWindows=len(groups), duplicateWindows=sum(len(g)-1 for g in groups),
+                errors=errors)
+
+
+def dbfs(value):
+    return round(20 * math.log10(value / 32768), 2) if value else None
+
+
+def intervals(mask, step, origin, duration, minimum):
+    edges = np.diff(np.r_[0, np.asarray(mask, dtype=int), 0])
+    return [[round(origin + a * step, 4), round(origin + min(duration, b * step), 4)]
+            for a, b in zip(np.flatnonzero(edges == 1), np.flatnonzero(edges == -1))
+            if (b - a) * step >= minimum]
+
+
+def measure(path, origin):
+    with wave.open(str(path), "rb") as src:
+        if (src.getnchannels(), src.getsampwidth(), src.getframerate()) != (1, 2, 16000):
+            raise ValueError("需单声道 16 kHz PCM16")
+        raw = src.readframes(src.getnframes())
+    x = np.frombuffer(raw, dtype="<i2").astype(float)
+    if not len(x):
+        raise ValueError("未解出音频样本")
+    duration = len(x) / 16000
+    blocks = np.pad(x, (0, -len(x) % 480)).reshape(-1, 480)
+    levels = np.sqrt(np.mean(blocks**2, axis=1))
+    result = dict(wav=str(path), seconds=duration, allZero=not bool(x.any()),
+                  rmsDbfs=dbfs(np.sqrt(np.mean(x**2))), peakDbfs=dbfs(np.max(abs(x))),
+                  lowLevelRanges=intervals(levels < 32768 * 10**(-50/20), .03, origin, duration, .3))
+    try:
+        import webrtcvad
+    except ImportError:
+        result["vad"] = "unavailable"
+        return result
+    detector = webrtcvad.Vad(3)
+    mask = [detector.is_speech(block.astype("<i2").tobytes(), 16000) for block in blocks]
+    result["vad"] = "WebRTC-3"
+    result["speechCandidates"] = intervals(mask, .03, origin, duration, .27)
+    return result
+
+
+SRT = re.compile(r"(\d+):(\d+):(\d+),(\d+)\s+-->\s+(\d+):(\d+):(\d+),(\d+)\s*\n(.+?)(?=\n\s*\n|\Z)", re.S)
+
+
+def candidates(text, ranges, start, end):
+    def seconds(h, m, s, ms):
+        return int(h)*3600 + int(m)*60 + int(s) + int(ms)/1000
+    output = []
+    for match in SRT.finditer(text.strip()):
+        groups = match.groups()
+        a = round(start + seconds(*groups[:4]), 6)
+        b = min(end, round(start + seconds(*groups[4:8]), 6))
+        line = groups[-1].strip()
+        if (not any(char.isalnum() for char in line) or re.search(r"字幕|[貝贝][爾尔]|[（(\[【].+[）)\]】]|[订訂][阅閱]|点赞|thanks for watching", line, re.I)
+                or not any(min(b, v) - max(a, u) >= .2 for u, v in ranges)):
+            continue
+        output.append(dict(start=a, end=b, text=line))
+    return output
+
+
+def whisper(folder, w, info):
+    # Hypotheses are kept outside the searchable index, even if VAD fires.
+    if not info.get("speechCandidates"):
+        return {"asr": "no_vad_candidates" if "speechCandidates" in info else "no_vad"}
+    models = folder / "cache" / "_models"
+    model = next((p for p in (models / "ggml-base.bin", models / "ggml-small.bin") if p.is_file()), None)
+    if not model:
+        return {"asr": "no_local_model"}
+    wav = Path(info["wav"])
+    out = wav.with_suffix(".candidate.srt")
+    # Fixed, program-generated relative paths avoid Win32 drive colons in the filter argument.
+    relative = model.relative_to(folder / "cache").as_posix()
+    destination = out.relative_to(folder / "cache").as_posix()
+    args = ["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-i", str(wav),
+            "-af", f"whisper=model={relative}:language=auto:queue=20:use_gpu=false:format=srt:destination={destination}",
+            "-f", "null", "-"]
+    try:
+        out.write_text("", encoding="utf-8")
+        subprocess.run(args, cwd=folder / "cache", check=True, timeout=45,
+                       capture_output=True, encoding="utf-8", errors="replace")
+        lines = candidates(out.read_text(encoding="utf-8-sig"), info["speechCandidates"], w["start"], w["end"])
+        return {"asr": model.name, "unverified": lines}
+    except (OSError, UnicodeError, subprocess.SubprocessError) as exc:
+        return {"asr": "unavailable", "reason": str(exc)[:300]}
+
+
+def material(vi, folder, item, w, asr=False):
+    cache = folder / "cache" / w["key"] / "materials.json"
+    try:
+        current(Path(w["path"]), item)
+        if cache.exists():
+            saved = vi.read(cache)
+            paths = saved["pages"] + [t["wav"] for t in saved["tracks"]]
+            if saved.get("version") == 1 and saved["pages"] and all(Path(p).is_file() for p in paths):
+                if asr:
+                    for info in saved["tracks"]:
+                        if "asr" not in info:
+                            info.update(whisper(folder, w, info))
+                    vi.save(cache, saved)
+                return saved
+        pkt = vi.packet(folder, w, .5, tolerate_audio_error=True)
+        tracks = []
+        for file in pkt["audio"]:
+            try:
+                info = measure(file, w["start"])
+                if asr:
+                    info.update(whisper(folder, w, info))
+                tracks.append(info)
+            except (OSError, ValueError, wave.Error) as exc:
+                tracks.append(dict(wav=file, error=str(exc)))
+        current(Path(w["path"]), item)
+        result = dict(**w, version=1, pages=pkt["pages"], step=.5, tracks=tracks,
+                      audioErrors=pkt["audioErrors"], sidecars=item["sidecars"])
+        vi.save(cache, result)
+        return result
+    except Exception as exc:
+        return dict(**w, error=str(exc), pages=[], tracks=[])
+
+
+def group_key(vi, folder, f, w):
+    cached = folder / "cache" / "sha256" / f"{f['id']}-{f['version']}.json"
+    if cached.is_file():
+        sha = vi.read(cached)["sha256"]
+        if re.fullmatch("[a-f0-9]{64}", sha):
+            return (sha, w["role"], w["start"], w["end"], w["audioTracks"])
+    return (w["key"],)
+
+
+def queue(vi, folder, data):
+    items = {f["id"]: f for f in data["files"]}
+    groups = defaultdict(list)
+    for w in vi.windows(data):
+        groups[group_key(vi, folder, items[w["id"]], w)].append(w)
+    ranks = {"source": 0, "reference": 1, "proxy": 2}
+    return items, sorted(groups.values(), key=lambda group: ranks[group[0]["role"]])
+
+
+def prepare(vi, folder, data, limit, workers, asr=False):
+    if limit < 1 or not 1 <= workers <= 4:
+        raise ValueError("limit 至少 1，workers 为 1 到 4")
+    items, groups = queue(vi, folder, data)
+    selected, reused, failures = [], [], {}
+    for group in groups:
+        fresh = [w for w in group if not vi.note_path(folder, w).exists()]
+        if not fresh:
+            continue
+        # Only reuse observations from the media itself, not externally supplied transcripts.
+        source = next((w for w in group if vi.note_path(folder, w).exists()
+                       and all(r["picture"] == "reviewed" and "transcript" not in r["evidence"]
+                               for r in vi.rows(folder, w))), None)
+        if source:
+            try:
+                current(Path(source["path"]), items[source["id"]])
+                for w in fresh:
+                    current(Path(w["path"]), items[w["id"]])
+                    note = dict(key=w["key"], segments=vi.rows(folder, source),
+                                author="SHA256 " + source["key"])
+                    vi.validate(w, note)
+                    vi.save(vi.note_path(folder, w), note)
+                    reused.append(w["key"])
+                continue
+            except (OSError, ValueError) as exc:
+                failures[source["key"]] = str(exc)
+        selected.append(fresh[0])
+        if len(selected) == limit:
+            break
+    if reused:
+        vi.report(folder, data)
+    result = dict(reused=len(reused), errors=failures, count=len(selected))
+    if not selected:
+        return dict(**result, state="no_fresh_windows", pending=vi.report(folder, data)["pending"])
+    batch_id = hashlib.sha256("|".join(w["key"] for w in selected).encode()).hexdigest()[:16]
+    batch = folder / "batches" / batch_id
+    draft = batch / "answers.json"
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        materials = list(pool.map(lambda w: material(vi, folder, items[w["id"]], w, asr), selected))
+    vi.save(batch / "materials.json", materials)
+    if not draft.exists():
+        vi.save(draft, [dict(key=m["key"], segments=[dict(start=m["start"], end=m["end"],
+                        visual="", tags=[])]) for m in materials])
+    for m in materials:
+        if "error" in m:
+            failures[m["key"]] = m["error"]
+    return dict(**result, state="annotate", materials=str(batch / "materials.json"),
+                answers=str(draft), batch=batch_id)
+
+
+def accept(vi, folder, data, batch_id):
+    """Accept only explicit visual observations. Machine audio never becomes verified speech."""
+    if not re.fullmatch("[0-9a-f]{16}", batch_id):
+        raise ValueError("需要 prepare 返回的批次 ID")
+    base = folder / "batches" / batch_id
+    inputs = {m["key"]: m for m in vi.read(base / "materials.json")}
+    answers = vi.read(base / "answers.json")
+    if not inputs or len(answers) != len(inputs) or {a["key"] for a in answers} != set(inputs):
+        raise ValueError("批次 key 缺失或重复")
+    items = {f["id"]: f for f in data["files"]}
+    jobs = {w["key"]: w for w in vi.windows(data)}
+    notes = []
+    for answer in answers:
+        w = jobs[answer["key"]]
+        if vi.note_path(folder, w).exists():
+            raise ValueError("该段已提交，请重新 prepare 获取未标注段")
+        m = inputs[w["key"]]
+        if set(answer) == {"key", "missing"}:
+            rows = [dict(start=w["start"], end=w["end"], picture="pending", evidence=[],
+                         sound="pending" if w["audioTracks"] else "none", tags=[], missing=answer["missing"])]
+        else:
+            if set(answer) != {"key", "segments"} or not m["pages"]:
+                raise ValueError("需要有效拼图和分段，无法读取请写 key 与 missing")
+            current(Path(w["path"]), items[w["id"]])
+            rows = []
+            for part in answer["segments"]:
+                if set(part) - {"start", "end", "visual", "tags", "subject", "scene", "motion", "light", "shot"}:
+                    raise ValueError("本批次只接受画面事实")
+                vi.factual_text(part.get("visual"))
+                row = dict(**part, picture="reviewed", evidence=["frames"], step=.5, sound="none")
+                if w["audioTracks"]:
+                    row.update(sound="pending", missing="原声未核实")
+                rows.append(row)
+        note = dict(key=w["key"], segments=rows)
+        vi.validate(w, note)
+        notes.append(note)
+    for note in notes:
+        vi.save(vi.note_path(folder, note), note)
+    return vi.report(folder, data)

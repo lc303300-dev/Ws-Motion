@@ -1,10 +1,12 @@
 import sys
 import tempfile
 import unittest
+import wave
 from pathlib import Path
 from unittest.mock import patch
 
 from scripts import video_index as vi
+from scripts import video_batches as vb
 
 
 class VideoIndexTest(unittest.TestCase):
@@ -111,3 +113,64 @@ class VideoIndexTest(unittest.TestCase):
         self.assertEqual({x["role"] for x in self.cli("find", "甲")}, {"source"})
         self.assertEqual({x["role"] for x in self.cli("find", "甲", "--role", "all")},
                          {"reference", "source", "proxy"})
+
+    def test_prepare_accept_and_duplicate_reuse(self):
+        for sub, content in [("a", b"video"), ("b", b"other")]:
+            path = self.root / sub / self.clip.name
+            path.parent.mkdir()
+            path.write_bytes(content)
+        self.cli("scan", "甲", self.root)
+        hashes = self.cli("dedupe", "甲")
+        self.assertEqual((hashes["checked"], hashes["distinctHashes"]), (3, 2))
+        with patch.object(vi, "packet", return_value=dict(
+                pages=[str(self.clip)], audio=[], audioErrors=[])) as packet:
+            first = self.cli("prepare", "甲")
+            self.assertEqual(first["count"], 4)
+            answers = Path(first["answers"])
+            notes = vi.read(answers)
+            for entry in notes:
+                entry["segments"][0].update(visual="河道", tags=["水面"])
+            vi.save(answers, notes)
+            self.assertEqual(self.cli("prepare", "甲"), first)
+            self.assertEqual(packet.call_count, 4)
+            self.cli("accept", "甲", first["batch"])
+            again = self.cli("prepare", "甲")
+            self.assertEqual((again["count"], again["reused"]), (0, 2))
+            self.assertEqual(self.cli("next", "甲", "--need", "picture"), [])
+            self.assertEqual(len(self.cli("next", "甲", "--need", "sound")), 6)
+            self.assertEqual(self.cli("intake", self.root)["state"], "review")
+            self.assertEqual(len({r["path"] for r in self.cli("find", "甲", "河道")}), 3)
+            with self.assertRaises(ValueError):
+                self.cli("accept", "甲", first["batch"])
+
+    def test_batch_validation_before_writes_and_missing(self):
+        self.cli("scan", "甲", self.root)
+        with patch.object(vi, "packet", side_effect=OSError("无法解码")):
+            first = self.cli("prepare", "甲")
+        answers = Path(first["answers"])
+        a, b = vi.read(answers)
+        a = dict(key=a["key"], missing="无法解码")
+        vi.save(answers, [a, b])
+        with self.assertRaises(ValueError):
+            self.cli("accept", "甲", first["batch"])
+        self.assertFalse((self.lib / "notes").exists())
+        vi.save(answers, [a, dict(key=b["key"], missing="无法解码")])
+        self.cli("accept", "甲", first["batch"])
+        self.assertEqual(self.cli("prepare", "甲")["state"], "no_fresh_windows")
+        self.assertEqual(self.cli("status", "甲")["pending"], 2)
+
+    def test_audio_measurements_and_asr_filters(self):
+        path = self.root / "静音.wav"
+        with wave.open(str(path), "wb") as audio:
+            audio.setparams((1, 2, 16000, 0, "NONE", ""))
+            audio.writeframes(bytes(32000))
+        info = vb.measure(path, 20)
+        self.assertTrue(info["allZero"])
+        self.assertEqual(info["lowLevelRanges"], [[20, 21]])
+        self.assertNotIn("sound", info)
+        srt = "0\n00:00:00,100 --> 00:00:01,000\n"
+        for line in ["(字幕製作:貝爾)", "(下班)", "。"]:
+            self.assertFalse(vb.candidates(srt+line, [[20, 21]], 20, 21))
+        self.assertFalse(vb.candidates(srt+"原话", [], 20, 21))
+        self.assertEqual(vb.candidates(srt+"原话", [[20, 21]], 20, 21),
+                         [dict(start=20.1, end=21, text="原话")])
