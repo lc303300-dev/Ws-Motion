@@ -2,13 +2,14 @@
 
 Every project keeps its artboard pixels in ``meta.designCanvas`` so imported
 coordinates stay exact, and encodes at a standard ``meta.renderCanvas``. MP4
-(yuv420p) and WebM (yuva420p) require even sides, and a 2560 longest edge keeps
-vertical 9:16 at 1440×2560 instead of inheriting an artboard width such as 1125.
+(yuv420p) and WebM (yuva420p) require even sides, and a 1920 longest edge keeps
+vertical 9:16 at 1080×1920 instead of inheriting an artboard width such as 1125.
 """
 
 import math
 
-LONG_EDGE = 2560
+from motionforge.core.defaults import LONG_EDGE
+
 SCHEMA_MAX = 16384
 
 

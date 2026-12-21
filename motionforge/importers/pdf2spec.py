@@ -6,7 +6,8 @@ from pathlib import Path
 import pymupdf
 from fontTools.ttLib import TTFont
 
-from motionforge.core.canvas import LONG_EDGE, render_canvas
+from motionforge.core.canvas import render_canvas
+from motionforge.core.defaults import DEFAULT_FPS, LONG_EDGE
 from motionforge.importers.ai_extract.aicache import open_artboards
 from motionforge.importers.ai_extract.bgrender import export_plates
 from motionforge.importers.ai_extract.native_export import InkExtractor
@@ -56,7 +57,7 @@ def css_matrix(image):
             "css": list(unit_to_pixels(raw, image["width"], image["height"])), "bbox": list(image["bbox"])}
 
 
-def export_page(document, index, root, *, duration=6.0, fps=30.0, render_width=None, long_edge=LONG_EDGE):
+def export_page(document, index, root, *, duration=6.0, fps=DEFAULT_FPS, render_width=None, long_edge=LONG_EDGE):
     page = document[index]
     width, height = round(page.rect.width), round(page.rect.height)
     # The artboard keeps its own pixels; the plate is plotted even at the standard long edge.
@@ -125,7 +126,7 @@ def export_page(document, index, root, *, duration=6.0, fps=30.0, render_width=N
                                          "background": "assets/background.png"})
 
 
-def extract_pdf(source: Path, output: Path, *, pages=None, duration=6.0, fps=30.0, render_width=None,
+def extract_pdf(source: Path, output: Path, *, pages=None, duration=6.0, fps=DEFAULT_FPS, render_width=None,
                 long_edge=LONG_EDGE):
     with open_artboards(source) as document:
         indexes = list(range(len(document))) if pages is None else [n - 1 for n in pages]

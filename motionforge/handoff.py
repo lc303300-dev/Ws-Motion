@@ -6,6 +6,7 @@ import unicodedata
 from pathlib import Path
 from urllib.parse import unquote
 
+from motionforge.core.defaults import DEFAULT_FPS
 from motionforge.versions import (Library, delivery_for, regression_fixture_id, split_key,
                                   task_projects, version_key, versions)
 
@@ -80,7 +81,7 @@ def _timeline(spec):
     return {
         "title": meta.get("title"),
         "duration": meta.get("duration"),
-        "fps": meta.get("fps", 30),
+        "fps": meta.get("fps", DEFAULT_FPS),
         "designCanvas": meta.get("designCanvas"),
         "renderCanvas": meta.get("renderCanvas"),
         "mainLayerCount": len(layers),

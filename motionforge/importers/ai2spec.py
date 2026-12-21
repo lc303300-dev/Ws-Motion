@@ -8,7 +8,8 @@ from pathlib import Path
 from fontTools.ttLib import TTFont
 from PIL import Image
 
-from motionforge.core.canvas import LONG_EDGE, render_canvas
+from motionforge.core.canvas import render_canvas
+from motionforge.core.defaults import DEFAULT_FPS, LONG_EDGE
 from motionforge.importers.ai_extract.aicache import CACHE, fingerprint, open_artboards
 from motionforge.importers.ai_extract.native_export import InkExtractor
 from motionforge.importers.common import color, copy_font, image_pair, project_doc, save_project
@@ -153,7 +154,7 @@ def import_page(page, source, directory, gfx_dir, output, *, duration, fps, anim
                                          "reference": "reference.png", "background": background.relative_to(root).as_posix()})
 
 
-def extract_ai(source, output, *, pages_spec=None, pages=None, fps=30, duration=6, render_width=None, animate=False,
+def extract_ai(source, output, *, pages_spec=None, pages=None, fps=DEFAULT_FPS, duration=6, render_width=None, animate=False,
                long_edge=LONG_EDGE):
     if source.suffix.lower() == ".json":
         pages_spec = source

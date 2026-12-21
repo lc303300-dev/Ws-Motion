@@ -449,7 +449,7 @@ function bind() {
 async function init() {
   setBusy(true);
   doc=await api("project");
-  fps=doc.spec.meta.fps || 30;
+  fps=doc.spec.meta.fps || 25;
   ({width,height}=doc.spec.meta.renderCanvas);
   $("project").textContent=doc.spec.meta.title||doc.projectId;
   $("resolution").textContent=width+" × "+height+" · "+fps+" fps";

@@ -65,7 +65,7 @@ MCP 配置按本机路径生成到 `.mcp.json`、`.codex/config.toml` 和 `.agen
 
 本仓库同时是一个 DSH bundle（[`dsh/`](dsh/package.json)）：把 `motionforge.studio.mcp_server` 以 stdio MCP 服务器注册到 DSH，并随包分发 `wsmotion-studio` 技能。安装后 Agent 直接拿到 `mcp__wsmotion__*` 工具，不必依赖客户端各自的 MCP 配置文件。
 
-当前版本暴露八个工具：`wsmotion_project_validate`、`wsmotion_project_contact_sheet`、`wsmotion_api_settings_read`、`wsmotion_api_settings_update`、`wsmotion_studio_start`、`wsmotion_studio_restart`、`wsmotion_studio_status`、`wsmotion_studio_stop`。其中两个 API 池工具与 Studio Lite 的 Settings 共用同一份工作区配置（`.motionforge/api-settings.sqlite3`），读取只回报凭证是否已配置，不回密钥内容。
+当前版本提供九个工具，包括 `wsmotion_cut`、`wsmotion_project_validate`、`wsmotion_project_contact_sheet`、`wsmotion_api_settings_read`、`wsmotion_api_settings_update`、`wsmotion_studio_start`、`wsmotion_studio_restart`、`wsmotion_studio_status`、`wsmotion_studio_stop`。其中两个 API 池工具与 Studio Lite 的 Settings 共用同一份工作区配置（`.motionforge/api-settings.sqlite3`），读取只回报凭证是否已配置，不回密钥内容。
 
 装进 DSH profile（Desktop 或 Web 的 Plugins 面板「Add plugin」选目录亦可）：
 
@@ -219,7 +219,9 @@ $poster = 'tasks/20261204-1010-poster'
 
 示例路径使用各自的任务目录。从任务模板初始化后，逐页提取到对应任务的 `project/`。PDF 兼容的 `.ai` 可直接从内嵌画板提取。有旧 `pages.spec.json` 时可一并迁移实测文字坐标、可用的分层图形与字体。PDF 工程保存矩阵与字形轨迹，复杂绘制保留为底图与原始文字墨迹，改字继续使用原行起点及完整字体回退。旧输入路径按只读使用。
 
-导入默认把渲染画布建成最长边 2560 且两边为偶数（1125×2000 → 1440×2560），`meta.designCanvas` 仍记录设计稿原始画板像素，图层坐标不放大。`--long-edge` 可改目标长边，`--width` 是显式覆写。存量工程的奇数画布先只读核对，再加 `--write` 就地修正。
+原生制作和独立画板导入默认采用 25 fps。给已有视频加字幕、包装或合成时，先核对主视频帧率，按源帧率设置 `meta.fps`，导入画板时可用 `--fps` 指定。参考片或局部素材不改变工程帧率。视频导出沿用工程的 `meta.renderCanvas` 和 `meta.fps`。
+
+渲染画布默认最长边 1920 像素，两边均为偶数（1125×2000 → 1080×1920）。`meta.designCanvas` 仍记录设计稿原始画板像素，图层坐标不放大。`--long-edge` 可改目标长边，`--width` 是显式覆写。存量工程的奇数画布先只读核对，再加 `--write` 就地修正。
 
 ```powershell
 & $py -m motionforge canvas "$poster/project"

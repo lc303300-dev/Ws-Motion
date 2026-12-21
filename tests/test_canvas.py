@@ -10,14 +10,30 @@ from motionforge.schema import load_project
 
 
 class CanvasPlanTests(unittest.TestCase):
-    def test_vertical_artboard_keeps_long_edge_2560_and_even_sides(self):
-        self.assertEqual(fit_long_edge(1125, 2000), (1440, 2560))
+    def test_portrait_three_by_four(self):
+        self.assertEqual(fit_long_edge(1080, 1440), (1440, 1920))
 
-    def test_horizontal_artboard_keeps_long_edge_2560(self):
-        self.assertEqual(fit_long_edge(1920, 1080), (2560, 1440))
+    def test_cli_defaults_and_explicit_fps(self):
+        from motionforge.__main__ import parser
+        cli = parser()
+        for command in (["extract", "ai"], ["extract", "pdf"], ["render-3d"], ["cinema"]):
+            args = command + ["source", "-o", "output", "--duration", "1"]
+            opts = cli.parse_args(args)
+            self.assertEqual(opts.fps, 25)
+            self.assertEqual(cli.parse_args(args + ["--fps", "50"]).fps, 50)
+            if command[0] == "extract":
+                self.assertEqual(opts.long_edge, 1920)
+            else:
+                self.assertEqual((opts.width, opts.height), (1920, 1080))
+
+    def test_vertical_artboard_keeps_long_edge_1920_and_even_sides(self):
+        self.assertEqual(fit_long_edge(1125, 2000), (1080, 1920))
+
+    def test_horizontal_artboard_keeps_long_edge_1920(self):
+        self.assertEqual(fit_long_edge(1920, 1080), (1920, 1080))
 
     def test_square_artboard_encodes_even(self):
-        self.assertEqual(fit_long_edge(500, 500), (2560, 2560))
+        self.assertEqual(fit_long_edge(500, 500), (1920, 1920))
 
     def test_odd_artboard_never_yields_odd_render_sides(self):
         for width, height in ((1125, 2000), (1081, 1921), (401, 601), (7, 3)):
@@ -44,22 +60,22 @@ class CanvasPlanTests(unittest.TestCase):
 
     def test_plan_reports_the_mapping(self):
         result = plan({"width": 1125, "height": 2000})
-        self.assertEqual(result["render"], {"width": 1440, "height": 2560})
+        self.assertEqual(result["render"], {"width": 1080, "height": 1920})
         self.assertTrue(result["even"])
-        self.assertAlmostEqual(result["factor"], 1440 / 1125)
+        self.assertAlmostEqual(result["factor"], 1080 / 1125)
 
 
 class ImportedProjectTests(unittest.TestCase):
     def test_import_defaults_to_the_standard_long_edge(self):
         document = project_doc("test", (1125, 2000), render_canvas(1125, 2000), 30, 6, [], {}, {})
         self.assertEqual(document["meta"]["designCanvas"], {"width": 1125, "height": 2000})
-        self.assertEqual(document["meta"]["renderCanvas"], {"width": 1440, "height": 2560})
+        self.assertEqual(document["meta"]["renderCanvas"], {"width": 1080, "height": 1920})
         self.assertEqual(document["compositions"]["main"]["width"], 1125)
 
     def test_import_keeps_artboard_coordinates(self):
         document = project_doc("test", (1125, 2000), render_canvas(1125, 2000), 30, 6, [], {}, {})
         self.assertEqual(document["meta"]["designCanvas"], {"width": 1125, "height": 2000})
-        self.assertEqual(document["meta"]["renderCanvas"], {"width": 1440, "height": 2560})
+        self.assertEqual(document["meta"]["renderCanvas"], {"width": 1080, "height": 1920})
 
     def test_import_honours_a_long_edge_request(self):
         document = project_doc("test", (1125, 2000), render_canvas(1125, 2000, long_edge=1080), 30, 6, [], {}, {})
@@ -107,8 +123,9 @@ class TemplateTests(unittest.TestCase):
     def test_template_is_a_standard_landscape_canvas(self):
         project = load_project(Path(__file__).resolve().parents[1] / "tasks/_template/project/spec.json")
         render, design = project.meta.renderCanvas, project.meta.designCanvas
-        self.assertEqual((render.width, render.height), (2560, 1440))
-        self.assertEqual((design.width, design.height), (2560, 1440))
+        self.assertEqual(project.meta.fps, 25)
+        self.assertEqual((render.width, render.height), (1920, 1080))
+        self.assertEqual((design.width, design.height), (1920, 1080))
         self.assertEqual([render.width % 2, render.height % 2], [0, 0])
         self.assertEqual(max(render.width, render.height), LONG_EDGE)
         self.assertGreater(design.width, design.height, "the template stays landscape")

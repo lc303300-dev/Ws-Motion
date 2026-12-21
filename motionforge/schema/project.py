@@ -7,6 +7,7 @@ from typing import Annotated, Generic, Literal, TypeVar
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
+from motionforge.core.defaults import DEFAULT_FPS
 from motionforge.schema.scene3d import Scene3D, SceneID
 from motionforge.schema.finish_mix import Mix
 
@@ -120,7 +121,7 @@ class Meta(Model):
     title: str = "MotionForge"
     designCanvas: Canvas
     renderCanvas: Canvas
-    fps: Annotated[float, Field(gt=0, le=240)] = 30
+    fps: Annotated[float, Field(gt=0, le=240)] = DEFAULT_FPS
     duration: Positive
     backgroundColor: Color = "#000000"
     transparent: bool = False

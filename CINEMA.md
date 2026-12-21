@@ -9,7 +9,7 @@
 .venv/Scripts/python.exe -m unittest tests.test_cinema
 ```
 
-默认 1920×1080、60 fps、H.264、无声，时间单位为秒。使用 `--codec h264_nvenc` 选择英伟达硬件编码。`--start 12 --duration 2` 对第 12 至 14 秒试渲。输出路径必须为 MP4，已有文件需要显式 `--replace`。FFmpeg 退出正常、分辨率、帧率、帧数、首帧核对后才会发布文件。
+默认 1920×1080、25 fps、H.264、无声，时间单位为秒。使用 `--codec h264_nvenc` 选择英伟达硬件编码。`--start 12 --duration 2` 对第 12 至 14 秒试渲。输出路径必须为 MP4，已有文件需要显式 `--replace`。FFmpeg 退出正常、分辨率、帧率、帧数、首帧核对后才会发布文件。
 
 ## 品牌动效预设
 

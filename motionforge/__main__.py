@@ -8,7 +8,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-from motionforge.core.canvas import LONG_EDGE, plan as canvas_plan
+from motionforge.core.canvas import plan as canvas_plan
+from motionforge.core.defaults import DEFAULT_FPS, LONG_EDGE
 from motionforge.export.ffmpeg_pipe import render_project
 from motionforge.export.verify import verify
 from motionforge.versions import (REGRESSION_TASKS, Library, create_version, delivery_for, regression_fixture_id,
@@ -871,9 +872,9 @@ def parser():
     three.add_argument("source", type=Path)
     three.add_argument("-o", "--output", type=Path, required=True)
     three.add_argument("--assets", type=Path, help="Local resources exposed under ./assets/")
-    three.add_argument("--width", type=int, default=2560)
-    three.add_argument("--height", type=int, default=1440)
-    three.add_argument("--fps", type=float, default=30)
+    three.add_argument("--width", type=int, default=LONG_EDGE)
+    three.add_argument("--height", type=int, default=1080)
+    three.add_argument("--fps", type=float, default=DEFAULT_FPS)
     three.add_argument("--duration", type=float, default=6)
     three.add_argument("--browser", type=Path)
     three.add_argument("--software", action="store_true", help="Force SwiftShader software rendering")
@@ -971,7 +972,7 @@ def parser():
     extract.add_argument("-o", "--output", type=Path, required=True)
     extract.add_argument("--pages-spec", type=Path)
     extract.add_argument("--page", type=int, action="append")
-    extract.add_argument("--fps", type=float, default=30)
+    extract.add_argument("--fps", type=float, default=DEFAULT_FPS)
     extract.add_argument("--duration", type=float, default=6)
     extract.add_argument("--width", type=int)
     extract.add_argument("--long-edge", type=int, default=LONG_EDGE,

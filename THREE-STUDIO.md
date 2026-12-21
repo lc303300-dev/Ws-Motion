@@ -17,7 +17,7 @@
 
 ## 直接出片
 
-从工作区根目录运行。示例使用程序化金属叶片、环境反射、着色器背景、粒子和绕行摄影机。输出默认 2560×1440、30 fps、6 秒，无音轨。
+从工作区根目录运行。示例使用程序化金属叶片、环境反射、着色器背景、粒子和绕行摄影机。输出默认 1920×1080、25 fps、6 秒，无音轨。
 
 ```powershell
 .venv/Scripts/python.exe -m motionforge render-3d scripts/three-ribbon.mjs -o tasks/_cache/ribbon.mp4
