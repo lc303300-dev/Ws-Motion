@@ -11,6 +11,17 @@ form input, form select { min-width: 0; width: 100%; padding: 9px; font-size: 14
 form label, form p { margin: 6px 0 0; color: #b3bec8; }
 form p { line-height: 1.65; }
 #export { margin-top: 14px; padding: 10px; }
+#neural-options { margin-top: 6px; padding: 12px; border-radius: 8px; background: #a97cff12; }
+#neural-options label { display:flex; align-items:center; justify-content:space-between; margin:0; cursor:pointer; color:inherit; }
+#export-neural { appearance:none; width:36px; height:20px; padding:0; border:0; border-radius:12px; background:#555963; cursor:pointer; }
+#export-neural::before { content:""; display:block; width:14px; height:14px; margin:3px; border-radius:100%; background:white; }
+#export-neural:checked { background:#8956db; }
+#export-neural:checked::before { transform:translateX(16px); }
+#export-neural:indeterminate::before { transform:translateX(8px); }
+#neural-options:has(:disabled) { background: #ffffff06; color: var(--muted); }
+#neural-options:has(:disabled) label, #export-neural:disabled { cursor: not-allowed; }
+#export-neural:disabled { background: #414348; }
+#export-neural:disabled::before { background: #909399; }
 .export-status { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
 .export-status[data-error="true"] { color: var(--danger); }
 .export-progress-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 8px; }

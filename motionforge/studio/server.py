@@ -127,7 +127,8 @@ class Patch(Revision):
 
 
 class Export(Revision):
-    format: Literal["mp4", "mov", "aep", "ae"]
+    format: Literal["mp4", "mov", "aep", "ae", "jianying"]
+    neural: bool | None = None
     resolution: Literal["native", "720", "1080", "1440", "2160"] = "native"
     fps: float | None = Field(default=None, ge=1, le=240)
     bitrateMbps: float = Field(default=25, ge=1, le=200)
@@ -200,7 +201,8 @@ def list_exports(spec: Path):
         if not file.is_file() or file.name.startswith((".", "_")):
             continue
         suffix = file.suffix.lower()
-        if suffix not in {".mp4", ".mov"}:
+        draft = suffix == ".zip" and file.name.startswith("剪映工程-")
+        if suffix not in {".mp4", ".mov"} and not draft:
             continue
         try:
             stat = file.stat()
@@ -210,7 +212,7 @@ def list_exports(spec: Path):
             "relPath": file.relative_to(deliver).as_posix(),
             "path": str(file),
             "name": file.name,
-            "format": suffix.lstrip("."),
+            "format": "jianying" if draft else suffix.lstrip("."),
             "mtime": stat.st_mtime,
             "size": stat.st_size,
         })
@@ -853,6 +855,11 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                 if job is None or job["status"] == "cancelled":
                     return
                 job.update(status="rendering", _started=time.monotonic())
+            if kind == "jianying":
+                from motionforge.export.jianying_zip import export_zip
+                result = export_zip(item.store.path, project, report, check_cancel, begin_publish)
+                stage(job_id, status="done", progress=1, render=result, verification={"pass": True, "kind": "draft"})
+                return
             if kind == "aep" and (project.adjustments or any(a.sourceKey or a.inputLut for a in project.assets.values())
                                   or any(l.grade for l in project.compositions["main"].layers)):
                 raise ValueError("原片剪辑台的调色和 AI 需先输出逐镜成片，不能直接向 AE 交付代理。")
@@ -1338,6 +1345,13 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
         if body.revision is not None and body.revision != revision:
             raise HTTPException(409, "Refresh before exporting an older project revision.")
         kind = "aep" if body.format == "ae" else body.format
+        if kind == "jianying" and (body.fps is not None or body.resolution != "native"):
+            raise HTTPException(422, "剪映工程跟随项目画布和帧率")
+        if body.neural is not None and kind != "aep":
+            document = document.model_copy(deep=True)
+            for fx in document.adjustments:
+                if fx.kind == "neural":
+                    fx.enabled = body.neural
         engine = None
         if kind == "aep":
             engine = body.engine or ("legacy" if body.format == "ae" else "direct")

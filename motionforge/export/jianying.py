@@ -172,12 +172,12 @@ def plate_pair(project, root, key, fps, cache):
     return base
 
 
-def create_draft(path: Path, *, neural_percent=None):
+def create_draft(path: Path, *, neural_percent=None, snapshot=None, delivery=None):
     try:
         import pyJianYingDraft as jy
     except ImportError as exc:
         raise RuntimeError("请先在工作区虚拟环境安装 pyJianYingDraft==0.3.1") from exc
-    project = load_project(path)
+    project = snapshot if snapshot is not None else load_project(path)
     comp = project.compositions["main"]
     if project.adjustments or any(a.sourceKey or a.inputLut for a in project.assets.values()) or any(l.grade for l in comp.layers):
         raise ValueError("请先将原片剪辑台的调色和增强输出为逐镜成片，避免把代理交给剪映。")
@@ -203,7 +203,7 @@ def create_draft(path: Path, *, neural_percent=None):
     code = uuid.uuid4().hex[:8]
     name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", project.meta.title)[:28]
     name = f"{name} - {version_name(path) or '主版'} - {code}"
-    package = delivery_for(path) / "jianying" / code
+    package = (delivery or delivery_for(path)) / "jianying" / code
     cards = package / "graphics"
     cards.mkdir(parents=True, exist_ok=False)
     folder = package / name

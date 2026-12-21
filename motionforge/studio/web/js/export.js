@@ -19,6 +19,7 @@ function status(text, error = false) {
   $("notice").dataset.error = String(error);
 }
 function savedExportOptions(format) {
+  if (format === "jianying") return { resolution: "native" };
   const saved = exportPreferences[format] || {};
   const resolution = Array.from($("resolution").options).some(option => option.value === saved.resolution)
     ? saved.resolution : "native";
@@ -40,7 +41,13 @@ function loadExportOptions() {
   const format = exportFormat.value;
   const options = savedExportOptions(format);
   const bitrate = $("export-bitrate"), engine = $("export-engine");
-  $("export-options-title").textContent = `${format.toUpperCase()} 导出设置`;
+  const draft = format === "jianying";
+  $("export-options-title").textContent = draft ? "剪映工程" : `${format.toUpperCase()} 导出设置`;
+  $("export").textContent = draft ? "打包剪映工程" : "开始导出";
+  for (const id of ["resolution", "export-fps"]) {
+    $(id).hidden = document.querySelector(`label[for="${id}"]`).hidden = draft;
+  }
+  $("neural-options").hidden = format === "aep";
   for (const field of exportOptions.querySelectorAll("[data-export-for]")) field.hidden = field.dataset.exportFor !== format;
   $("resolution").value = options.resolution;
   $("export-fps").value = options.fps ?? "native";
@@ -49,6 +56,25 @@ function loadExportOptions() {
   engine.options[1].disabled = !legacyExportAvailable;
   engine.value = options.engine ?? "direct";
 }
+
+const neuralLayers = () => (project.spec.adjustments || []).filter(f => f.kind === "neural" && (f.amount ?? 1) > 0);
+const neural = $("export-neural");
+function neuralHint() {
+  const layers = neuralLayers();
+  neural.disabled = !layers.length;
+  if (neural.disabled) {
+    $("neural-hint").textContent = project.spec.adjustments?.some(f => f.kind === "neural")
+      ? "项目中的增强混合为 0%，请在剪辑区调整" : "当前项目未添加 AI 神经增强";
+    return;
+  }
+  const layer = layers.length === 1 ? layers[0] : null;
+  const values = [["强度", layer?.settings?.strength], ["混合", layer?.amount]]
+    .filter(([, value]) => Number.isFinite(value))
+    .map(([label, value]) => `${label} ${Math.round(value * 100)}%`);
+  $("neural-hint").textContent = neural.indeterminate ? "跟随项目中各效果条的开关和参数" :
+    neural.checked ? ["沿用项目参数", ...values].join(" · ") : "本次跳过 AI，保留调色和变速";
+}
+neural.addEventListener("change", neuralHint);
 
 function remember() {
   const format = exportFormat.value;
@@ -79,7 +105,7 @@ function renderExportList(items) {
     row.className = "export-item";
     const badge = document.createElement("span");
     badge.className = "export-badge";
-    badge.textContent = item.format.toUpperCase();
+    badge.textContent = item.format === "jianying" ? "剪映" : item.format.toUpperCase();
     const name = document.createElement("span");
     name.className = "export-name";
     name.textContent = item.engine === "legacy" ? `${item.name}（旧版）` : item.name;
@@ -182,7 +208,7 @@ function showExportJob(info) {
       return false;
     }
     const baked = info.render?.bakedLayers?.length;
-    const result = info.verification?.kind === "structure"
+    const result = info.verification?.kind === "draft" ? `剪映包已校验 · ${info.render.shots} 镜 · ${info.render.neuralShots} 镜增强 · ` : info.verification?.kind === "structure"
       ? (baked ? `AEP 已导出 · ${baked} 个图层已转换为 PNG 序列 · ` : "AEP 已导出 · 结构校验通过 · ")
       : info.status === "done" ? "质检通过 · " : "质检发现差异 · ";
     const notice = info.warning && info.render?.aep ? `AE 工程已导出 · 对帧未通过 · ${info.warning} · `
@@ -199,6 +225,9 @@ function showExportJob(info) {
   const cancelling = info.status === "cancelling";
   const publishing = info.status === "publishing";
   const message = cancelling ? "正在取消导出…" : publishing ? "正在保存导出文件…"
+    : info.format === "jianying" && phase === "rendering" && !info.total ? "正在准备镜头…"
+    : info.format === "jianying" && phase === "rendering" ? `逐镜处理 ${info.completed + 1}/${info.total} · ${percent}%`
+    : info.format === "jianying" && phase === "finalizing" ? "正在打包剪映工程…"
     : `${exportLabels[phase] || phase} · ${percent}%`;
   if (exportMessage.textContent !== message) exportMessage.textContent = message;
   exportProgress.hidden = false;
@@ -269,7 +298,12 @@ $("export-options-form").addEventListener("submit", async event => {
   showExportStatus("正在提交导出…");
   try {
     const format = exportFormat.value;
-    const { jobId } = await api("export", { format, revision: project.revision, ...savedExportOptions(format) });
+    const options = savedExportOptions(format);
+    if (!$("neural-options").hidden && !neural.disabled && !neural.indeterminate &&
+        neuralLayers().some(layer => (layer.enabled !== false) !== neural.checked)) {
+      options.neural = neural.checked;
+    }
+    const { jobId } = await api("export", { format, revision: project.revision, ...options });
     activeExportJobId = jobId;
     clearTimeout(exportTimer);
     void followExport(jobId);
@@ -295,6 +329,10 @@ async function init() {
     $("project-info").textContent = [width + " × " + height, meta.fps + " fps", meta.duration + " 秒"].join("　·　");
     $("resolution").options[0].textContent = "项目分辨率 · " + width + " × " + height;
     $("export-fps").options[0].textContent = "跟随项目 · " + Number(meta.fps.toFixed(3)) + " fps";
+    const layers = neuralLayers();
+    neural.checked = layers.some(f => f.enabled !== false);
+    neural.indeterminate = neural.checked && layers.some(f => f.enabled === false);
+    neuralHint();
     loadExportOptions();
     renderExportList(project.exports);
     if (project.externalError) { status(project.externalError, true); return; }

@@ -121,6 +121,38 @@ class ExportPerfTests(unittest.TestCase):
                         rgba = np.frombuffer(reference.rgba(t), np.uint8).reshape(-1, 4)
                         self.assertTrue(raw == rgba[:, [2, 1, 0, 3]].tobytes(), (fit, t))
 
+    def test_portable_draft_uses_snapshot_and_relative_media(self):
+        import importlib.util
+        import zipfile
+        if not importlib.util.find_spec("pyJianYingDraft"):
+            self.skipTest("optional Jianying dependency")
+        size = dict(width=160, height=90)
+        spec = self._write_spec({
+            "schemaVersion": "1.0",
+            "meta": dict(title="Delivery", designCanvas=size, renderCanvas=size, fps=10, duration=.4),
+            "assets": {"clip": dict(type="video", src="assets/clip.mp4")},
+            "adjustments": [dict(id="ai", kind="neural", start=0, end=.4, settings={})],
+            "compositions": {"main": dict(**size, duration=.4, layers=[
+                dict(id="shot", type="video", assetId="clip", fit="cover", **size, out=.4)])},
+        })
+        app = create_app(spec, tasks=self.root)
+        api = {r.path: r.endpoint for r in app.routes if hasattr(r, "endpoint")}
+        job = api["/api/export"](Export(format="jianying", neural=False))
+        for _ in range(300):
+            state = api["/api/export/{job_id}"](job["jobId"])
+            if state["status"] in ("done", "failed"):
+                break
+            time.sleep(.05)
+        self.assertEqual(state["status"], "done", state)
+        self.assertEqual(state["render"]["neuralShots"], 0)
+        self.assertTrue(load_project(spec).adjustments[0].enabled)
+        self.assertTrue(any(e["format"] == "jianying" for e in api["/api/exports"]()["exports"]))
+        with zipfile.ZipFile(state["render"]["output"]) as z:
+            name = next(n for n in z.namelist() if n.endswith("/draft_content.json"))
+            src = json.loads(z.read(name))["materials"]["videos"][0]["path"]
+            self.assertTrue(src.startswith("Resources/"))
+            self.assertIn(name.split("/")[0] + "/" + src, z.namelist())
+
     def test_studio_reuses_only_intact_verified_exports(self):
         spec = self._fixture()
         app = create_app(spec, tasks=self.root)

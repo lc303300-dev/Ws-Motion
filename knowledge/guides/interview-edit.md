@@ -1,5 +1,13 @@
 # 实拍访谈剪辑、调色与剪映交接
 
+## Agent 调用 Studio 导出
+
+先以版本 ID 调用 `GET /api/project?project=<URL 编码的版本 ID>`，读取 revision。以下请求均带相同的 project 查询参数。
+
+- `POST /api/export` 提交 `{"format":"jianying","neural":true,"revision":12}`，将 12 换成实际修订号。剪映 ZIP 跟随工程帧率和画布，要求整数帧率、单主画面、静态等比构图，AI 边界需对齐剪点。调色、变速与启用的增强逐镜写入，只交付选用区间。字幕和声音可编辑，图文合并为静帧。
+- `mp4`、`mov` 和 `jianying` 的 neural 可省略以沿用时间线。true 启用已有神经效果条，false 本次跳过这些条。已写入素材的效果仍保留。此操作不改工程。
+- 通过 `GET /api/export/{jobId}` 查看状态，完成后读取 render.output。用 `POST /api/export/{jobId}/cancel` 取消，用 `GET /api/exports` 列出结果。打包后在目标电脑按包内说明重连素材，实际开草稿复核字幕和构图。
+
 适用于有脚本、原始同期声、参考片的单主画面访谈。工程以选中版本的 `spec.json` 或 `spec.v-*.json` 为准。新片按仓库 AGENTS.md 完成确认，续作按 handoff 和当前版本继续。制作决定、素材路径和实测值留在任务中。
 
 ## 从原片到锁剪

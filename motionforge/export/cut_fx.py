@@ -38,7 +38,7 @@ def ranges(project, first=0, stop=None):
                 yield layer, fx, start, end
 
 
-def write_input(project, root, layer, start, end, path, edge, cancel, capture=None):
+def write_input(project, root, layer, start, end, path, edge, cancel, capture=None, *, delivery=False):
     fps = Fraction(project.meta.fps).limit_denominator(100000)
     asset = project.assets[layer.assetId]
     clip = VideoClip(cut_color.original(root, asset), max_edge=edge)
@@ -48,7 +48,8 @@ def write_input(project, root, layer, start, end, path, edge, cancel, capture=No
         with av.open(str(path), "w") as out:
             stream = out.add_stream("libx264", rate=fps)
             stream.pix_fmt = "yuv420p"
-            stream.options = {"preset":"ultrafast", "crf":"0", "threads":"4"}
+            stream.options = {"preset":"veryfast" if delivery else "ultrafast",
+                              "crf":"17" if delivery else "0", "threads":"4"}
             for i in range(start, end):
                 if cancel:
                     cancel()
