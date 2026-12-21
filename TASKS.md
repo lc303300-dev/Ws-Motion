@@ -9,4 +9,4 @@
 | 状态 | 任务 | 工作目录 | 下一步 |
 | --- | --- | --- | --- |
 | Agent 测试专用 | 黄金综合片 | [tasks/golden](tasks/golden) | 仅供本地回归测试，Studio 与制作交接隐藏。交互验收使用临时副本。 |
-| 已验收 | 无上下文跨 Agent 接力 | [20261204-0745-handoff](tasks/20261204-0745-handoff/00-brief.md) | MP4、AEP 和对帧报告已落盘 |
+| Agent 测试专用 | 无上下文跨 Agent 接力 | [20261204-0745-handoff](tasks/20261204-0745-handoff/00-brief.md) | Studio 与制作交接隐藏。MP4、AEP 和对帧报告已落盘。 |

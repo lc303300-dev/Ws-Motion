@@ -673,6 +673,48 @@
       var kx = L.fileW ? nw / L.fileW : 1, ky = L.fileH ? nh / L.fileH : 1;
       return { sx: sx * kx, sy: sy * ky, ox: off(L.opos[0], L.w - cw), oy: off(L.opos[1], L.h - ch), cw: cw, ch: ch };
     }
+    // Keep the plate 2D. The outer layer retimes the whole shot, including any
+    // user-added 3D annotations. A separate camera space also isolates dissolves.
+    function cameraShot(L, item) {
+      var data = readJSON(OUT + L.cameraSync), frames = data.samples;
+      var w = data.width, h = data.height, s = data.units, duration = frames.length / data.fps;
+      var shot = proj.items.addComp("3D - " + L.label, w, h, 1, duration, data.fps);
+      shot.parentFolder = fComps;
+      shot.preserveNestedFrameRate = true;
+      var plate = shot.layers.add(item);
+      plate.threeDLayer = false;
+      var cam = shot.layers.addCamera("Three Camera", [w/2,h/2]);
+      cam.autoOrient = AutoOrientType.CAMERA_OR_POINT_OF_INTEREST;
+      var times = [], pos = [], poi = [], roll = [], zoom = [], i, j, pose, m;
+      function xyz(v) { return [w/2+s*v[0], h/2-s*v[1], -s*v[2]]; }
+      function keys(prop, values) {
+        prop.setValuesAtTimes(times, values);
+        for (var k=1; k<=prop.numKeys; k++) prop.setInterpolationTypeAtKey(k,HOLD,HOLD);
+      }
+      for (i=0; i<frames.length; i++) {
+        pose = frames[i].data;
+        m = pose.matrixWorld;
+        times.push(i/data.fps);
+        pos.push(xyz([m[12],m[13],m[14]]));
+        poi.push(xyz([m[12]-m[8],m[13]-m[9],m[14]-m[10]]));
+        roll.push(Math.atan2(-m[1],m[5])*180/Math.PI);
+        zoom.push(h*pose.projectionMatrix[5]/2);
+      }
+      var tr = cam.property("ADBE Transform Group");
+      keys(tr.property("ADBE Position"),pos);
+      keys(tr.property("ADBE Anchor Point"),poi);
+      keys(tr.property("ADBE Rotate Z"),roll);
+      keys(cam.property("ADBE Camera Options Group").property("ADBE Camera Zoom"),zoom);
+      for (j=0; j<frames[0].data.points.length; j++) {
+        var node = shot.layers.addNull(duration), values = [];
+        node.source.parentFolder = fSolids;
+        node.threeDLayer = true;
+        node.name = "Anchor - " + frames[0].data.points[j].id;
+        for (i=0; i<frames.length; i++) values.push(xyz(frames[i].data.points[j].world));
+        keys(node.property("ADBE Transform Group").property("ADBE Position"),values);
+      }
+      return shot;
+    }
     function footageLayer(comp, L, item) {
       var layer = comp.layers.add(item), f = fitOf(L);
       transform(layer, L, [f.sx, f.sy], [-f.ox / f.sx, -f.oy / f.sy]);
@@ -867,7 +909,7 @@
           else if (L.t === "video") {
             var videoItem = importFile(L.src, { folder: fVideo, name: L.assetName });
             if (L.straightAlpha && videoItem.mainSource.hasAlpha) videoItem.mainSource.alphaMode = AlphaMode.STRAIGHT;
-            var vl = footageLayer(comp, L, videoItem);
+            var vl = footageLayer(comp, L, L.cameraSync ? cameraShot(L, videoItem) : videoItem);
             remapTime(vl, L, L.sourceDuration || vl.source.duration, L.sourceFps);
             if (vl.hasAudio) {
               if (L.muted || !L.audio) vl.audioEnabled = false;
@@ -1032,7 +1074,7 @@
       $.gc();
     }
     var rootComp = COMP[M.root];
-    rootComp.openInViewer();
+    if (!CFG.headless && !M.cameraSync) rootComp.openInViewer();
     if (CFG.frames) {
       // Save the deliverable before adding machine-specific verification settings.
       proj.save();

@@ -1,6 +1,7 @@
 """Write editable AEP packages using the shared MotionForge compiler."""
 
 import json
+import math
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -9,6 +10,9 @@ from uuid import uuid4
 from py_aep import AlphaMode, BlendingMode, FootageItem, ImportOptions, KeyframeEase, KeyframeInterpolationType as Interpolation, new, parse
 
 from motionforge.ae.spec2ae import Compiler, _layer_local_content_is_static, basis
+from motionforge.core.animation import source_time
+from motionforge.core.camera_sync import Capture
+from motionforge.export.ffmpeg_pipe import frame_count
 from motionforge.io import project_delivery_directory
 
 
@@ -17,12 +21,30 @@ class DirectCompiler(Compiler):
         super().__init__(project, root, output)
         self.baked = []
         self.bake_run = uuid4().hex
+        self.synced_comps = {
+            cid for cid, comp in self.project.compositions.items()
+            if any(layer.type == "video" and self.project.assets[layer.assetId].cameraSync
+                   for layer in comp.layers)
+        }
+        # Baking a containing precomp would disconnect its editable camera
+        # from the master even if the source shot still existed in the file.
+        while parents := {
+            cid for cid, comp in self.project.compositions.items()
+            if cid not in self.synced_comps and any(layer.compId in self.synced_comps for layer in comp.layers)
+        }:
+            self.synced_comps.update(parents)
+
+    def check_bake(self, layer):
+        if layer.compId in self.synced_comps:
+            raise ValueError(f"「{layer.name or layer.id}」包含同步摄像机，不能转为 PNG 序列，请使用旧版引擎。")
 
     def bake(self, layer, comp):
+        self.check_bake(layer)
         self.baked.append(layer.name or layer.id)
         return super().bake(layer, comp, cache_key=self.bake_run + str(len(self.baked)))
 
     def bake_static(self, layer, comp, comp_cid, *, parent_override=None, transform_override=None):
+        self.check_bake(layer)
         self.baked.append(layer.name or layer.id)
         return super().bake_static_sprite(
             layer, comp, comp_cid,
@@ -41,6 +63,22 @@ class DirectCompiler(Compiler):
                            for key in track.get("k", ()))
                            for record in records for name in ("px", "py", "scale", "rot", "op")
                            if (track := record.get(name)))
+        if entry and entry.get("cameraSync"):
+            if unsupported:
+                raise ValueError(f"「{entry['label']}」的遮罩、效果或复杂变换需要旧版引擎才能保留摄像机。")
+            # Retime the enclosing shot, never the rendered plate alone.
+            if (layer.timeRemap or layer.loop or layer.playbackRate != 1 or layer.mediaStart or layer.reverseTrim
+                    or entry["vdur"] > entry["sourceDuration"] + 1e-7):
+                start = frame_count(layer.start, self.fps)
+                stop = frame_count(layer.out or comp.duration, self.fps)
+                if start >= stop:
+                    raise ValueError(f"「{entry['label']}」没有可采样的合成帧")
+                rate = entry["sourceFps"]
+                entry["shotTimes"] = [
+                    [i/self.fps, math.floor(source_time(layer, i/self.fps, entry["sourceDuration"], rate)
+                                            * rate + 1e-7)/rate] for i in range(start, stop)]
+            nodes.extend(native_nodes)
+            return entry
         if entry and (unsupported or entry["t"] in {"text", "vsvg"}
                       or entry.get("timeRemap") or entry.get("loop") or entry.get("rate", 1) <= 0):
             if any(child.parent == layer.id for child in comp.layers):
@@ -117,6 +155,79 @@ def apply_transform(layer, entry, fps, multiplier=(1, 1), offset=(0, 0)):
     apply_track(transform.opacity, entry["op"], fps, (1,))
 
 
+def hold_keys(prop, times, values):
+    prop.set_values_at_times(times, values)
+    for key in prop.keyframes:
+        key.out_interpolation_type = Interpolation.HOLD
+
+
+def camera_properties(camera):
+    tr = camera.transform
+    return (tr.position, tr.property("ADBE Anchor Point"), tr.property("ADBE Rotate Z"),
+            camera.property("ADBE Camera Options Group").property("ADBE Camera Zoom"))
+
+
+def camera_shot(entry, output, folder, media_folder, source):
+    capture = Capture.load(output / entry["cameraSync"], output / entry["src"],
+                           entry["nw"], entry["nh"], entry["sourceFps"],
+                           round(entry["sourceDuration"] * entry["sourceFps"]))
+    w, h, scale = capture.width, capture.height, capture.units
+    samples = capture.samples
+    times = [s.frame / capture.fps for s in samples]
+    shot = folder.add_comp("3D - " + entry["label"], w, h, 1, len(samples)/capture.fps, capture.fps)
+    shot.preserve_nested_frame_rate = True
+    shot.add(source)
+    camera = shot.add_camera("Three Camera", [w/2, h/2])
+
+    def point(x, y, z):
+        return [w/2 + scale*x, h/2 - scale*y, -scale*z]
+
+    # Two-node camera looking down the negative local Z axis. The final
+    # view basis includes parent motion and roll, unlike the authored Euler keys.
+    position, target, roll, zoom = [], [], [], []
+    for sample in samples:
+        m = sample.data.matrixWorld
+        position.append(point(*m[12:15]))
+        target.append(point(m[12]-m[8], m[13]-m[9], m[14]-m[10]))
+        roll.append(math.degrees(math.atan2(-m[1], m[5])))
+        zoom.append(h * sample.data.projectionMatrix[5]/2)
+    for prop, values in zip(camera_properties(camera), (position, target, roll, zoom), strict=True):
+        hold_keys(prop, times, values)
+    for index, anchor in enumerate(samples[0].data.points):
+        node = shot.add_null(shot.duration)
+        node.source.parent_folder = media_folder
+        node.three_d_layer = True
+        node.name = "Anchor - " + anchor.id
+        hold_keys(node.transform.position, times, [point(*s.data.points[index].world) for s in samples])
+    return shot
+
+
+def verify_shots(shots, readback):
+    """Check native layers and their sampled tracks before replacing a previous AEP."""
+    by_id = {comp.id: comp for comp in readback.compositions}
+
+    def check_track(original, saved):
+        if not saved.keyframes or len(saved.keyframes) != len(original.keyframes):
+            raise RuntimeError("AEP 摄像机同步关键帧数量不符")
+        for a, b in zip(original.keyframes, saved.keyframes):
+            if (abs(a.time - b.time) > 1e-5 or a.value != b.value
+                    or b.out_interpolation_type != Interpolation.HOLD):
+                raise RuntimeError(f"AEP 摄像机同步关键帧回读不符，时间 {a.time:.6f}s")
+
+    for original in shots:
+        saved = by_id.get(original.id)
+        if (not saved or len(saved.camera_layers) != 1 or not saved.preserve_nested_frame_rate
+                or len(saved.layers) != len(original.layers) or saved.layers[-1].is_3d
+                or saved.layers[-1].source.id != original.layers[-1].source.id):
+            raise RuntimeError(f"「{original.name}」摄像机或底片回读失败")
+        for a, b in zip(camera_properties(original.camera_layers[0]), camera_properties(saved.camera_layers[0])):
+            check_track(a, b)
+        for a, b in zip(original.layers[:-2], saved.layers[:-2]):
+            if not b.null_layer or not b.is_3d or a.name != b.name:
+                raise RuntimeError(f"「{original.name}」定位点 {a.name} 回读失败")
+            check_track(a.transform.position, b.transform.position)
+
+
 def write_aep(manifest, compiled, output, progress, before_publish=None):
     project = new(version="25.6x101", platform="windows").project
     fps = manifest["fps"]
@@ -125,6 +236,7 @@ def write_aep(manifest, compiled, output, progress, before_publish=None):
                (("master", "01_Master"), ("scenes", "02_Scenes"), ("components", "03_Components"))}
     media_folder = root.add_folder("04_Assets")
     comps, media = {}, {}
+    shots = []
     documents = {entry["cid"]: json.loads((compiled / entry["file"]).read_text(encoding="utf-8"))
                  for entry in manifest["comps"]}
     total = (len(documents) * 2 + len(manifest["audio"]) + 1
@@ -173,7 +285,11 @@ def write_aep(manifest, compiled, output, progress, before_publish=None):
                     layer.stretch = 100.0 / rate
                 layer.start_time = entry["startF"] / fps - entry.get("mediaStart", 0) / rate
             elif kind in {"image", "video"}:
-                layer = comp.add(footage(entry["src"], entry["assetName"], video=kind == "video"))
+                source = footage(entry["src"], entry["assetName"], video=kind == "video")
+                if entry.get("cameraSync"):
+                    source = camera_shot(entry, output, folders["components"], media_folder, source)
+                    shots.append(source)
+                layer = comp.add(source)
                 sx, sy = entry["w"] / entry["nw"], entry["h"] / entry["nh"]
                 multiplier = (sx, sy)
                 if entry["fit"] == "contain":
@@ -184,7 +300,15 @@ def write_aep(manifest, compiled, output, progress, before_publish=None):
                     multiplier = (max(sx, sy),) * 2
                     offset = ((entry["nw"] * multiplier[0] - entry["w"]) / 2,
                               (entry["nh"] * multiplier[1] - entry["h"]) / 2)
-                if kind == "video":
+                if entry.get("cameraSync"):
+                    layer.start_time = entry["inF"] / fps
+                    if mapping := entry.get("shotTimes"):
+                        layer.time_remap_enabled = True
+                        prop = layer.property("ADBE Time Remapping")
+                        prop.remove_all_keys()
+                        hold_keys(prop, [t for t, _ in mapping], [v for _, v in mapping])
+                    layer.audio_enabled = False
+                elif kind == "video":
                     rate = entry.get("rate", 1)
                     if rate != 1:
                         layer.stretch = 100.0 / rate
@@ -250,8 +374,9 @@ def write_aep(manifest, compiled, output, progress, before_publish=None):
         advance()
         progress("checking-aep")
         readback = parse(temporary).project
+        verify_shots(shots, readback)
         if sorted((comp.name, len(comp.layers)) for comp in readback.compositions) != sorted(
-            (comp.name, len(comp.layers)) for comp in comps.values()
+            (comp.name, len(comp.layers)) for comp in [*comps.values(), *shots]
         ):
             raise RuntimeError("AEP 合成回读校验失败。")
         referenced = [Path(item.file) for item in readback.items.values() if isinstance(item, FootageItem) and item.file]
@@ -262,11 +387,11 @@ def write_aep(manifest, compiled, output, progress, before_publish=None):
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
-    return path, len(comps), len(media)
+    return path, len(comps) + len(shots), len(media)
 
 
-def export_direct(project, root: Path, *, progress, before_publish=None):
-    output = project_delivery_directory(root) / "after-effects" / "direct"
+def export_direct(project, root: Path, *, progress, before_publish=None, delivery=None):
+    output = (delivery or project_delivery_directory(root)) / "after-effects" / "direct"
     cache = root / ".cache"
     cache.mkdir(exist_ok=True)
     with TemporaryDirectory(prefix="aep-", dir=cache) as temporary:

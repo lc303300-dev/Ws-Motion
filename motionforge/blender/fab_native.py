@@ -62,6 +62,12 @@ def _build(data, files, flip_y, height_scale):
             loaded.append(img)
             img.colorspace_settings.name = "sRGB" if role == "color" else "Non-Color"
             n.image = img
+            # Quixel scalar maps can be red-only RGB. Luminance would turn solid
+            # foliage translucent and bias surface roughness and displacement.
+            if role in {"roughness","metallic","alpha","height","bump"}:
+                split = node("SeparateColor",-820,y)
+                link(n.outputs["Color"],split.inputs[0])
+                return split.outputs[0]
             return n.outputs["Color"]
 
         for row,(role,socket) in enumerate((("color","Base Color"),("roughness","Roughness"),

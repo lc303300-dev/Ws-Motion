@@ -3,6 +3,7 @@ import tempfile
 import time
 import unittest
 import wave
+from fractions import Fraction
 from pathlib import Path
 from unittest.mock import patch
 
@@ -125,8 +126,8 @@ class ExportPerfTests(unittest.TestCase):
         app = create_app(spec, tasks=self.root)
         endpoints = {route.path: route.endpoint for route in app.routes if hasattr(route, "endpoint")}
 
-        def export(rate=25):
-            job = endpoints["/api/export"](Export(format="mp4", bitrateMbps=rate))
+        def export(rate=25, fps=None):
+            job = endpoints["/api/export"](Export(format="mp4", bitrateMbps=rate, fps=fps))
             deadline = time.monotonic() + 40
             while time.monotonic() < deadline:
                 state = endpoints["/api/export/{job_id}"](job["jobId"])
@@ -139,6 +140,14 @@ class ExportPerfTests(unittest.TestCase):
         result = export()
         self.assertFalse(result.get("reused"))
         self.assertTrue(export()["reused"])
+        changed = export(fps=25)
+        self.assertFalse(changed.get("reused"))
+        self.assertEqual(changed["frames"], 50)
+        with av.open(changed["output"]) as video:
+            self.assertEqual(video.streams.video[0].average_rate, 25)
+        self.assertEqual(load_project(spec).meta.fps, 30)
+        self.assertTrue(export(fps=25)["reused"])
+        self.assertFalse(export().get("reused"))
         self.assertFalse(export(30).get("reused"))
         _write_png(self.assets / "card.png", 170, 90)
         self.assertFalse(export(30).get("reused"))
@@ -146,6 +155,25 @@ class ExportPerfTests(unittest.TestCase):
         self.assertFalse(export(30).get("reused"))
         Path(result["output"]).with_suffix(".verify.json").unlink()
         self.assertFalse(export(30).get("reused"))
+
+    def test_export_sampling_and_software_bitrate(self):
+        source = load_project(self._fixture())
+        for fps, numerator in ((23.976, 24000), (29.97, 30000), (59.94, 60000)):
+            resized = export_canvas(source, "720", fps)
+            self.assertEqual(resized.meta.fps, numerator / 1001)
+            self.assertEqual(resized.meta.renderCanvas.height, 720)
+            self.assertEqual(resized.meta.duration, source.meta.duration)
+        self.assertEqual(source.meta.fps, 30)
+        self.assertEqual(source.meta.renderCanvas.height, 160)
+        project = export_canvas(source, "native", 29.97)
+        for rate in (4, 12):
+            output = self.root / f"test-{rate}.mp4"
+            render_project(project, self.root, output, bitrate_mbps=rate, use_nvenc=False)
+            with av.open(str(output)) as video:
+                stream = video.streams.video[0]
+                self.assertEqual(stream.average_rate, Fraction(30000, 1001))
+                self.assertAlmostEqual(stream.bit_rate / 1e6, rate, delta=rate * .15)
+            self.assertTrue(verify(output, project)["pass"])
 
     def test_parallel_mp4_export_nvenc_and_libx264_pass_verify(self):
         spec = {

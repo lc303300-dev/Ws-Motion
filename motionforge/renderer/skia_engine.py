@@ -12,6 +12,7 @@ from PIL import Image
 from motionforge.core.animation import animation_end, curves, needs_sampling, sample_content, source_time, tracks
 from motionforge.core.font_registry import FontRegistry
 from motionforge.core.media_video import VideoClip, probe_video_size
+from motionforge.core import cut_color
 from motionforge.core.paths import skia_path
 from motionforge.core.text_shaper import TextShaper, blob_for, ink_bounds
 from motionforge.core.timeline import evaluate
@@ -54,6 +55,8 @@ class Renderer:
         self.playback = playback_edge is not None
         self.playback_edge = playback_edge
         self.videos = OrderedDict()
+        self.enhanced = {}
+        self.monitor_stills = {}
         self.source_video_sizes = {}
         self.images = OrderedDict()
         self.image_bytes = 0
@@ -314,6 +317,8 @@ class Renderer:
         state = next(evaluate(comp, t))
         if state.opacity != 1 or state.matrix != (1, 0, 0, 1, 0, 0):
             return False
+        if layer.id in self.monitor_stills:
+            return False
         clip = self.clip(layer, ("main", layer.id))
         image = clip.at(source_time(layer, t, clip.duration, clip.rate))
         return image.isOpaque() and (layer.fit != "contain" or image.width() * height == image.height() * width)
@@ -368,10 +373,11 @@ class Renderer:
                 return self.scaled_images[key]
         return full, original
 
-    def clip(self, layer, layer_path):
+    def clip(self, layer, layer_path, prepared=None):
         self.active_clips.add(layer_path)
         if layer_path not in self.videos:
-            source = self.proxy_paths.get(layer.assetId) or resolve_asset(self.root, self.project.assets[layer.assetId].src)
+            asset = self.project.assets[layer.assetId]
+            source = prepared or self.proxy_paths.get(layer.assetId) or cut_color.original(self.root, asset)
             is_proxy = layer.assetId in self.proxy_paths
             cache_size = 0 if self.playback else (120 if is_proxy else (8 if self.preview else 0))
             self.videos[layer_path] = VideoClip(source, random_access=is_proxy or self.playback, cache_size=cache_size,
@@ -395,6 +401,8 @@ class Renderer:
 
     def frame_key(self, t):
         """Conservative equality key for consecutive box-free renders of one snapshot."""
+        if self.project.adjustments or self.enhanced or self.monitor_stills:
+            return None
         self.active_clips.clear()
         key = []
         for state in evaluate(self.project.compositions["main"], t):
@@ -562,8 +570,20 @@ class Renderer:
             if kind == "image":
                 image, original = self.preview_image(layer.assetId, self._current_target_edge)
             else:
-                clip = self.clip(layer, layer_path)
-                image = clip.at(source_time(layer, t, clip.duration, clip.rate))
+                main = comp is self.project.compositions["main"]
+                segment = next(((a, path) for a, b, path in self.enhanced.get(layer.id, ())
+                                if main and a <= t < b), None)
+                if main and layer.id in self.monitor_stills:
+                    image = self.monitor_stills[layer.id]
+                elif segment:
+                    start, path = segment
+                    clip = self.clip(layer, (*layer_path,start), path)
+                    image = clip.at(t-start)
+                else:
+                    clip = self.clip(layer, layer_path)
+                    image = clip.at(source_time(layer, t, clip.duration, clip.rate))
+                    if main:
+                        image = cut_color.grade_image(image, cut_color.recipe(self.project, self.root, layer, t))
                 original = (image.width(), image.height())
                 if layer.assetId in self.proxy_paths:
                     if layer.assetId not in self.source_video_sizes:
@@ -571,7 +591,7 @@ class Renderer:
                         design = self.project.meta.designCanvas
                         self.source_video_sizes[layer.assetId] = probe_video_size(source_path) or (design.width, design.height)
                     original = self.source_video_sizes[layer.assetId]
-                elif self.playback:
+                elif self.playback and not (main and layer.id in self.monitor_stills):
                     original = clip.frame_size
             width = layer.width or (original[0] if fit == "native" else comp.width)
             height = layer.height or (original[1] if fit == "native" else comp.height)

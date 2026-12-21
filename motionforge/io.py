@@ -6,19 +6,6 @@ import tempfile
 from pathlib import Path
 
 
-def is_golden_fixture(path: Path, tasks: Path) -> bool:
-    """Keep the regression fixture out of production lookup, including linked aliases."""
-    root = tasks.resolve()
-    for candidate in (path.absolute(), path.resolve()):
-        if not candidate.is_relative_to(root):
-            continue
-        parts = candidate.relative_to(root).parts
-        index = 2 if parts and parts[0].casefold() == "_archive" else 0
-        if len(parts) > index and parts[index].casefold() == "golden":
-            return True
-    return False
-
-
 def project_delivery_directory(project_root: Path) -> Path:
     task_root = project_root.parent if project_root.name.casefold() == "project" else project_root
     return task_root / "04-deliver"

@@ -1,15 +1,4 @@
 const defaults = { x: 0, y: 0, rotation: 0, skew: 0, opacity: 100, anchor: [0, 0], scale: [100, 100] };
-const blendLabels = {
-  normal: "正常", dissolve: "溶解", "dancing-dissolve": "动态抖动溶解",
-  darken: "变暗", multiply: "正片叠底", "color-burn": "颜色加深", "classic-color-burn": "经典颜色加深",
-  "linear-burn": "线性加深", "darker-color": "深色", add: "相加", lighten: "变亮", screen: "滤色",
-  "color-dodge": "颜色减淡", "classic-color-dodge": "经典颜色减淡", "linear-dodge": "线性减淡",
-  "lighter-color": "浅色", overlay: "叠加", "soft-light": "柔光", "hard-light": "强光",
-  "linear-light": "线性光", "vivid-light": "亮光", "pin-light": "点光", "hard-mix": "实色混合",
-  difference: "差值", "classic-difference": "经典差值", exclusion: "排除", subtract: "相减", divide: "相除",
-  hue: "色相", saturation: "饱和度", color: "颜色", luminosity: "明度", "stencil-alpha": "模板 Alpha",
-  "stencil-luma": "模板亮度", "silhouette-alpha": "轮廓 Alpha", "silhouette-luma": "轮廓亮度",
-};
 import { valueAt as trackValue } from "./timeline_eval.js?v=2";
 export { trackValue };
 
@@ -30,31 +19,64 @@ export function editedValue(original, t, fps, value) {
   return { ...original, k: keys };
 }
 
-export function transformPatch(layer, index, t, fps, changed) {
+export function transformPatch(layer, index, t, fps, changed, whole = false) {
   const transform = { ...layer.transform };
+  const current = transformAt(layer, t);
   for (const [property, value] of Object.entries(changed)) {
+    if (value === current[property]) continue;
     const round = x => Math.round(x * 1000) / 1000;
     const v = Array.isArray(value) ? value.map(round) : round(value);
-    transform[property] = editedValue(transform[property], t, fps, v);
+    const track = transform[property];
+    if (whole && track?.k && ["x", "y", "rotation", "scale"].includes(property)) {
+      const before = current[property];
+      const adjust = original => property !== "scale" ? original + (value - before)
+        : original.map((n, i) => value[i] === before[i] ? n :
+          Math.abs(before[i]) > 1e-7 ? n * (value[i] / before[i]) : n + value[i] - before[i]);
+      transform[property] = { ...track, k: track.k.map(key => ({ ...key, v: adjust(key.v) })) };
+    } else transform[property] = editedValue(track, t, fps, v);
   }
   return [{ op: "add", path: `/compositions/main/layers/${index}/transform`, value: transform }];
 }
 
-export function inspector(dom, layer, index, t, duration, warnings, callbacks, audio) {
+export function inspector(dom, layer, t, warnings, callbacks, audio) {
   dom.content.replaceChildren();
-  dom.type.textContent = audio?.group || layer?.type || "";
+  dom.type.textContent = audio?.group || ({ text: "文字", image: "图片", video: "视频", precomp: "合成",
+    null: "控制层", solid: "纯色", shape: "形状" })[layer?.type] || "";
   dom.warnings.hidden = true;
   if (audio) {
     const title = document.createElement("h2");
     title.className = "layer-name";
     title.textContent = audio.comment || audio.id;
     dom.content.append(title);
+    const controls = document.createElement("div");
+    controls.className = "properties";
+    for (const [key, name] of [["gainDb","音量 dB"],["start","开始 秒"],["fadeIn","淡入 秒"],["fadeOut","淡出 秒"]]) {
+      const field = document.createElement("label"), input = document.createElement("input");
+      field.className = "field";
+      input.type = "number";
+      input.step = key === "gainDb" ? "1" : "0.1";
+      if (key !== "gainDb") input.min = "0";
+      if (key.startsWith("fade")) input.max = String(audio.dur);
+      input.value = audio[key] ?? 0;
+      input.onchange = () => {
+        if (Number.isFinite(input.valueAsNumber) && !input.validity.rangeUnderflow && !input.validity.rangeOverflow) callbacks.audio(key, input.valueAsNumber);
+        else input.value = audio[key] ?? 0;
+      };
+      field.append(name, input);
+      controls.append(field);
+    }
+    dom.content.append(controls);
     return;
   }
   if (!layer) {
     const empty = document.createElement("p");
-    empty.className = "empty";
-    empty.textContent = "选择图层或音轨查看属性。";
+    empty.className = "studio-tips";
+    empty.textContent = "点选画面中的元素，或从时间轴选择。";
+    for (const line of ["双击文字可直接改字", "方向键微调位置，Shift 加速", "拖动时按 Alt 暂停吸附", "选中后按 Shift 点击参考元素"]) {
+      const tip = document.createElement("span");
+      tip.textContent = line;
+      empty.append(tip);
+    }
     dom.content.append(empty);
     return;
   }
@@ -80,45 +102,26 @@ export function inspector(dom, layer, index, t, duration, warnings, callbacks, a
   };
   if (layer.type === "text") add("文字", layer.text || "", text => callbacks.field("text", text), { text: true, wide: true });
   const xform = transformAt(layer, t);
-  add("X", xform.x, x => callbacks.transform({ x }));
-  add("Y", xform.y, y => callbacks.transform({ y }));
-  add("宽度缩放 %", xform.scale[0], x => callbacks.transform({ scale: [x, xform.scale[1]] }));
-  add("高度缩放 %", xform.scale[1], y => callbacks.transform({ scale: [xform.scale[0], y] }));
-  add("锚点 X", xform.anchor[0], x => callbacks.transform({ anchor: [x, xform.anchor[1]] }));
-  add("锚点 Y", xform.anchor[1], y => callbacks.transform({ anchor: [xform.anchor[0], y] }));
-  const numeric = (label, path, original, fallback) =>
-    add(label, trackValue(original, t, fallback), value => callbacks.numeric(path, original, value));
-  if (layer.type === "text" && (!layer.positionedText?.length || layer.preferFullFont)) {
-    numeric("字号", "fontSize", layer.fontSize, 48);
-    numeric("字距", "letterSpacing", layer.letterSpacing, 0);
-    numeric("行高倍数", "lineHeight", layer.lineHeight, 1.2);
-  }
-  if (layer.type === "shape" && layer.stroke) {
-    numeric("描边宽度", "stroke/width", layer.stroke.width, 1);
-    numeric("虚线偏移", "stroke/dashOffset", layer.stroke.dashOffset, 0);
-  }
+  add("位置 X", xform.x, x => callbacks.transform({ x }));
+  add("位置 Y", xform.y, y => callbacks.transform({ y }));
+  add("等比缩放 %", xform.scale[0], x => callbacks.transform({ scale: [x,
+    xform.scale[0] ? x * xform.scale[1] / xform.scale[0] : x] }));
   add("旋转 °", xform.rotation, rotation => callbacks.transform({ rotation }));
-  add("不透明度 %", xform.opacity, opacity => callbacks.transform({ opacity }));
-  add("入点 秒", layer.in ?? 0, value => callbacks.field("in", value), { step: ".01" });
-  add("出点 秒", layer.out ?? duration, value => callbacks.field("out", value), { step: ".01" });
-  if (layer.type !== "null") {
-    const field = document.createElement("label");
-    field.className = "field wide";
-    const select = document.createElement("select");
-    for (const [value, label] of Object.entries(blendLabels)) select.add(new Option(label, value));
-    select.value = layer.blend ?? "normal";
-    select.addEventListener("change", () => callbacks.field("blend", select.value));
-    field.append("混合模式", select);
+  add(layer.transform?.opacity?.k ? "不透明度 % · 当前帧" : "不透明度 %",
+    xform.opacity, opacity => callbacks.transform({ opacity: Math.max(0, Math.min(100, opacity)) }));
+  if (layer.type === "text" && (!layer.positionedText?.length || layer.preferFullFont)) {
+    add("字号", trackValue(layer.fontSize, t, 48), value => callbacks.numeric("fontSize", layer.fontSize, value));
+  }
+  if (!layer.fill?.k && ((layer.type === "text" && !layer.sourceInk && !layer.positionedText?.length) ||
+      (["shape","solid"].includes(layer.type) && layer.fill))) {
+    const fill = layer.fill || "#ffffff";
+    const field = document.createElement("label"), input = document.createElement("input");
+    field.className = "field";
+    input.type = "color";
+    input.value = fill.slice(0, 7);
+    input.onchange = () => callbacks.numeric("fill", layer.fill, input.value + fill.slice(7));
+    field.append("颜色", input);
     grid.append(field);
-    const row = document.createElement("label");
-    row.className = "alpha-exclude wide";
-    const skip = document.createElement("input");
-    skip.type = "checkbox";
-    skip.checked = !!layer.excludeFromAlpha;
-    skip.addEventListener("change", () => callbacks.field("excludeFromAlpha", skip.checked));
-    row.append(skip, "透明导出时隐藏此层");
-    row.title = "仅影响透明 MOV 和 WebM，预览、MP4 和 AE 保留此层";
-    grid.append(row);
   }
   const warning = warnings.find(item => item.layerId === layer.id && item.composition === "main");
   if (warning) {

@@ -48,7 +48,7 @@ def render_script(args):
         raise ValueError("需要正偶数尺寸、有效时长和帧率")
     browser = browser_path(args.browser)
     output.parent.mkdir(parents=True, exist_ok=True)
-    plan = dict(width=args.width,height=args.height,fps=args.fps,duration=args.duration,
+    plan = dict(sync=1,width=args.width,height=args.height,fps=args.fps,duration=args.duration,
                 frames=max(1,frame_count(args.duration,args.fps)),alpha=output.suffix.lower()==".mov")
     enabled = getattr(args, "dlss5", None)
     plan.update(dlss5.settings(args.width, args.height, enabled, strict=enabled is True, announce=True))
@@ -72,6 +72,10 @@ def render_script(args):
     @app.get(token + "/run.js")
     def runtime():
         return FileResponse(WEB/"js/three-run.js",media_type="text/javascript")
+
+    @app.get(token + "/three-sync.js")
+    def sync_module():
+        return FileResponse(WEB/"js/three-sync.js",media_type="text/javascript")
 
     @app.get(token + "/source.js")
     def module():
@@ -105,7 +109,9 @@ def render_script(args):
                         print(f"Three.js {n}/{plan['frames']}",file=sys.stderr,flush=True)
                 await ws.send_json(message)
         try:
-            await encode(Stream(),plan,output)
+            sidecar = await encode(Stream(),plan,output)
+            if sidecar:
+                plan["cameraSync"] = str(sidecar)
         except Exception as error:
             failure.append(str(error) or type(error).__name__)
         finally:

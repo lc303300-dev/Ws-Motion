@@ -116,7 +116,12 @@ class VideoClip:
 
 
 def needs_web_proxy(source: Path) -> bool:
-    return _has_alpha(source) or source.suffix.lower() not in {".mp4", ".m4v", ".webm"}
+    if source.suffix.lower() not in {".mp4", ".m4v", ".webm"}:
+        return True
+    with av.open(str(source)) as container:
+        stream = container.streams.video[0]
+        # HEVC Main10 in an MP4 container is not universally decodable by WebCodecs.
+        return stream.codec_context.name == "hevc" or _stream_has_alpha(stream.pix_fmt, stream.metadata)
 
 
 def generate_proxy(source: Path, directory: Path):

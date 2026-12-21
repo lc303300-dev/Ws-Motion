@@ -1,0 +1,140 @@
+"""Version-local review notes. Never patch a ProjectStore or its undo history."""
+
+import hashlib
+import json
+import os
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Literal
+
+from fastapi import HTTPException
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from motionforge.export.ffmpeg_pipe import frame_count
+from motionforge.io import atomic_json
+from motionforge.versions import regression_fixture_id, split_key, version_key, version_name
+
+
+def fingerprint(document):
+    data = json.dumps(document, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(data.encode("utf-8")).hexdigest()
+
+
+class Change(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    revision: int = Field(ge=0)
+    fingerprint: str
+    action: Literal["add", "edit", "resolve", "reopen", "delete"]
+    id: str = Field(pattern=r"^[a-zA-Z0-9_-]{8,64}$")
+    frame: int | None = Field(default=None, ge=0)
+    text: str | None = Field(default=None, max_length=10000)
+
+
+class Note(BaseModel):
+    id: str
+    frame: int = Field(ge=0)
+    fps: float = Field(gt=0)
+    seconds: float = Field(ge=0)
+    duration: float = Field(gt=0)
+    fingerprint: str
+    text: str
+    status: Literal["pending", "resolved"]
+    createdAt: str
+    updatedAt: str
+
+
+class Sheet(BaseModel):
+    projectId: str
+    revision: int = Field(default=0, ge=0)
+    notes: list[Note] = Field(default_factory=list)
+
+
+def review_path(spec: Path, tasks: Path, key: str):
+    task = spec.parent.parent
+    base, _ = split_key(key)
+    if (base == "." or not task.is_relative_to(tasks) or spec.parent.name != "project"
+            or task.relative_to(tasks).as_posix() != base or regression_fixture_id(spec, tasks)
+            or version_key(base, version_name(spec)) != key or spec.resolve() != spec):
+        raise HTTPException(403, "仅任务库中的制作版本可以保存审阅意见，临时工程与验收样例不可写。")
+    path = task / "02-work" / "review" / spec.name
+    if path.resolve() != path:
+        raise HTTPException(403, "审阅文件不能使用链接路径。")
+    return path
+
+
+@contextmanager
+def writer_lock(path):
+    # Studio instances on different ports may edit the same version.
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.with_suffix(".lock").open("a+b") as handle:
+        handle.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        yield  # closing the file releases the lock
+
+
+def read_sheet(path, key):
+    if not path.exists():
+        return Sheet(projectId=key)
+    sheet = Sheet.model_validate_json(path.read_bytes(), strict=True)
+    if sheet.projectId != key:
+        raise HTTPException(409, "审阅文件与当前版本不匹配，请核对文件。")
+    return sheet
+
+
+def apply_change(sheet, change, meta, digest):
+    if sheet.revision != change.revision or digest != change.fingerprint:
+        raise HTTPException(409, "意见或工程已更新，请核对后重试。")
+    note = next((n for n in sheet.notes if n.id == change.id), None)
+    text = (change.text or "").strip()
+    if change.action in ("add", "edit") and not text:
+        raise HTTPException(422, "请填写意见。")
+    now = datetime.now(timezone.utc).isoformat()
+    if change.action == "add":
+        if note:
+            raise HTTPException(409, "该意见已存在，请核对列表。")
+        if change.frame is None or change.frame >= frame_count(meta.duration, meta.fps):
+            raise HTTPException(422, "帧号超出当前片长。")
+        sheet.notes.append(Note(id=change.id, frame=change.frame, fps=meta.fps, duration=meta.duration,
+                                seconds=change.frame / meta.fps, fingerprint=digest, text=text,
+                                status="pending", createdAt=now, updatedAt=now))
+        sheet.notes.sort(key=lambda n: n.seconds)
+    elif not note:
+        raise HTTPException(409, "该意见已被删除，请核对列表。")
+    elif change.action == "delete":
+        sheet.notes.remove(note)
+    else:
+        if change.action == "edit":
+            note.text = text
+        else:
+            note.status = "resolved" if change.action == "resolve" else "pending"
+        note.updatedAt = now
+    sheet.revision += 1
+
+
+def review(store, tasks, key, change=None):
+    path = review_path(store.path, tasks, key)
+    try:
+        with store.lock:
+            store.reload()
+            digest = fingerprint(store.document)
+            if change is None:
+                sheet = read_sheet(path, key)
+            else:
+                if store.external_error:
+                    raise HTTPException(409, "工程暂时无法读取，请修复后重试。")
+                with writer_lock(path):
+                    sheet = read_sheet(path, key)
+                    apply_change(sheet, change, store.project.meta, digest)
+                    atomic_json(path, sheet.model_dump())
+            return {**sheet.model_dump(), "fingerprint": digest,
+                    "path": path.relative_to(tasks.parent).as_posix()}
+    except ValidationError as error:
+        raise HTTPException(422, "审阅文件格式异常，已保留原文件。") from error
+    except OSError as error:
+        raise HTTPException(503, "无法读写审阅文件，请检查文件权限和磁盘空间后重试。") from error

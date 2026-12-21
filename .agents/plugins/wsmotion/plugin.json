@@ -1,10 +1,11 @@
 {
   "name": "wsmotion",
   "displayName": "Ws-Motion",
-  "description": "Agent 主导的 MotionForge 工程校验、Skia 关键帧拼图验帧、工作区 API 池管理，以及 Studio Lite 前台启动与交付工具。",
-  "version": "1.2.1",
+  "description": "提供原生 Blender 镜头制作与视觉评审技能，以及 MotionForge 工程校验、Skia 验帧、工作区 API 池和 Studio Lite 交付工具。",
+  "version": "1.2.2",
   "suggestedPrompts": [
     "根据参考视频和画板 PDF 整理动态复刻指导",
+    "对照参考片评估 Blender 试做效果，结合当前可用资源改进最影响观感的部分",
     "校验当前工程并生成多帧拼图检查画面",
     "查看工作区 API 池现在选了哪些视频、图片和音频线路",
     "如何配置 Atlas Cloud API Key 来做配音和配乐？",

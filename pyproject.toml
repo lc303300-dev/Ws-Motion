@@ -17,6 +17,7 @@ dependencies = [
     "pillow==13.0.0",
     "pydantic==2.14.4",
     "py-aep==0.21.0",
+    "pywin32==312; sys_platform=='win32'",
     "PyMuPDF==1.28.2",
     "skia-python==144.1",
     "uharfbuzz==0.57.0",
@@ -25,6 +26,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+jianying = ["pyJianYingDraft==0.3.1"]
+grading = ["moderngl==5.13.0", "scipy==1.17.1", "onnxruntime==1.32.0"]
+cast = ["onnxruntime==1.32.0", "usd-core==26.11"]
 fab = ["pywebview==6.2.1; sys_platform=='win32'"]
 cinema = ["moderngl==5.13.0", "scipy==1.17.1", "soundfile==0.14.0"]
 passes = ["OpenEXR==3.5.5"]
@@ -36,4 +40,4 @@ include = ["motionforge*"]
 
 [tool.setuptools.package-data]
 "motionforge.ae" = ["jsx/*.jsx"]
-"motionforge.studio" = ["web/*.html", "web/*.css", "web/js/*.js", "web/vendor/three/LICENSE", "web/vendor/three/build/*.js", "web/vendor/three/examples/jsm/*/*.js"]
+"motionforge.studio" = ["web/*.html", "web/*.css", "web/js/*.js", "web/js/*.json", "web/vendor/three/LICENSE", "web/vendor/three/build/*.js", "web/vendor/three/examples/jsm/*/*.js"]

@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -16,8 +17,10 @@ from fastapi import HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, TypeAdapter
 
+from motionforge.core.camera_sync import Capture, Header, publish
 from motionforge.export import dlss5
 from motionforge.export.ffmpeg_pipe import frame_count
+from motionforge.io import atomic_text
 from motionforge.schema.scene3d import Digest, SceneID
 from motionforge.studio.state import Conflict
 
@@ -26,6 +29,7 @@ CHUNK = 4 * 1024 * 1024
 
 
 class Bake(BaseModel):
+    sync: Literal[0, 1] = 0
     scene: SceneID
     revision: int
 
@@ -69,7 +73,7 @@ def check_glb(path):
 
 @lru_cache(maxsize=1)
 def renderer_version():
-    files = [WEB / "js/three-render.js", *sorted((WEB / "vendor/three").rglob("*.js"))]
+    files = [WEB / "js/three-sync.js", WEB / "js/three-render.js", *sorted((WEB / "vendor/three").rglob("*.js"))]
     return hashlib.sha256("".join(map(digest, files)).encode("ascii")).hexdigest()
 
 
@@ -110,7 +114,7 @@ def valid_movie(path, plan):
         return False
 
 
-def attach(item, request, scene, plan, path):
+def attach(item, request, scene, plan, path, sidecar=None):
     store = item.store
     with store.lock:
         doc = store.document
@@ -118,6 +122,8 @@ def attach(item, request, scene, plan, path):
         layer_id = "three-" + request.scene
         asset = dict(type="video", src=path.relative_to(item.root.resolve()).as_posix(),
                      duration=plan["frames"] / plan["fps"], fps=plan["fps"])
+        if sidecar:
+            asset["cameraSync"] = sidecar.relative_to(item.root.resolve()).as_posix()
         layer = {"id": layer_id, "name": scene.name, "group": "三维/" + scene.name, "type": "video",
                  "assetId": asset_id, "fit": "stretch", "in": scene.start, "out": scene.start + scene.duration}
         layers = doc["compositions"]["main"]["layers"]
@@ -172,6 +178,7 @@ def encoder(plan, path, log):
 
 
 async def encode(ws, plan, destination):
+    samples = []
     pending = destination.with_name(uuid4().hex + ".tmp" + destination.suffix.lower())
     try:
         with tempfile.TemporaryFile(dir=destination.parent) as log, dlss5.session(plan) as nr:
@@ -179,6 +186,17 @@ async def encode(ws, plan, destination):
             try:
                 await ws.send_json({"type": "ready", "chunk": CHUNK, **plan})
                 for i in range(plan["frames"]):
+                    if plan.get("sync"):
+                        packet = await asyncio.wait_for(ws.receive_bytes(), timeout=120)
+                        header = Header.model_validate_json(packet)
+                        if header.frame != i or (i and bool(samples) != bool(header.data)):
+                            raise ValueError("Invalid camera frame sequence")
+                        if header.data:
+                            if "anchors" in plan and [p.id for p in header.data.points] != plan["anchors"]:
+                                raise ValueError("Camera anchors do not match scene")
+                            samples.append(header)
+                        elif plan.get("key"):
+                            raise ValueError("Missing Studio camera")
                     remaining = plan["width"] * plan["height"] * 4
                     rgba = bytearray() if nr else None
                     while remaining:
@@ -209,7 +227,9 @@ async def encode(ws, plan, destination):
                     process.stdin.close()
         if not await asyncio.to_thread(valid_movie, pending, plan):
             raise ValueError("视频编码、帧数、尺寸或 Alpha 验收失败")
+        sidecar = await asyncio.to_thread(publish, pending, plan, samples) if samples else None
         os.replace(pending, destination)
+        return sidecar
     finally:
         pending.unlink(missing_ok=True)
 
@@ -272,15 +292,34 @@ def install_three(app, workspace):
             plan = await asyncio.to_thread(recipe, project, scene)
             for key in {obj.model for obj in scene.objects if obj.model}:
                 await asyncio.to_thread(model_file, item.root, key)
+            if request.sync:
+                plan["sync"] = 1
+                plan["anchors"] = [obj.anchorId for obj in scene.objects if obj.visible]
+                if None in plan["anchors"]:
+                    raise ValueError("重新打开并保存三维场景以补齐定位点 ID")
+                plan["key"] = hashlib.sha256(("sync1:"+plan["key"]).encode("ascii")).hexdigest()
             destination = folder(item.root, "renders") / (plan["key"] + ".mov")
             if destination in active:
                 raise ValueError("相同场景正在烘焙")
             token = destination
             active.add(token)
             cached = await asyncio.to_thread(valid_movie, destination, plan)
+            sidecar = None
+            pointer = destination.with_suffix(".sync")
+            if cached and request.sync:
+                try:
+                    key = TypeAdapter(Digest).validate_python(pointer.read_text(encoding="utf-8"))
+                    sidecar = destination.with_name(key+".camera.json")
+                    capture = await asyncio.to_thread(Capture.load, sidecar, destination, plan["width"],
+                                                      plan["height"], plan["fps"], plan["frames"])
+                    cached = [p.id for p in capture.samples[0].data.points] == plan["anchors"]
+                except (OSError, ValueError):
+                    cached = False
             if not cached:
-                await encode(ws, plan, destination)
-            result = await asyncio.to_thread(attach, item, request, scene, plan, destination)
+                sidecar = await encode(ws, plan, destination)
+                if sidecar:
+                    atomic_text(pointer, sidecar.name[:64])
+            result = await asyncio.to_thread(attach, item, request, scene, plan, destination, sidecar)
             await ws.send_json({**result, "cached": cached, "dlss5": plan["dlss5"],
                                 "dlss5Status": plan["dlss5Status"]})
         except WebSocketDisconnect:

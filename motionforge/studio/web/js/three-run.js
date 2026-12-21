@@ -1,3 +1,6 @@
+import {sample,header} from "./three-sync.js";
+let binding;
+function registerCamera(camera,anchors={}) { binding={camera,anchors}; }
 // Isolated render host. The module owns the entire scene and render pipeline.
 const ws = new WebSocket(new URL("frames", location.href).href.replace(/^http/, "ws"));
 let render, renderer, gl, plan, pixels, row;
@@ -21,7 +24,7 @@ ws.onmessage = async e => {
       renderer.debug.onShaderError=(gl,p,v,f)=>{
         throw Error([gl.getProgramInfoLog(p),gl.getShaderInfoLog(v),gl.getShaderInfoLog(f)].join(" "));
       };
-      render=await source.default({THREE,renderer,...plan,assets:new URL("./assets/",location.href)});
+      render=await source.default({THREE,renderer,registerCamera,...plan,assets:new URL("./assets/",location.href)});
       if (typeof render!=="function") throw Error("Default export must return a frame function");
       pixels=new Uint8Array(plan.width*plan.height*4);
       row=new Uint8Array(plan.width*4);
@@ -48,6 +51,7 @@ ws.onmessage = async e => {
     } else if (!(bytes instanceof Uint8Array) || bytes.length!==pixels.length) {
       throw Error("Frame return must be undefined or a top-down straight RGBA Uint8Array");
     }
+    ws.send(header(frame,binding ? sample(binding.camera,binding.anchors,plan) : null));
     const data=bytes ?? pixels;
     for (let i=0;i<data.length;i+=plan.chunk) ws.send(data.subarray(i,i+plan.chunk));
   } catch(error) {fail(error);}

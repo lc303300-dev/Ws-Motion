@@ -18,7 +18,7 @@ from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from pathlib import Path
-from threading import Lock
+from threading import Lock, RLock
 from typing import Literal
 from urllib.parse import quote, urlsplit
 from uuid import uuid4
@@ -33,7 +33,7 @@ from starlette.responses import FileResponse, Response
 from starlette.staticfiles import StaticFiles
 
 from motionforge.ae.runner import ae_export_supported, ensure_ae_idle, resolve_ae
-from motionforge.core.animation import needs_sampling
+from motionforge.core.animation import components, NATIVE, tracks
 from motionforge.core.font_registry import FontRegistry
 from motionforge.core import media_video as _media_video
 if not hasattr(_media_video, "generate_alpha_web_proxy"):
@@ -45,14 +45,23 @@ probe_video_size = _media_video.probe_video_size
 from motionforge.core.render_plan import continuous_plate
 from motionforge.export.ffmpeg_pipe import frame_count, render_project
 from motionforge.export.verify import verify
-from motionforge.io import atomic_json, is_golden_fixture, project_delivery_directory
+from motionforge.io import atomic_json
+from motionforge import versions as _versions
+# Older long-lived Studio MCP hosts reload server.py before its dependencies.
+if not hasattr(_versions, "regression_fixture_id"):
+    importlib.reload(_versions)
+from motionforge.versions import (Library, create_version, delivery_for, regression_fixture_id, split_key,
+                                  task_projects, version_key, version_name, versions)
 from motionforge.knowledge import case_asset, search
 from motionforge.renderer.skia_engine import Renderer
-from motionforge.schema.project import Canvas, read_spec, resolve_asset
+from motionforge.schema.project import Canvas, Mask, read_spec, resolve_asset
 from motionforge.studio.api_settings import APISettings, SettingsError
+from motionforge.studio.covers import ProjectCovers
+from motionforge.studio.project_references import VIDEO_TYPES, compatible_video, folder_for, local_references
 from motionforge.studio.media_import import import_name, place_import, probe_import
 from motionforge.studio.movie_cache import fingerprints, movie_key
 from motionforge.studio.state import Conflict, ProjectStore
+from motionforge.studio import editorial, review, source_library
 
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -79,6 +88,25 @@ class ExportCancelled(Exception):
     """Exit a Studio export at a cancellation checkpoint."""
 
 
+def needs_precision_preview(layer):
+    """Keep export sampling independent of the browser's live drawing support."""
+    if not layer.enabled:
+        return False
+    for obj in components(layer):
+        for name, _ in tracks(obj):
+            if name in NATIVE.get(type(obj), ()):
+                continue
+            if not layer.effects or (layer.type in ("image", "solid") and
+                                     all(e.type in ("tint", "ramp") for e in layer.effects)):
+                # The player also checks the SVG commands before enabling playback.
+                if isinstance(obj, Mask) and name == "path":
+                    continue
+                if obj is layer and name == "fill" and layer.type in ("shape", "solid"):
+                    continue
+            return True
+    return False
+
+
 def export_job_snapshot(job, now):
     result = {key: value for key, value in job.items() if not key.startswith("_")}
     progress = job["progress"]
@@ -101,18 +129,24 @@ class Patch(Revision):
 class Export(Revision):
     format: Literal["mp4", "mov", "aep", "ae"]
     resolution: Literal["native", "720", "1080", "1440", "2160"] = "native"
+    fps: float | None = Field(default=None, ge=1, le=240)
     bitrateMbps: float = Field(default=25, ge=1, le=200)
     engine: Literal["direct", "legacy"] | None = None
 
 
-def export_canvas(project, resolution):
-    if resolution == "native":
+def export_canvas(project, resolution, fps=None):
+    """Override output sampling only on the export snapshot, keeping timeline times in seconds."""
+    changes = {}
+    if fps is not None:
+        changes["fps"] = {23.976: 24000/1001, 29.97: 30000/1001, 59.94: 60000/1001}.get(fps, fps)
+    if resolution != "native":
+        base = project.meta.designCanvas
+        scale = int(resolution) / min(base.width, base.height)
+        changes["renderCanvas"] = Canvas(width=max(2, round(base.width * scale / 2) * 2),
+                                         height=max(2, round(base.height * scale / 2) * 2))
+    if not changes:
         return project
-    base = project.meta.designCanvas
-    scale = int(resolution) / min(base.width, base.height)
-    canvas = Canvas(width=max(2, round(base.width * scale / 2) * 2),
-                    height=max(2, round(base.height * scale / 2) * 2))
-    return project.model_copy(update={"meta": project.meta.model_copy(update={"renderCanvas": canvas})})
+    return project.model_copy(update={"meta": project.meta.model_copy(update=changes)})
 
 
 class OpenExport(BaseModel):
@@ -123,6 +157,14 @@ class OpenExport(BaseModel):
 class DeleteExport(BaseModel):
     relPath: str
     mtime: float
+
+
+class NewVersion(Revision):
+    name: str
+
+
+class VersionTarget(BaseModel):
+    versionId: str
 
 
 class DeleteProject(BaseModel):
@@ -149,8 +191,8 @@ def publish_movie(pending: Path, target: Path, inspection: dict):
     return target, warnings
 
 
-def list_exports(project_root: Path):
-    deliver = project_delivery_directory(project_root).resolve()
+def list_exports(spec: Path):
+    deliver = delivery_for(spec).resolve()
     if not deliver.is_dir():
         return []
     entries = []
@@ -285,20 +327,6 @@ class StudioProject:
                 self.bake_renderer = None
             self.bake_cache.clear()
             self.bake_bytes = 0
-
-
-def task_projects(tasks):
-    candidates = list(tasks.glob("*/project/spec.json"))
-    candidates.extend(tasks.glob("_archive/*/*/project/spec.json"))
-    projects = {}
-    for path in candidates:
-        task = path.parent.parent.relative_to(tasks)
-        if (len(task.parts) == 1 and task.name.startswith("_")) or is_golden_fixture(path, tasks):
-            continue
-        resolved = path.resolve()
-        if resolved.is_relative_to(tasks) and resolved.is_file():
-            projects[task.as_posix()] = resolved
-    return projects
 
 
 def changed_time_intervals(old_project, new_project) -> list[tuple[float, float]] | None:
@@ -620,7 +648,8 @@ class Viewport:
 def studio_signature():
     package = Path(__file__).resolve().parents[1]
     digest = hashlib.sha256()
-    for folder in ("studio", "renderer", "schema", "export", "core"):
+    digest.update((package / "versions.py").read_bytes())
+    for folder in ("studio", "renderer", "schema", "export", "core", "grading"):
         root = package / folder
         if not root.is_dir():
             continue
@@ -633,23 +662,47 @@ def studio_signature():
 
 def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
     tasks = tasks.resolve()
-    if is_golden_fixture(path, tasks):
-        raise ValueError("黄金样例仅供 Agent 回归测试，不能在 Studio 中打开。")
+    if regression_fixture_id(path, tasks):
+        raise ValueError("仓库验收样例仅供回归测试，不能在 Studio 中打开。")
     signature = studio_signature()
     initial = StudioProject(path)
-    initial_id = next((key for key, value in task_projects(tasks).items() if value == initial.store.path), ".")
+    suffix = version_name(initial.store.path)
+    main = initial.store.path.with_name("spec.json") if suffix else initial.store.path
+    library = Library(tasks, task_projects(tasks))
+    covers = ProjectCovers()
+    base_id = next((key for key, value in library.paths.items() if value == main), ".")
+    initial_id = version_key(base_id, suffix) if base_id != "." else "."
+    if initial_id in library.trashed:
+        initial_id = library.roots[base_id]
+        initial = StudioProject(library.paths[initial_id])
     opened = {initial_id: initial}
     viewports = {}
-    project_lock = Lock()
+    project_lock = RLock()
     jobs = {}
     job_lock = Lock()
     worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="motionforge-export")
 
+    def refresh_library():
+        nonlocal library
+        with project_lock:
+            paths = task_projects(tasks)
+            if initial_id == "." and initial.store.path.is_file():
+                paths.setdefault(initial_id, initial.store.path)
+            library = Library(tasks, paths)
+            return library
+
     def workspace(key):
         key = initial_id if key is None else key
         with project_lock:
+            if key in library.trashed:
+                raise HTTPException(410, "该版本已删除，可在项目的「已删除」中恢复。")
             if key not in opened:
-                path = task_projects(tasks).get(key)
+                base, name = split_key(key)
+                path = library.paths.get(base)
+                if path is None or not path.is_file() or path.resolve() != path:
+                    path = refresh_library().paths.get(base)
+                if path and key != base:
+                    path = dict(versions(path)).get(name) if name else None
                 if path is None:
                     raise HTTPException(404, "找不到项目")
                 try:
@@ -658,21 +711,31 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                     raise HTTPException(422, f"无法打开项目：{error}") from error
             return opened[key]
 
-    def open_projects():
+    def open_projects(*, active_only=False):
         with project_lock:
+            if active_only:
+                return tuple(opened[key] for key in viewports if key in opened and key not in library.trashed)
             return tuple(opened.values())
 
     async def watch_project():
         while True:
-            for item in open_projects():
+            for item in open_projects(active_only=True):
                 await asyncio.to_thread(item.store.reload)
             await asyncio.sleep(.18)
 
     async def prepare_proxies():
         while True:
-            for item in open_projects():
+            for item in open_projects(active_only=True):
                 project, _ = item.store.snapshot()
                 for asset in project.assets.values():
+                    if item not in open_projects(active_only=True):
+                        break
+                    if asset.sourceKey:
+                        try:
+                            item.proxies[asset.src] = resolve_asset(item.root, asset.src)
+                        except (ValueError, OSError):
+                            item.proxies.pop(asset.src, None)
+                        continue
                     if asset.type != "video":
                         continue
                     try:
@@ -707,6 +770,8 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
             await asyncio.gather(watcher, proxy_task, return_exceptions=True)
             for item in open_projects():
                 item.close_bake()
+            from . import cut_live
+            cut_live.close()
             worker.shutdown(wait=False, cancel_futures=True)
 
     app = FastAPI(title="MotionForge Studio Lite", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -731,12 +796,20 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                 if size is not None:
                     entry["width"], entry["height"] = size
             metadata[name] = entry
-        return {"path": str(store.path), "projectId": initial_id if key is None else key,
-                "precisionReason": "逐帧属性" if any(needs_sampling(layer)
+        current = initial_id if key is None else key
+        base, name = split_key(current)
+        catalog = library
+        root = catalog.roots.get(base, base)
+        title = catalog.title(root) if root in catalog.paths and root != "." else project.meta.title
+        return {"path": str(store.path), "projectId": current, "groupId": root, "projectTitle": title,
+                "versionName": name or catalog.label(base),
+                "gradeProject": grade_project(store.path, current),
+                "precisionReason": "逐帧属性" if any(needs_precision_preview(layer)
                     for comp in project.compositions.values() for layer in comp.layers) else "",
                 "spec": doc, "revision": revision, "canUndo": can_undo, "canRedo": can_redo,
+                "fingerprint": review.fingerprint(doc),
                 "fontWarnings": FontRegistry(project, item.root).warnings(), "assets": metadata, "externalError": external_error,
-                "exports": list_exports(item.root),
+                "exports": list_exports(store.path),
                 "aeExportSupported": ae_export_supported(),
                 "previewQualities": {mode: {"scale": ratio, "maxEdge": edge}
                                      for mode, (ratio, edge, _) in RAM_QUALITIES.items()}}
@@ -780,10 +853,14 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                 if job is None or job["status"] == "cancelled":
                     return
                 job.update(status="rendering", _started=time.monotonic())
+            if kind == "aep" and (project.adjustments or any(a.sourceKey or a.inputLut for a in project.assets.values())
+                                  or any(l.grade for l in project.compositions["main"].layers)):
+                raise ValueError("原片剪辑台的调色和 AI 需先输出逐镜成片，不能直接向 AE 交付代理。")
             if kind == "aep" and engine == "direct":
                 from motionforge.ae.direct import export_direct
 
-                result = export_direct(project, item.root, progress=report, before_publish=begin_publish)
+                result = export_direct(project, item.root, progress=report, before_publish=begin_publish,
+                                       delivery=delivery_for(item.store.path))
                 stage(job_id, status="done", progress=1, render=result,
                       verification={"pass": True, "kind": "structure"})
                 return
@@ -800,7 +877,7 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                 stage(job_id, status="done", progress=1, render=result, verification=inspection, warning=warning)
                 return
             else:
-                path = project_delivery_directory(item.root) / f"studio.{kind}"
+                path = delivery_for(item.store.path) / f"studio.{kind}"
                 path.parent.mkdir(parents=True, exist_ok=True)
                 started = time.monotonic()
                 key = movie_key(project, item.root, bitrate, check_cancel)
@@ -866,13 +943,37 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
     def index():
         return FileResponse(WEB / "index.html")
 
+    @app.get("/projects")
+    def projects_page():
+        return FileResponse(WEB / "projects.html", headers={"Cache-Control": "no-store"})
+
     @app.get("/settings")
     def settings_page():
         return FileResponse(WEB / "settings.html", headers={"Cache-Control": "no-store"})
 
+    @app.get("/export")
+    def export_page():
+        return FileResponse(WEB / "export.html", headers={"Cache-Control": "no-store"})
+
     @app.get("/api/settings")
     def read_api_settings():
         return api_settings.read()
+
+    @app.post("/api/settings/apps/ableton/start")
+    def start_live(request: Request):
+        from motionforge.studio.local_apps import check_app
+
+        if request.headers.get("X-Studio-Action") != "start-live":
+            raise HTTPException(403, "请从本机设置页启动")
+        return check_app("ableton", start=True)
+
+    @app.post("/api/settings/apps/{name}")
+    def check_local_app(name: str):
+        from motionforge.studio.local_apps import check_app
+
+        if name not in ("blender", "ableton"):
+            raise HTTPException(404, "未知的本机应用")
+        return check_app(name)
 
     @app.post("/api/settings")
     async def update_api_settings(request: Request):
@@ -916,25 +1017,31 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
             local = []
             if project is not None:
                 root = workspace(project).root
-                folder = root.parent / "01-ref" if root.name == "project" else root / "01-ref"
-                for file in sorted(folder.iterdir()) if folder.is_dir() else ():
-                    if file.is_file() and file.suffix.lower() in {".mp4", ".m4v", ".webm", ".mov"} \
-                            and file.resolve().is_relative_to(folder.resolve()):
-                        url = f"/project-reference/{quote(file.name, safe='')}?project={quote(project, safe='')}"
-                        local.append({"title_zh": file.stem, "timing_table": [], "local": True, "preview": {"original": url}})
+                base, _ = split_key(project)
+                catalog = library
+                main = catalog.roots.get(base, base)
+                sources = [(project, root)]
+                if main != base:
+                    sources.append((main, catalog.paths[main].parent))
+                local = local_references(sources)
             return {"matches": matches, "projectReferences": local}
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
 
     @app.get("/project-reference/{name}")
-    def project_reference(name: str, project: str):
+    def project_reference(name: str, project: str, compatible: bool = False):
         root = workspace(project).root
-        folder = root.parent / "01-ref" if root.name == "project" else root / "01-ref"
-        types = {".mp4": "video/mp4", ".m4v": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime"}
-        path = (folder / name).resolve()
-        kind = types.get(path.suffix.lower())
-        if path.parent != folder.resolve() or not path.is_file() or kind is None:
+        folder = folder_for(root)
+        path = folder / name
+        kind = VIDEO_TYPES.get(path.suffix.lower())
+        if (path.parent != folder or path.resolve() != path or not path.is_file() or kind is None):
             raise HTTPException(404, "Project reference not found")
+        if compatible:
+            try:
+                path = compatible_video(path, root)
+                kind = "video/mp4"
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                raise HTTPException(422, "无法生成参考视频的兼容预览") from error
         return FileResponse(path, media_type=kind)
 
     @app.get("/reference-assets/{case}/{name:path}")
@@ -951,7 +1058,7 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
 
     def deletable_task_dir(path):
         directory = (path.parent.parent if path.parent.name == "project" else path.parent).resolve()
-        if is_golden_fixture(directory, tasks):
+        if regression_fixture_id(directory, tasks):
             return None
         if directory.is_relative_to(tasks) and directory != tasks and not directory.name.startswith("_"):
             return directory
@@ -959,24 +1066,35 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
 
     @app.get("/api/projects")
     def list_projects():
-        paths = task_projects(tasks)
-        task_ids = set(paths)
-        if initial.store.path.is_file():
-            paths.setdefault(initial_id, initial.store.path)
+        catalog = refresh_library()
         entries = []
-        ordered = sorted(paths, key=lambda key: (not key.startswith("_archive/"), Path(key).name[:8].isdigit(), key),
-                         reverse=True)
-        for key in ordered:
-            path = paths[key]
+        for root, members in catalog.groups.items():
+            path = catalog.paths[root]
             name = path.parent.parent.name if path.parent.name == "project" else path.parent.name
-            try:
-                title = read_spec(path)["meta"]["title"]
-            except (OSError, ValueError, KeyError, TypeError):
-                title = name
-            entries.append({"id": key, "title": title or name, "folder": name,
-                            "archived": key.startswith("_archive/"),
-                            "canDelete": key in task_ids and deletable_task_dir(path) is not None})
+            entries.append({"id": root, "title": catalog.title(root) or name, "folder": name,
+                            "versions": catalog.entries(root),
+                            "archived": all(key.startswith("_archive/") for key in members),
+                            "canDelete": len(members) == 1 and root != "." and deletable_task_dir(path) is not None})
         return {"initial": initial_id, "projects": entries}
+
+    @app.get("/api/projects/cover")
+    def project_cover(project: str):
+        # Resolve only catalogued versions. Opening a card must not create a
+        # StudioProject or start any of the editor's proxy generation work.
+        base, name = split_key(project)
+        with project_lock:
+            path = library.paths.get(base)
+            if path and project != base:
+                path = dict(versions(path)).get(name) if name else None
+            if not path or project in library.trashed or not path.is_file() or path.resolve() != path:
+                raise HTTPException(404, "找不到项目版本")
+        try:
+            data = covers.get(path)
+        except (OSError, ValueError, RuntimeError, KeyError, IndexError):
+            data = None
+        if not data:
+            return Response(status_code=204, headers={"Cache-Control": "no-store"})
+        return Response(data, media_type="image/jpeg")
 
     @app.post("/api/projects/delete")
     def delete_project(body: DeleteProject):
@@ -991,14 +1109,15 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
         if task_dir is None:
             raise HTTPException(403, "不能删除系统或受保护目录")
         with job_lock:
-            if any(job["projectId"] == body.projectId and job["status"] not in EXPORT_FINISHED
+            if any(split_key(job["projectId"])[0] == body.projectId and job["status"] not in EXPORT_FINISHED
                    for job in jobs.values()):
                 raise HTTPException(409, "该项目正在导出中，请等待导出完成后再删除")
         with project_lock:
-            popped_item = opened.pop(body.projectId, None)
-            active_viewports = list(viewports.pop(body.projectId, ()))
-        if popped_item is not None:
-            popped_item.close_bake()
+            keys = [key for key in opened if split_key(key)[0] == body.projectId]
+            removed = [opened.pop(key) for key in keys]
+            active_viewports = [v for key in keys for v in viewports.pop(key, ())]
+        for item in removed:
+            item.close_bake()
         for viewport in active_viewports:
             viewport.close()
         gc.collect()
@@ -1015,18 +1134,122 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
         if last_error is not None:
             raise HTTPException(409, f"无法删除项目目录（文件可能被其他程序占用）：{last_error}") from last_error
         remaining = task_projects(tasks)
-        if body.projectId == initial_id and remaining:
-            next_id = sorted(remaining, key=lambda key: (not key.startswith("_archive/"), Path(key).name[:8].isdigit(), key),
-                             reverse=True)[0]
-            initial_id = next_id
-            initial = StudioProject(remaining[next_id])
-            with project_lock:
-                opened[next_id] = initial
+        refresh_library()
+        if body.projectId == split_key(initial_id)[0] and remaining:
+            initial_id = next(iter(library.groups))
+            initial = workspace(initial_id)
         return {"deleted": body.projectId, "nextProjectId": initial_id if remaining else None}
 
     @app.get("/api/project")
     def get_project(project: str | None = None):
-        return state(workspace(project), project)
+        item = workspace(project)
+        item.store.reload()
+        return state(item, project)
+
+    # CLI/MCP health checks reload this module in long-lived hosts. Bind the
+    # grading request models only when a new server actually creates routes.
+    from . import cut_api
+    cut_api.install(app, workspace, RAM_QUALITIES)
+
+    @app.get("/api/sources")
+    def get_sources(project: str | None = None):
+        item = workspace(project)
+        try:
+            return source_library.inventory(item.store.path)
+        except (ValueError, OSError, TypeError, KeyError) as error:
+            raise HTTPException(422, "素材目录不可用，请检查本机路径") from error
+
+    @app.get("/api/sources/{key}")
+    def source_frame(key: str, project: str | None = None, t: float = 0, thumb: bool = False, play: bool = False):
+        item = workspace(project)
+        try:
+            path, _, kind = source_library.files(item.store.path)[key]
+            if kind == "audio":
+                return FileResponse(path)
+            if play and kind == "video":
+                return Response(source_library.preview(path, t), media_type="video/mp4")
+            data = source_library.frame(path, kind, path.stat().st_mtime_ns, t, thumb)
+            return Response(data, media_type="image/jpeg")
+        except (ValueError, OSError, TypeError, KeyError, IndexError, OverflowError) as error:
+            raise HTTPException(404, "素材帧不可用") from error
+
+    @app.get("/api/editorial")
+    def get_editorial(project: str | None = None):
+        store = workspace(project).store
+        store.reload()
+        return editorial.evidence(store)
+
+    @app.get("/api/review")
+    def get_review(project: str):
+        return review.review(workspace(project).store, tasks, project)
+
+    @app.post("/api/review")
+    def change_review(body: review.Change, project: str):
+        return review.review(workspace(project).store, tasks, project, body)
+
+    @app.get("/api/versions")
+    def list_versions(project: str | None = None):
+        key = initial_id if project is None else project
+        base, _ = split_key(key)
+        if base == ".":
+            return {"versions": [], "canCreate": False}
+        workspace(key)
+        catalog = library
+        if base not in catalog.paths:
+            raise HTTPException(404, "找不到项目")
+        return {"versions": catalog.entries(base), "deleted": catalog.entries(base, deleted=True), "canCreate": True}
+
+    def change_version_status(body, project, *, deleted):
+        nonlocal initial, initial_id
+        with project_lock:
+            key = initial_id if project is None else project
+            base, _ = split_key(key)
+            if base == "." or base not in library.paths:
+                raise HTTPException(404, "找不到项目")
+            root = library.roots[base]
+            target = body.versionId
+            if target == root:
+                raise HTTPException(403, "主版本不能删除。")
+            if not any(entry["id"] == target for entry in library.entries(base, deleted=not deleted)):
+                raise HTTPException(404, "当前列表中找不到此版本，请刷新后重试。")
+            if deleted and target in (key, initial_id):
+                fallback = workspace(root)
+            with job_lock:
+                if any(job["projectId"] == target and job["status"] not in EXPORT_FINISHED for job in jobs.values()):
+                    raise HTTPException(409, "此版本正在导出，请等待导出完成。")
+                try:
+                    library.set_deleted(target, deleted)
+                except (OSError, ValueError) as error:
+                    raise HTTPException(409, f"无法更新版本状态：{error}") from error
+                if deleted and target == initial_id:
+                    initial, initial_id = fallback, root
+            return {"id": target, "nextProjectId": root if deleted and key == target else key}
+
+    @app.post("/api/versions/delete")
+    def delete_version(body: VersionTarget, project: str | None = None):
+        return change_version_status(body, project, deleted=True)
+
+    @app.post("/api/versions/restore")
+    def restore_version(body: VersionTarget, project: str | None = None):
+        return change_version_status(body, project, deleted=False)
+
+    @app.post("/api/versions")
+    def new_version(body: NewVersion, project: str | None = None):
+        key = initial_id if project is None else project
+        base, _ = split_key(key)
+        if base == ".":
+            raise HTTPException(403, "请先打开任务目录中的工程。")
+        item = workspace(key)
+        try:
+            with item.store.lock:
+                item.store._check(body.revision)
+                library.check_name(base, body.name)
+                create_version(item.store.path, body.name, document=item.store.document)
+        except (Conflict, FileExistsError) as error:
+            raise HTTPException(409, str(error)) from error
+        except (OSError, ValueError) as error:
+            raise HTTPException(422, str(error)) from error
+        return {"id": version_key(base, body.name), "name": body.name}
 
     @app.post("/api/spec/patch")
     def edit(body: Patch, project: str | None = None):
@@ -1106,7 +1329,11 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
 
     @app.post("/api/export")
     def export(body: Export, project: str | None = None):
+        project = initial_id if project is None else project
         item = workspace(project)
+        item.store.reload()
+        if item.store.external_error:
+            raise HTTPException(409, "工程文件异常，请刷新后再导出。")
         document, revision = item.store.snapshot()
         if body.revision is not None and body.revision != revision:
             raise HTTPException(409, "Refresh before exporting an older project revision.")
@@ -1115,7 +1342,7 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
         if kind == "aep":
             engine = body.engine or ("legacy" if body.format == "ae" else "direct")
         try:
-            document = export_canvas(document, body.resolution)
+            document = export_canvas(document, body.resolution, body.fps)
         except ValidationError as error:
             raise HTTPException(422, "此画幅超出所选分辨率的输出尺寸范围。") from error
         if engine == "legacy":
@@ -1130,6 +1357,8 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                 raise HTTPException(503, f"无法检查本机 AE 进程：{error}") from None
         job_id = uuid4().hex
         with job_lock:
+            if project in library.trashed:
+                raise HTTPException(410, "此版本已删除。")
             jobs[job_id] = {"status": "queued", "format": kind, "revision": revision, "jobId": job_id,
                             "progress": 0, "projectId": initial_id if project is None else project}
             finished = [key for key, value in jobs.items() if value["status"] in EXPORT_FINISHED]
@@ -1169,18 +1398,18 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
 
     @app.get("/api/exports")
     def exports_list(project: str | None = None):
-        return {"exports": list_exports(workspace(project).root)}
+        return {"exports": list_exports(workspace(project).store.path)}
 
     @app.post("/api/exports/delete")
     def delete_export(body: DeleteExport, project: str | None = None):
-        project_root = workspace(project).root
-        deliver = project_delivery_directory(project_root).resolve()
+        spec = workspace(project).store.path
+        deliver = delivery_for(spec).resolve()
         project_key = initial_id if project is None else project
         with job_lock:
             if any(job["projectId"] == project_key and job["status"] not in EXPORT_FINISHED
                    for job in jobs.values()):
                 raise HTTPException(409, "该项目正在导出，请等导出完成后再删除文件")
-            current = next((entry for entry in list_exports(project_root) if entry["relPath"] == body.relPath), None)
+            current = next((entry for entry in list_exports(spec) if entry["relPath"] == body.relPath), None)
             if current is None:
                 raise HTTPException(404, "找不到该导出文件")
             target = Path(current["path"])
@@ -1201,11 +1430,11 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                 render = job.get("render") or {}
                 if job["projectId"] == project_key and str(target) in (render.get("aep"), render.get("output")):
                     jobs.pop(job_id)
-        return {"exports": list_exports(project_root), "trashPath": str(destination)}
+        return {"exports": list_exports(spec), "trashPath": str(destination)}
 
     @app.post("/api/exports/open")
     def open_export_item(body: OpenExport, project: str | None = None):
-        deliver = project_delivery_directory(workspace(project).root).resolve()
+        deliver = delivery_for(workspace(project).store.path).resolve()
         target = (deliver / body.relPath).resolve()
         if not target.is_relative_to(deliver):
             raise HTTPException(403, "Invalid export path")
@@ -1233,6 +1462,20 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
         except FileNotFoundError as error:
             raise HTTPException(404, str(error)) from error
         return {"opened": opened_path, "isolatedDesktop": is_isolated_desktop()}
+
+    @app.get("/api/waveform/{asset_id:path}")
+    def waveform(asset_id: str, project: str | None = None):
+        item = workspace(project)
+        document, _ = item.store.snapshot()
+        asset = document.assets.get(asset_id)
+        if asset is None or asset.type != "audio":
+            raise HTTPException(404, "Unknown audio")
+        try:
+            path = resolve_asset(item.root, asset.src)
+            stat = path.stat()
+            return editorial.waveform(path, stat.st_mtime_ns, stat.st_size)
+        except (OSError, ValueError, IndexError, TypeError, ArithmeticError) as error:
+            raise HTTPException(422, "Waveform unavailable") from error
 
     @app.get("/media/{asset_id:path}")
     def media(asset_id: str, project: str | None = None):
@@ -1501,5 +1744,7 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
     install_three(app, workspace)
     from motionforge.studio.neural import install_neural
     install_neural(app, workspace)
+    from motionforge.studio.grade import grade_project, install_grade
+    install_grade(app, workspace, WEB, lambda: library)
     app.mount("/static", StaticFiles(directory=WEB), name="static")
     return app

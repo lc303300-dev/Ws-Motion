@@ -47,6 +47,8 @@ def fingerprints(paths, check_cancel):
 
 
 def movie_key(project, root: Path, bitrate, check_cancel):
+    if project.adjustments or any(a.sourceKey or a.inputLut for a in project.assets.values()):
+        return None
     inputs = movie_inputs(project, root, bitrate)
     if inputs is None:
         return None

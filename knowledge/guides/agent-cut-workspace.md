@@ -1,0 +1,83 @@
+# Agent 剪辑工作区
+
+Studio Lite 在工程工具栏切换「Agent 剪辑」与「返回 Motion」。直达链接在工程 URL 后加 `&mode=cut&t=243.84`。版本切换沿用播放头、剪辑模式和时间轴缩放。
+
+AI 增强只在剪辑面板调整与预览。返回 Motion 后不加载剪辑增强模块，不发起增强请求。已保存的效果条与旧版本引用的派生素材继续保留。
+
+时间轴拖动时每个屏幕刷新周期只处理最后一个位置，松手按指针落点逐帧定位。暂停时 Skia 向后预缓存最多 4 秒、上限 128 帧，后台标签页不再追加预缓存，播放时持续按需读取。
+
+## Agent 原生入口
+
+项目操作由 Agent 直接执行。网页用于用户预览、定位和手调。MCP 的 `wsmotion_cut(project, request, port=8765)` 和 `python -m motionforge cut` 共用 `motionforge/studio/cut_agent.py`。本地 Studio 已启动时直接复用，未启动时按版本启动。新工具尚未出现在已连接的 MCP 客户端时，可立即走 CLI。所有时间参数单位为秒，剪点按工程帧率就近取整，区间含入点、不含出点。
+
+```powershell
+$id = '20261220-2211-zhonghuan-talk/versions/原片剪辑台'
+& .venv/Scripts/python.exe -m motionforge cut $id --at 80.44
+& .venv/Scripts/python.exe -m motionforge cut $id --file "tasks/20261220-2211-zhonghuan-talk/02-work/cut-request.json"
+```
+
+第二条读取 Agent 准备的 UTF-8 请求，内容与 MCP 的 request 相同。也可用 `--file -` 从标准输入读取。以下示例只试算，revision 换成当前 inspect 返回值。正式提交将 dryRun 设为 false。一次 edit 中的指令按顺序执行，整体校验后一次写入，一次撤销。提交时可同时传 fingerprint，避免服务重启后修订号复用。冲突应重新读取目标和剪点，不能盲重试。
+
+```json
+{
+  "action": "edit",
+  "revision": 16,
+  "dryRun": true,
+  "edits": [
+    {"op": "speed", "target": "layer:story17", "rate": 2},
+    {"op": "set", "target": "layer:story17", "values": {"grade": {"exposure": 0.1}}},
+    {"op": "set", "target": "fx:details", "values": {"amount": 0.6}},
+    {"op": "set", "target": {"track": "music"}, "values": {"gainDb": -3}}
+  ]
+}
+```
+
+| 用途 | 原生调用 |
+| --- | --- |
+| 发现与回读 | `{"action":"describe"}` 列出动作、命令字段、曲线预设和视图参数。inspect 可带 full=true 取得完整片段。document 返回工程原文与路径。evidence 读取脚本、对白、原片与核对警告。 |
+| 选择 | target 支持 `"layer:story17"`、`"audio:voice1"`、`"fx:details"`、键数组，或 `{"track":"video","at":80.44}`。用 before、after、search 按结束、开始时间和文字筛选。轨道为 video、caption、graphic、music、sound、lut、neural。 |
+| 素材与替换 | sources 列出原片和可用 asset ID。source 指定 source 和 at 抽原片帧。import 指定 file 和 revision 登记本机媒体，可加 start。replace 使用 target、asset、sourceIn，默认继承，inherit=false 重置。insert、append 使用 asset、sourceIn、sourceOut，前者另传 start。 |
+| 时间轴 | split、left、right 使用 target 和 at，对应分割、删左、删右。delete 删除。trim 用 start/end，move 用 start，roll 给前镜头和新剪点 at，reorder 给 target 和 to。pack 明确收拢主画面空隙。可为新片段传 id，方便同批后续命令引用。 |
+| 速度 | speed 传 rate、duration、preset、points 其一。points 为一组 [归一化时间, 倍率]，横坐标从 0 到 1，纵坐标 0.1–10。lock 决定是否固定片长。前端和原生调用共用 cut-presets.json。 |
+| 属性与效果 | set 递归合并 values，可写 text、transform、grade、finishMix、gainDb、enabled、amount、settings 等。copyGrade 用 from 和 target。effect 指定 kind、start，按需传 end、amount、settings 或 lut。luts 枚举 LUT，传 file 导入。patch 的 operations 使用与 Studio 相同的 JSON Patch。 |
+| 预览与试听 | preview 传 at、quality、mode。main 读主合成，grade、auto、exact 返回对比帧及示波器，live、render 按 count 取得最多 120 帧自动或精校缓存。listen 传 at、seconds、solo，solo 用音轨键数组或轨道选择器，返回 WAV。媒体文件写入当前工程 .cache/agent-cut。 |
+| 视图 | `{"action":"view","view":{"at":80.44,"zoom":4,"grade":true,"quality":"half","wipe":25,"solo":["music"],"marks":[80.44]}}` 生成带监看状态的直达链接。可指定工具、选区、磁吸、自动吸附、预览轴、左右对照与预览引擎。打开链接时生效，独立于已打开页面和导出参数。 |
+| 历史及输出 | undo、redo 使用最新 revision。仅在用户明确授权输出时调用 export，传 revision 和 options。exports 查历史，exportStatus、cancelExport 传 job。 |
+
+原生编辑测试用 `python -m unittest tests.test_cut_agent tests.test_cut_fx`，浏览器交互回归用 `python -m unittest scripts.test_studio_animation`。新增功能同步补原生命令、回读和回归。
+
+## 素材、源片选段和成片片段
+
+- 每个任务在 `02-work/source-library.json` 指定 `{"root":"D:/.../素材"}`。仅使用用户指定的本机绝对目录。递归枚举支持的视频、图片、音频，每个文件独立，跨版本共用。包括未用素材和已经粗剪过的素材。刷新重新扫描。不要从成片片段、调色表、增强片或工作缓存反推素材列表。
+- 左栏点击素材，打开独立源预览。单帧直接读原文件。视频播放使用本机 8 秒一段的内存预览，段间可能有缓冲。拖动定位，左右键逐帧，I 和 O 标记首帧和末帧，区间按不含出点交接。标记只在当前页面有效。选段回到成片时保持成片播放头，候选可移除。
+- 时间轴显示 AI 增强、LUT、字幕、主画面、对白与音效、音乐。图文保留在成片。右侧「镜头」显示当前字幕、本镜脚本和音频增益，原片与对白的来源信息随「复制给 Agent」传递。修改直接保存到当前版本，可撤销和重做。需要保留原稿时先另存版本。
+- 「复制给 Agent」携带当前版本、目标镜头、源片选段、修改范围、画面与声音上下文和返回链接。不会直接提交消息。
+- 将已登记的源视频拖到主画面的视频片段上打开「替换」。弹窗播放新素材代理。拖动亮区换入点，黄线预览，左右键逐源帧移动，滑条定位和缩放。保留目标镜头时长，默认复用原视频效果，沿用原构图、蒙版、关键帧、调色、精修与正向固定速度。新素材使用自己的输入转换。选段不足可改用完整素材。倒放、循环和时间重映射需在 Motion 中处理或取消复用。点「替换片段」才写入。要追加则拖到工具栏出现的「追加到片尾」。新扫描的素材要先准备代理并登记 sourceKey。
+- 原片版的时间映射由视频层和 sourceKey 决定，代理在 assets/desk，仅供交互播放。原片离线时请恢复原目录。对白映射从同版本交付目录的 dialogue.json 核对，依次校验非配乐音轨的素材、位置、时长、源起点和启用状态。
+- `edit.json` 与 `interview-audit.json` 按版本读取。工程哈希、剪点、时长、选镜理由不匹配时禁用来源读数。改剪后先更新镜头映射，再复审。审核哈希覆盖工程文件，不覆盖外部源视频和镜头表本身。调色计划使用当前版本 editHash 核对。
+
+## 时间轴工具
+
+- V 选择，Ctrl 或 Shift 点击增减选区。C 切换分割工具，点击单个片段切开。Shift+A 或 A 后点击片段，按结束或开始时间向左、向右选择可见轨道的片段。Esc 清空选择并返回 V。
+- Ctrl+B 在播放头分割，Q 删除片段左侧，W 删除右侧，Delete 删除选中片段。左右键逐帧。M 在当前位置添加或取消标记，可点击跳转、右键移除。标记按版本存储在本机浏览器。Ctrl+Z 撤销，Ctrl+Shift+Z 重做。
+- 主画面支持首尾修剪、相邻剪点滚动和连续镜头拖动换序。主轨磁吸默认关闭，开启后自动收拢主画面静态视频片段。其他轨道独立，序列总时长不随磁吸缩短。自动吸附默认开启，按 Alt 临时关闭。预览轴默认关闭，开启后移入时间轴看画面，移出恢复播放头。适应全片可一键恢复 1×。
+- 轨道左侧的眼睛控制主画面、字幕、LUT 和 AI 轨显示，扬声器控制音轨静音。两者写入工程，可撤销。S 独奏只影响试听，可同时选多轨，取消后恢复混音。对白和配乐独立，不随画面变速。
+- 右侧「变速」可设置倍率、时长，或使用蒙太奇、英雄时刻、子弹时间、跳接、闪进、闪出。常规变速默认只移动本镜出点，10 秒调到 2× 后占 5 秒，其余位置留空，后续镜头和序列时长不动。若减速所需的空位不足，可先腾出空位，或勾选「固定片段时长」并检查原片余量。
+- 曲线变速默认固定片段时长，控制点纵向调整倍率，横向改变位置，双击添加、右键删除。点「应用变速」写入。速度积分保存为原生 timeRemap，分割保留原片时间，替换可继承工作区生成的曲线。替换窗内按平均速度预览新素材，回到序列按曲线播放。亮框主体用于选段，点击框内或按 Shift 拖动可查看选段内的画面。
+
+## 剪辑内调色
+
+用 `&mode=cut&grade=1&t=243.84` 直接进入。点击顶部色轮或右侧「调色」，左栏切换到镜头和示波器。再次点击色轮恢复素材区。默认单看右侧，点击「分屏」后可拖动画面内的细竖线，双击居中。调色前、调色后、增强、肤色蒙版、精修、缓存都按当前主画面裁切后叠加图文。图文仍可在 Motion 编辑，剪辑序列隐藏图文行，字幕轨保留。
+
+底部「序列缩放」滑杆支持 1× 至 64×，点击倍率或双击滑杆适应全片。鼠标移到时间轴上按住 Ctrl 滚轮可围绕指针缩放。
+
+- 片段基础调色保存在 grade。按输入转换、片段调色、时间轴 LUT、神经增强、可选的本镜精修、图文合成顺序处理。神经精修使用 finishMix、任务内 02-work/selfie_multiclass_256.onnx 和调色台的计算着色器。只作用于启用的 AI 条覆盖区间。剪辑内新流程使用 SDR 预览和 8 位调色中间片，无法代替已有的 10 位锁剪母版流程。
+- 具有既有锁剪配方的版本可在调色栏打开「锁剪配方与参考片」。逐镜核对镜头 ID 和出入点后才显示，同一配方仍按原有素材组联动，保存配方或生成新版本沿用原调色台流程。当前 51 镜原片剪辑台使用自己的片段参数。
+- 主画面、调色与 DLSS 共用上方「预览画质」。按渲染画布乘档位倍率，再受该档长边上限约束。2560×1440 工程的极速、流畅、均衡和清晰分别为 240×135、480×270、960×540、1440×810。沿用上次选择，新页面没有偏好时默认均衡。快速定位先看主画面，松手后自动增强并向后缓存。绿色为普通缓存，紫色只显示当前画质已完成的 AI 合成帧，各档合计最多 300 帧。停帧复用最近 8 组调色对比。播放提前解码，缓存中断时等连续帧就绪后再切回增强，切镜不沿用上一镜的帧。
+- 「AI · 自动」在本机单遍模式下复用 D3D12 预览组件。跨镜、跳帧、分辨率或配方改变时重置历史。单镜精修和多遍使用停帧预览。自动模式与正式导出的光流、工作精度和编解码路径有差异。选「AI · 精校停帧」按 Visual Enhancer 路线检查，导出始终读取原片，不使用预览缓存。未烘焙的效果不能直接交给 AE 或剪映。
+- 已安装本地 DLSS 兼容组件的机器在 x64 VS 开发者终端运行 `python scripts/dlss5/build.py --preview-only --dll .motionforge/dlss5/nvngx_dlssnr.dll`，只构建 .motionforge/dlss5/preview.exe。缺少该组件时使用已有停帧流程。
+
+## 五分钟精剪回归
+
+在中环老友对话任务使用 `D:/SE_Work/20261220-AI/剪辑/素材`，两个子目录共 7 个视频，含牛奶哥.mp4。核对 38.52 和 43.40 秒插镜两边、243.84 秒对应 3927 原片 181.96 秒、290.56 秒起的落版。51 镜与落版共 52 段。浏览器验证源片选段、预览、GPU 短段播放、切版、返回 Motion。普通临时工程验证剪点移动、重开、撤销与重做。未在真实样片上落盘修改，未全片带声终审。自动回归用 `python -m unittest tests.test_studio_editorial tests.test_studio_versions tests.test_interview`。
+

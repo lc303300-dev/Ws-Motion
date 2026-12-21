@@ -1,6 +1,12 @@
 .settings-layout { max-width: 990px; margin: auto; padding: 26px 20px; }
 .settings-layout h1 { margin: 0 0 16px; font-size: 26px; }
 .settings-layout h2, dialog h2 { margin: 0; font-size: 17px; }
+.settings-layout > h2 { margin: 20px 0 12px; }
+.app-download {
+  color: var(--accent); text-decoration: none; white-space: nowrap;
+  padding: 6px 10px; border: 1px solid var(--border); border-radius: 5px;
+}
+.app-download:hover, .app-download:focus-visible { border-color: var(--accent); }
 .settings-controls { display: grid; gap: 14px; border: 0; padding: 0; margin: 0; min-inline-size: 0; }
 .settings-panel { border: 1px solid var(--border); border-radius: 8px; background: var(--panel); padding: 16px; }
 .settings-panel > p { margin: 6px 0 14px; }

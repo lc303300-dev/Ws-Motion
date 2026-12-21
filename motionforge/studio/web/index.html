@@ -4,66 +4,71 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>MotionForge Studio Lite</title>
-  <link rel="stylesheet" href="/static/style.css?v=9">
-  <link rel="stylesheet" href="/static/neural.css?v=1">
+  <link rel="stylesheet" href="/static/style.css?v=16">
+  <link rel="stylesheet" href="/static/edit.css?v=9">
+  <link rel="stylesheet" href="/static/review.css?v=1">
+  <link rel="stylesheet" href="/static/cut.css?v=8">
 </head>
 <body>
   <header class="toolbar">
     <div class="brand"><span class="brandmark" aria-hidden="true"></span><span>MotionForge</span></div>
+    <a id="library-link" href="/projects" title="返回首页，查看所有项目">
+      <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round">
+        <path d="M3 10 12 2.5 21 10v10a1 1 0 0 1-1 1h-5v-8H9v8H4a1 1 0 0 1-1-1z"/>
+      </svg>
+      返回首页
+    </a>
     <span class="toolbar-divider" aria-hidden="true"></span>
     <span id="project-name" class="project-name"></span>
+    <button id="cut-mode" disabled>Agent 剪辑</button>
+    <button id="versions-link" type="button" aria-controls="versions" aria-haspopup="dialog" disabled>
+      当前版本 <span id="current-version"></span>
+    </button>
     <span id="save-status" class="save-status" role="status">正在读取工程</span>
     <div class="spacer"></div>
-    <a class="toolbar-link" id="three-link" href="/3d">三维工作室</a>
+    <button id="grade-link" type="button" aria-label="调色台" title="打开调色台" style="display:none">
+      <span class="grade-wheel" aria-hidden="true"></span>
+    </button>
     <a class="toolbar-link" id="reference-link" href="/references">动态参考</a>
     <a class="toolbar-link" id="settings-link" href="/settings">设置</a>
     <button id="undo" class="quiet" type="button" title="撤销 Ctrl+Z" disabled>撤销</button>
     <button id="redo" class="quiet" type="button" title="重做 Ctrl+Shift+Z" disabled>重做</button>
-    <div class="export-controls">
-      <label class="sr-only" for="format">导出格式</label>
-      <select id="format"><option value="mp4">MP4</option><option value="mov">MOV（透明）</option><option value="aep">AEP</option></select>
-      <button id="export-settings" type="button" title="导出设置" aria-label="导出设置" popovertarget="export-options">
-        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M10 3h4l.5 2.4 2 .9 2.2-1.1 2.1 2.2-1.1 2.2.9 2 2.4.4v3l-2.4.5-.9 2 1.1 2.2-2.1 2.1-2.2-1.1-2 .9L14 23h-4l-.5-2.4-2-.9-2.2 1.1-2.1-2.1 1.1-2.2-.9-2L1 15v-3l2.4-.4.9-2L3.2 7.4l2.1-2.2 2.2 1.1 2-.9z" transform="translate(1 .2) scale(.92)"/>
-          <circle cx="12" cy="12.2" r="3"/>
-        </svg>
-      </button>
-    </div>
-    <button id="export" class="primary" type="button">导出</button>
+    <button id="review-link" type="button" disabled>审阅</button>
+    <button id="export-link" type="button" class="primary" disabled>导出</button>
+  </header>
+  <header class="review-only review-header">
+    <button id="review-back">‹　返回编辑</button>
+    <strong>审阅</strong>
+    <span id="review-title"></span>
+    <button id="review-copy" disabled>复制给 Agent（0）</button>
   </header>
 
-  <section id="export-options" class="export-options" popover aria-labelledby="export-options-title">
-    <h2 id="export-options-title">导出设置</h2>
-    <form id="export-options-form">
-      <label for="resolution">分辨率</label>
-      <select id="resolution"><option value="native">项目分辨率</option><option value="720">720p（短边）</option><option value="1080">1080p（短边）</option><option value="1440">2K（短边 1440）</option><option value="2160">4K（短边 2160）</option></select>
-      <label for="export-bitrate" data-export-for="mp4">比特率（Mbps）</label>
-      <input id="export-bitrate" data-export-for="mp4" type="number" min="1" max="200" step="0.5" value="25" required>
-      <p class="minor" data-export-for="mov" hidden>ProRes 4444 · 保留 Alpha 通道。若有底图，请在底图属性中勾选「透明导出时隐藏此层」。</p>
-      <label for="export-engine" data-export-for="aep" hidden>导出引擎</label>
-      <select id="export-engine" data-export-for="aep" hidden>
-        <option value="direct">Python 直写</option><option value="legacy">旧版（需要 After Effects）</option>
-      </select>
-      <button type="submit" class="primary">应用</button>
-    </form>
-  </section>
-
   <main class="workspace">
-    <aside class="projects" aria-label="项目列表">
-      <div class="panel-head projects-head">
-        <span id="projects-heading">项目</span>
-        <button id="toggle-projects" class="quiet projects-toggle" type="button" aria-expanded="true"
-          aria-controls="project-list" aria-label="折叠项目列表" title="折叠项目列表">
-          <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="M12 4.5 6.5 10l5.5 5.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        </button>
-      </div>
-      <nav id="project-list" class="project-list" aria-labelledby="projects-heading">
-        <p class="empty" role="status">正在读取项目</p>
+    <iframe id="grade-plan" hidden title="当前锁剪版本的调色配方"></iframe>
+    <section class="cut-only cut-bin">
+      <nav><strong>素材</strong><span id="source-total" class="minor"></span><button id="source-refresh">刷新</button></nav>
+      <div id="cut-library" class="tiles"></div>
+    </section>
+    <section class="cut-only" id="grade-tools" aria-label="调色台">
+      <nav><strong id="grade-signal">调色台</strong>
+        <select id="grade-meter" aria-label="示波器"><option>亮度波形</option><option>矢量示波器</option></select>
+        <button id="grade-close">回到素材</button>
       </nav>
-    </aside>
+      <canvas id="grade-chart" aria-label="当前输出信号"></canvas>
+      <table><thead><tr><th>IRE</th><th>暗部</th><th>中间</th><th>高光</th><th>过白</th></tr></thead><tbody id="grade-values"></tbody></table>
+      <div id="grade-scenes"><strong id="grade-total">镜头</strong><span>点击定位 · 原片缩略图</span></div>
+      <div id="grade-shots"></div>
+    </section>
     <section class="viewer" aria-label="合成预览">
       <div class="panel-head">
         <span>合成预览</span>
+        <div id="grade-views">
+          <select id="grade-left" aria-label="左侧参考"><option value="raw">调色前</option><option value="base">调色</option><option value="ai">增强</option></select>
+          <span>对比</span>
+          <select id="grade-right" aria-label="右侧画面"><option value="out">当前输出</option><option value="base">调色</option><option value="ai">增强</option><option value="skin">肤色蒙版</option></select>
+          <input id="grade-wipe" type="range" min="0" max="100" step="0.1" value="0" aria-label="调色分屏位置">
+          <button id="grade-full">分屏</button>
+        </div>
         <div class="preview-controls">
           <span id="preview-info" class="number"></span>
           <label class="sr-only" for="preview-engine">预览引擎</label>
@@ -83,71 +88,169 @@
       <div class="stage-area">
         <div id="stage" class="stage">
           <canvas id="preview" aria-label="当前合成帧"></canvas>
-          <svg id="gizmo" class="gizmo" aria-label="图层编辑控件" preserveAspectRatio="xMidYMid meet"></svg>
+          <canvas id="fx-live" hidden aria-label="神经增强播放"></canvas>
+          <img id="fx-frame" hidden alt="AI 停帧预览">
+          <div id="fx-divider" class="compare-divider" hidden aria-hidden="true"></div>
+          <div id="grade-screen" hidden>
+            <img alt="参考画面"><img alt="对比画面">
+            <div id="grade-divider" class="compare-divider" aria-hidden="true"></div>
+          </div>
+          <svg id="gizmo" class="gizmo" tabindex="0" aria-label="画布编辑，方向键微调，按住 Shift 加速" preserveAspectRatio="xMidYMid meet"></svg>
         </div>
       </div>
       <div class="transport">
         <button id="play" type="button" class="play" aria-label="播放 RAM 预览" title="播放或暂停 · 空格">▶</button>
+        <button class="review-only" id="review-prev" title="前一帧 · ←">前一帧</button>
+        <button class="review-only" id="review-next" title="后一帧 · →">后一帧</button>
         <output id="time" class="number">00:00:00.000</output>
         <span id="duration" class="duration number"></span>
         <span class="spacer"></span>
         <span id="ram-status" class="minor" role="status"></span>
+        <span class="cut-only" id="fx-status"></span>
+        <input class="cut-only" type="range" id="fx-wipe" min="0" max="100" step="0.1" value="100" hidden aria-label="增强前后分屏">
+        <select class="cut-only" id="fx-mode" aria-label="神经增强预览">
+          <option value="smart">AI · 自动</option><option value="exact">AI · 精校停帧</option><option value="manual">AI · 手动</option><option value="off">仅调色</option>
+        </select>
+        <label class="snap-switch" title="拖动时吸附画布和元素，按住 Alt 暂停"><input type="checkbox" id="snap" checked>吸附</label>
+      </div>
+      <div class="review-only review-scrub">
+        <input type="range" id="review-position" min="0" step="1" value="0" aria-label="审阅播放头">
+        <div id="review-marks"></div>
       </div>
     </section>
-    <aside class="inspector" aria-label="属性检查器">
-      <section class="exports-panel" aria-label="导出列表">
-        <div class="panel-head exports-head">
-          <span id="exports-heading">导出列表</span>
-          <button id="toggle-exports" class="quiet exports-toggle" type="button" aria-expanded="true"
-            aria-controls="exports-body" aria-label="折叠导出列表" title="折叠导出列表">
-            <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="M5 7.5 10 12.5l5-5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          </button>
-        </div>
-        <div id="exports-body" class="exports-body">
-          <div id="export-status" class="export-status" hidden>
-            <div class="export-progress-head">
-              <span id="export-message" role="status"></span>
-              <span id="export-eta" class="export-eta" hidden></span>
-            </div>
-            <progress id="export-progress" max="1" aria-label="导出进度" hidden></progress>
-            <button id="cancel-export" class="quiet edit-danger" type="button" hidden>取消导出</button>
-          </div>
-          <div id="export-list" class="export-list"></div>
-        </div>
-      </section>
-      <div class="panel-head">
-        <span>属性 <span id="layer-type" class="minor"></span></span>
-        <button id="media-import" type="button" class="quiet" title="导入至播放头" disabled>导入素材</button>
+    <aside class="review-only review-panel" aria-label="审阅意见">
+      <div class="review-filters">
+        <button id="review-pending" aria-pressed="true">待处理</button>
+        <button id="review-all" aria-pressed="false">全部</button>
+        <button id="review-refresh" class="quiet">刷新意见</button>
       </div>
+      <div id="review-warning" role="status" hidden></div>
+      <div id="review-list" tabindex="0"></div>
+      <div class="review-compose">
+        <div id="review-message" role="status" hidden></div>
+        <div class="review-stamp">
+          <label for="review-input" id="review-label">当前帧</label>
+          <output class="number" id="review-time"></output>
+          <button class="quiet" id="review-cancel" hidden>取消</button>
+        </div>
+        <textarea id="review-input" rows="3" placeholder="写下你的意见…" maxlength="10000" disabled></textarea>
+        <div class="review-submit">
+          <span class="minor">M 写意见 · Shift + Enter 换行</span>
+          <button id="review-save" class="primary" disabled>添加意见</button>
+        </div>
+      </div>
+    </aside>
+    <aside class="cut-only cut-panel" aria-label="剪辑工作区">
+      <header><strong>Agent 剪辑</strong><span id="cut-index"></span>
+        <button id="cut-prev">上一镜</button><button id="cut-next">下一镜</button>
+      </header>
+      <nav id="fx-tabs"><button>镜头</button><button>调色</button><button>LUT</button><button>AI 增强</button><button>变速</button></nav>
+      <div class="cut-scroll">
+        <section id="fx-controls" hidden></section>
+        <section id="fx-shot">
+        <div id="cut-warning"></div>
+        <div id="cut-detail"></div>
+        <details id="cut-script"><summary></summary><div></div></details>
+        </section>
+      </div>
+      <footer>
+        <button id="source-selection" title="移除源片选段" hidden></button>
+        <input id="cut-note" placeholder="描述想改的地方（选填）" aria-label="修改要求" maxlength="500">
+        <div><select id="cut-scope" aria-label="修改范围">
+          <option value="仅改画面，保留对白、字幕和配乐">仅改画面</option>
+          <option value="仅改字幕，保留画面和声音">仅改字幕</option>
+          <option value="仅调整音频，保留画面和字幕">仅改声音</option>
+        </select><button class="primary" id="cut-copy" disabled>复制给 Agent</button></div>
+      </footer>
+    </aside>
+    <aside class="inspector" aria-label="属性检查器">
+      <header class="inspector-header">
+        <div class="panel-head">
+          <span>属性 <span id="layer-type" class="minor"></span></span>
+          <button id="media-import" type="button" class="quiet" title="导入至播放头" disabled>导入素材</button>
+        </div>
+        <button type="button" id="agent-context" title="复制项目、时间和选中项，粘贴到对话中说明修改" disabled>复制给 Agent</button>
+      </header>
       <input id="media-files" type="file" multiple hidden accept="image/*,video/*,audio/*,.mkv,.m4a,.aif,.aiff,.opus">
       <div id="clip-actions" class="clip-actions" role="group" aria-label="选中项操作" hidden>
-        <button type="button" data-action="rename" title="重命名 · F2">改名</button>
-        <button type="button" data-action="duplicate" title="复制 · Ctrl+D">复制</button>
-        <button type="button" data-action="toggle">隐藏</button>
-        <button type="button" data-action="remove" class="edit-danger" title="删除 · Delete">删除</button>
-        <button type="button" data-action="raise" title="向上移动一层" aria-label="向上移动一层">↑</button>
-        <button type="button" data-action="lower" title="向下移动一层" aria-label="向下移动一层">↓</button>
+        <button type="button" data-action="rename" title="改名 · F2" aria-label="改名">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 5l5 5M4 15L16 3a2 2 0 0 1 3 0l2 2a2 2 0 0 1 0 3L9 20l-6 1z"/></svg>
+        </button>
+        <button type="button" data-action="toggle" title="隐藏" aria-label="隐藏">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path/></svg>
+        </button>
+        <button type="button" data-action="remove" class="edit-danger" title="删除 · Delete" aria-label="删除">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 13q0 2 2 2h8q2 0 2-2l1-13M10 10v7m4-7v7"/></svg>
+        </button>
       </div>
-      <button type="button" hidden id="nr-open">AI 神经渲染</button>
+      <section id="alignment" hidden aria-label="位置与对齐">
+        <div class="align-target">
+          <label for="align-to">对齐到</label>
+          <select id="align-to"><option value="">画布</option></select>
+          <button id="pick-ref" aria-pressed="false" title="点选画面中的参考元素，也可按住 Shift 点击元素">点选</button>
+        </div>
+        <div class="align-tools" role="group" aria-label="对齐方式">
+          <button data-align="left" title="左对齐" aria-label="左对齐"><svg viewBox="0 0 20 20"><path d="M3 2v16M5 7h12M5 13h7"/></svg></button>
+          <button data-align="centerX" title="水平居中" aria-label="水平居中"><svg viewBox="0 0 20 20"><path d="M10 2v16M2 7h16M5 13h10"/></svg></button>
+          <button data-align="right" title="右对齐" aria-label="右对齐"><svg viewBox="0 0 20 20"><path d="M17 2v16M3 7h12M8 13h7"/></svg></button>
+          <button data-align="top" title="顶对齐" aria-label="顶对齐"><svg viewBox="0 0 20 20"><path d="M2 3h16M7 5v12M13 5v7"/></svg></button>
+          <button data-align="centerY" title="垂直居中" aria-label="垂直居中"><svg viewBox="0 0 20 20"><path d="M2 10h16M7 2v16M13 5v10"/></svg></button>
+          <button data-align="bottom" title="底对齐" aria-label="底对齐"><svg viewBox="0 0 20 20"><path d="M2 17h16M7 3v12M13 8v7"/></svg></button>
+        </div>
+        <button data-align="center" id="center-both">画布居中</button>
+        <div id="align-note" role="status"></div>
+        <label id="motion-scope" title="仅影响已设置动画的位置、缩放与旋转。静态属性始终作用于整层。">动画调整<select id="edit-scope"><option value="all">整段动画</option><option value="frame">当前帧</option></select></label>
+      </section>
       <div id="inspector-content" class="inspector-content"><p class="empty">选择图层或音轨查看属性。</p></div>
       <div id="font-notice" class="font-notice" role="status" hidden></div>
       <section id="source-properties" class="source-properties" aria-labelledby="media-heading" hidden>
         <h2 id="media-heading">源素材</h2>
         <div id="media-source"></div>
-        <div class="media-buttons">
-          <button id="media-preview" type="button">预览</button>
-          <button id="media-remove" type="button" class="edit-danger">移除素材</button>
-        </div>
-        <div class="media-replace">
-          <select id="media-replacement" aria-label="替换为同类型素材"></select>
-          <button id="media-replace" type="button">替换引用</button>
-        </div>
       </section>
     </aside>
 
     <section class="sequence" aria-label="时间轴">
-      <div class="panel-head"><span>时间轴</span><span id="frame-rate" class="number minor"></span></div>
+      <div id="sequence-resize" role="separator" tabindex="0" aria-label="调整时间轴高度" aria-orientation="horizontal" title="拖动调整时间轴高度，双击恢复"></div>
+      <div class="panel-head timeline-head">
+        <div role="group" aria-label="时间轴视图" class="timeline-tabs">
+          <button id="view-cut" aria-pressed="true" title="浏览镜头与当前画面的元素">成片</button>
+          <button id="view-audio" aria-pressed="false" title="对照成片镜头调整音轨">声音</button>
+          <button id="view-layers" aria-pressed="false" title="所有图层与关键帧">全部图层</button>
+        </div>
+        <input id="layer-search" type="search" placeholder="查找元素或分组" aria-label="查找元素或分组">
+        <div id="cut-tools" class="cut-only" role="group" aria-label="剪辑工具">
+          <button id="cut-tool" popovertarget="cut-menu" aria-haspopup="menu"></button>
+          <div id="cut-menu" popover="auto" role="menu" aria-label="选择工具"></div>
+          <i></i><button id="cut-undo"></button><button id="cut-redo"></button>
+          <i></i><button id="fx-split"></button><button id="cut-left"></button><button id="cut-right"></button>
+          <button id="cut-delete"></button><button id="cut-mark"></button><i></i>
+        </div>
+        <input type="search" class="cut-only" id="cut-search" aria-label="搜索镜头、原片、字幕或脚本" placeholder="搜索镜头、原片、字幕或脚本">
+        <button class="cut-only" id="cut-find">下一处</button>
+        <span class="cut-only minor" id="cut-count"></span>
+        <span class="cut-only minor" id="cut-selection"></span>
+        <span class="cut-only" id="place-append" hidden>＋ 追加到片尾</span>
+        <span id="row-count" class="minor"></span>
+        <span class="spacer"></span>
+        <div id="cut-switches" class="cut-only" role="group" aria-label="时间轴开关">
+          <button id="cut-magnet" aria-pressed="false"></button>
+          <button id="cut-snap" aria-pressed="true"></button>
+          <button id="cut-skim" aria-pressed="false"></button>
+          <i></i><button id="cut-fit"></button>
+        </div>
+        <span id="frame-rate" class="number minor"></span>
+        <div class="zoom-tools">
+          <button id="zoom-out" aria-label="缩小时间轴">−</button>
+          <button id="zoom-fit" title="适应全片">1×</button>
+          <button id="zoom-in" aria-label="放大时间轴">＋</button>
+        </div>
+      </div>
       <div id="timeline" class="timeline" tabindex="0" aria-label="图层与音轨"></div>
+      <div class="cut-only" id="sequence-zoom">
+        <label for="zoom-range">序列缩放</label>
+        <input id="zoom-range" type="range" min="0" max="6" step="0.01" value="0" aria-label="序列缩放">
+        <span>Ctrl + 滚轮</span>
+      </div>
     </section>
   </main>
   <dialog id="confirm-dialog" class="confirm-dialog" aria-labelledby="confirm-title">
@@ -159,9 +262,72 @@
       <button id="confirm-ok" class="danger-btn" type="button">确认删除</button>
     </div>
   </dialog>
-  <dialog id="media-viewer" class="media-viewer" aria-labelledby="media-viewer-title">
-    <header><h2 id="media-viewer-title"></h2><form method="dialog"><button>关闭</button></form></header>
-    <div id="media-viewer-content"></div>
+  <dialog id="fx-place" aria-labelledby="place-title">
+    <header><strong id="place-title">替换</strong><span id="place-name"></span></header>
+    <video id="place-video" playsinline muted preload="auto"></video>
+    <div id="place-transport">
+      <output id="place-span"></output>
+      <button id="place-play" aria-label="播放或暂停" title="播放或暂停 · 空格"></button>
+      <div>
+        <button id="place-less" aria-label="缩小胶片条">−</button>
+        <input id="place-zoom" type="range" min="0" max="1" step=".01" aria-label="胶片条缩放">
+        <button id="place-more" aria-label="放大胶片条">+</button>
+      </div>
+    </div>
+    <div id="place-strip" title="拖动亮框选择范围，点按框内或按 Shift 拖动预览，左右键微调入点">
+      <div id="place-art"></div><div id="place-window"></div><i id="place-head"></i>
+    </div>
+    <input id="place-position" type="range" min="0" step="1" aria-label="在整段素材中定位入点" title="在整段素材中定位入点">
+    <output id="place-clock"></output>
+    <div id="place-note" role="status"></div>
+    <footer>
+      <label title="保留原镜头的构图、变速、关键帧、调色、蒙版与效果"><input id="place-reuse" type="checkbox" checked>复用原视频效果</label>
+      <button type="button" id="place-reset">使用完整素材</button>
+      <button type="button" class="primary" value="replace">替换片段</button>
+      <button type="button" value="cancel">取消</button>
+    </footer>
+  </dialog>
+  <dialog id="append-place" aria-label="追加到片尾">
+    <form method="dialog"><p></p><button value="cancel">取消</button>
+      <button class="primary" value="append">追加到片尾</button></form>
+  </dialog>
+  <dialog id="source-preview">
+    <header><strong id="source-name"></strong><button id="source-close">返回成片</button></header>
+    <img id="source-frame" alt="原素材预览">
+    <video id="source-video" playsinline hidden></video>
+    <input id="source-position" type="range" min="0" aria-label="浏览原素材">
+    <footer><output id="source-clock"></output><button id="source-play">播放</button>
+      <button id="source-minus">前一帧</button><button id="source-plus">后一帧</button>
+      <button id="source-in">入点 I</button><button id="source-out">出点 O</button>
+      <button id="source-reset">重置</button><button id="source-use" class="primary">选段交给 Agent</button></footer>
+    <p id="source-range"></p>
+  </dialog>
+  <dialog id="versions" class="confirm-dialog" aria-labelledby="manager-title">
+    <header>
+      <h2 id="manager-title">版本管理 <span id="version-count" class="minor"></span></h2>
+      <button type="button" id="manager-close" class="quiet" aria-label="关闭版本管理" title="关闭" autofocus>
+        <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+      </button>
+    </header>
+    <nav id="version-list" aria-label="版本列表"></nav>
+    <footer>
+      <button id="version-create" type="button" aria-haspopup="dialog" disabled>＋ 另存为新版本</button>
+    </footer>
+  </dialog>
+  <dialog id="versions-dialog" class="confirm-dialog" aria-labelledby="versions-title">
+    <header>
+      <h2 id="versions-title" class="confirm-title">另存为新版本</h2>
+      <button id="versions-close" class="quiet" type="button" aria-label="关闭版本窗口">关闭</button>
+    </header>
+    <form id="version-form">
+      <label for="version-name">版本名称</label>
+      <p class="minor">保留原版，共用素材。新版本可单独编辑和导出。</p>
+      <div>
+        <input id="version-name" maxlength="48" placeholder="例如 轻快配乐版" required>
+        <button class="primary" type="submit">创建并打开</button>
+      </div>
+    </form>
+    <p id="version-error" role="alert" hidden></p>
   </dialog>
   <dialog id="rename-dialog" class="confirm-dialog" aria-labelledby="rename-title">
     <form id="rename-form">
@@ -173,38 +339,12 @@
       </div>
     </form>
   </dialog>
-  <dialog id="nr" aria-labelledby="nr-heading">
-    <header><h2 id="nr-heading">AI 神经渲染</h2><span id="nr-name"></span><button id="nr-close">关闭</button></header>
-    <div class="nr-layout">
-      <section class="nr-preview">
-        <div class="nr-view">
-          <video id="nr-video" muted playsinline loop hidden></video>
-          <canvas id="nr-canvas"></canvas>
-          <span class="nr-before">原片</span><span class="nr-after">增强</span>
-          <div id="nr-placeholder">预览后拖动滑块，对比同一帧的原片与增强效果</div>
-        </div>
-        <div class="nr-transport"><button id="nr-play" disabled>播放</button>
-          <input type="range" min="0" max="100" value="50" id="nr-wipe" disabled aria-label="左右对比位置">
-          <button id="nr-center" disabled>居中</button></div>
-        <p id="nr-status" role="status"></p>
-        <div class="nr-actions"><button id="nr-frame">预览当前帧</button><button id="nr-clip">预览 3 秒</button>
-          <button id="nr-full">渲染整段源视频</button><button id="nr-cancel" hidden>取消渲染</button></div>
-      </section>
-      <section class="nr-controls">
-        <label>预设<select id="nr-preset"><option value="material">材质优先 · 单遍</option><option value="natural">自然写实</option><option value="cinema">电影质感</option>
-          <option value="detail">深度写实</option><option value="custom">自定义</option></select></label>
-        <fieldset id="nr-fields">
-          <label>渲染遍数<select id="nr-passes"><option>1</option><option>2</option><option>3</option><option>4</option></select></label>
-          <label>渲染配置<select id="nr-profile"><option value="b">B · 均衡</option><option value="a">A · 质感</option></select></label>
-          <label>风格<select id="nr-style"><option>0</option><option>1</option><option>2</option></select></label>
-          <label>光流质量<select id="nr-flow"><option value="High">高</option><option value="Medium">中</option><option value="Low">低</option></select></label>
-          <div id="nr-sliders"></div>
-        </fieldset>
-        <small>保留源尺寸、帧率与工程音轨。每遍沿用相同参数，最后混回原片。文字和图形在增强后合成。</small>
-      </section>
-    </div>
-    <footer><button hidden id="nr-restore">恢复原片</button><span>仅应用到所选图层，可撤销</span><button class="primary" id="nr-apply" disabled>应用整段</button></footer>
+
+  <dialog class="confirm-dialog" id="review-fallback">
+    <h2 class="confirm-title">请手动复制审阅意见</h2>
+    <textarea readonly rows="12" aria-label="待复制的意见"></textarea>
+    <form method="dialog" class="confirm-actions"><button>关闭</button></form>
   </dialog>
-  <script type="module" src="/static/js/app.js?v=25"></script>
+  <script type="module" src="/static/js/app.js?v=56"></script>
 </body>
 </html>

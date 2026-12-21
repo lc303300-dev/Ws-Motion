@@ -1,0 +1,610 @@
+import { draftGrade } from "./cut-color.js?v=1";
+import { gradeMonitor } from "./cut-monitor.js?v=3";
+import { compareDivider } from "./compare-divider.js";
+import { liveFeed } from "./cut-live.js";
+import { playbackSurface } from "./cut-playback.js";
+import { cutTools } from "./cut-tools.js?v=2";
+import { sourcePlacement } from "./cut-place.js?v=3";
+import { speedPanel } from "./cut-speed.js?v=2";
+import { speedPoints } from "./cut-retime.js";
+import { view, choice } from "./cut-view.js";
+
+const $ = id => document.getElementById(id);
+const el = (tag, text) => {
+  const item = document.createElement(tag);
+  if (text !== undefined) item.textContent = text;
+  return item;
+};
+const active = (x,t) => x.start <= t && t < x.end;
+const kinds = ["shot","grade","lut","neural","speed"];
+const defaults = {passes:1,strength:1,tone:.15,structure:1,original:0,profile:"b",style:0,flow:"High"};
+const uuid = () => crypto.randomUUID();
+const round = n => Number(n.toFixed(9));
+const name = x => x.kind === "lut" ? x.lut.split("/").pop().replace(/\.cube$/i,"") : "神经增强";
+const layerPath = i => "/compositions/main/layers/"+i;
+const patch = (path,value) => ({op:"add",path,value});
+
+export function effectRows(timeline,fragment) {
+  for (const kind of ["neural","lut"]) {
+    const list = (timeline.project.adjustments||[]).filter(x=>x.kind===kind);
+    if (!list.length) continue;
+    const row=el("div"), track=el("div"), label=el("div"),tab=el("button",kind==="lut"?"LUT · 调色":"AI · 增强");
+    row.className="timeline-row cut-row fx-lane "+kind;
+    label.className="timeline-label";
+    tab.onclick=()=> $("fx-tabs").children[kinds.indexOf(kind)].click();
+    label.append(tab);
+    track.className="timeline-track";
+    for (const fx of list) {
+      const b=el("button");
+      b.className="cut-block fx-block";
+      if(fx.enabled===false) b.classList.add("muted");
+      b.dataset.fx=fx.id;
+      b.dataset.entry="fx:"+fx.id;
+      b.title=name(fx)+" · "+fx.start.toFixed(2)+" – "+fx.end.toFixed(2)+" s";
+      b.style.left=timeline.percent(fx.start)+"%";
+      b.style.width=timeline.percent(fx.end-fx.start)+"%";
+      const text=el("span", name(fx)+"   "+Math.round(100*(fx.amount??1))+"%"+(fx.enabled===false?" · 已关闭":""));
+      b.append(text);
+      track.append(b);
+    }
+    row.append(label,track);
+    fragment.append(row);
+  }
+}
+
+export function effectDesk(api,commit,pause,redraw,jump,skim) {
+  const panel=$("fx-controls"), tabs=[...$("fx-tabs").children], mode=$("fx-mode");
+  const status=$("fx-status"), overlay=$("fx-frame"), wipe=$("fx-wipe");
+  choice(mode,"ai");
+  if(Number.isFinite(view.wipe))wipe.value=view.wipe;
+  const list=()=>p.spec.adjustments||[];
+  const fxAt=kind=>list().find(x=>x.kind===kind && active(x,time));
+  let p, shot, time, fps, tab="shot", previous, renderKey, timer, serial=0, busy=false, queued=false;
+  let luts=[], selected, drag, savedGrade, debounce;
+  const quality=$("preview-quality"), cache=new Map();
+  const resolutionForMode=()=>quality.value;
+  const cached=index=>cache.get(resolutionForMode()+"/"+index);
+  const surface=playbackSurface($("fx-live"),cached);
+  let presenting=false;
+  const write=ops=>commit(ops,p.revision);
+  const save=list=>write([patch("/adjustments",list)]);
+  const setFx=(fx,changes)=>save(list().map(a=>a.id===fx.id?{...a,...changes}:a));
+  const snap=t=>round(Math.round(t*fps)/fps);
+  const message=text=>{
+    if(status.textContent!==text){status.textContent=text;status.title=text;}
+  };
+  const monitor=gradeMonitor(jump,message,(frame,url,live)=>{
+    remember(frame,url);
+    paintCache();
+    if(live&&!shot.layer.finishMix&&mode.value==="smart"&&!seeking&&!playing())
+      void feed.fill(p,frame,resolutionForMode(),false);
+  });
+  const feed=liveFeed(cached,(frame,url,resolution)=>{
+    remember(frame,url,resolution);
+    if(resolution!==resolutionForMode())return;
+    if(frame===Math.round(time*fps)&&!monitor.enabled&&!seeking&&!playing()&&mode.value==="smart"){
+      show(url);
+      message("DLSS · 预览");
+    }
+  },paintCache);
+  let shots=[], fine=false, seeking=false;
+  const plan=$("grade-plan");
+  let linked=false;
+  async function openPlan(){
+    pause();
+    const version=p, qs=new URLSearchParams({project:p.gradeProject});
+    try{
+      const r=await fetch("/api/grade?"+qs);
+      const data=await r.json();
+      if(version!==p||!monitor.enabled)return;
+      if(!r.ok)throw Error(data.detail);
+      const videos=shots.filter(s=>s.layer.type==="video");
+      if(data.shots.length!==videos.length||data.shots.some((s,i)=>
+        s.id!==videos[i].layer.id||s.start!==videos[i].start||s.end!==videos[i].end))
+        throw Error("锁剪配方与当前镜头不匹配");
+      if(!normal())return message("请定位到视频片段");
+      if(!plan.src)plan.src="/grade?"+qs+"&embedded=1&t="+time;
+      linked=true;
+      schedule();
+    }catch(e){message(e.message);}
+  }
+  function syncPlan(){
+    plan.hidden=!linked||playing()||!normal();
+    if(!plan.hidden)plan.contentWindow.postMessage({type:"grade-position",time},location.origin);
+    return !plan.hidden;
+  }
+  addEventListener("message",e=>{
+    if(e.origin!==location.origin||e.source!==plan.contentWindow||!linked)return;
+    if(e.data?.type==="grade-ready")syncPlan();
+    if(e.data?.type==="grade-close"){linked=false;schedule();}
+    if(e.data?.type==="grade-seek"&&!plan.hidden&&Number.isFinite(e.data.time)&&e.data.time!==time)
+      jump(e.data.time);
+  });
+  if(monitor.enabled)tab="grade";
+  if(kinds.includes(view.tab))tab=view.tab;
+  const currentFx=()=>list().find(x=>x.id===selected && x.kind===tab) || fxAt(tab);
+  const normal=()=>shot?.item && shot.layer.type==="video" && shot.layer.enabled!==false && !!speedPoints(shot.layer);
+  const playing=()=>$("play").textContent!=="▶";
+  const resetDraft=()=>{clearTimeout(debounce);draftGrade(null,null);};
+  function hide(keepLive=false) {
+    if(!keepLive)surface.clear();
+    presenting=false;
+    if(monitor.enabled)monitor.clear();
+    clearTimeout(timer);
+    ++serial;
+    queued=false;
+    overlay.hidden=wipe.hidden=$("fx-divider").hidden=true;
+    message("");
+  }
+  const applyWipe=compareDivider($("fx-divider"),wipe,()=>{
+    overlay.style.clipPath="inset(0 "+(100-Number(wipe.value))+"% 0 0)";
+  });
+  function show(url) {
+    overlay.src=url;
+    overlay.decoding="sync";
+    overlay.hidden=false;
+    wipe.hidden=playing()||monitor.enabled;
+    $("fx-divider").hidden=playing()||monitor.enabled;
+    applyWipe();
+    message("AI 停帧");
+  }
+  // The input descriptions (including all keyframes) only change at clip boundaries.
+  // Share one signature per interval instead of serializing every cached frame on edit.
+  const intervals=new WeakMap();
+  function signature(project,index) {
+    const s=project.spec,t=index/s.meta.fps;
+    let state=intervals.get(s);
+    if(!state){
+      const bounds=new Set([0,s.meta.duration]);
+      for(const l of s.compositions.main.layers){
+        bounds.add(l.in??0);bounds.add(l.out??s.meta.duration);
+      }
+      for(const x of s.adjustments||[]){bounds.add(x.start);bounds.add(x.end);}
+      state={cuts:[...bounds].sort((a,b)=>a-b),signatures:new Map()};
+      intervals.set(s,state);
+    }
+    const {cuts,signatures}=state;
+    let lo=0,hi=cuts.length;
+    while(lo<hi){
+      const mid=(lo+hi)>>1;
+      if(cuts[mid]<=t)lo=mid+1;else hi=mid;
+    }
+    if(signatures.has(lo))return signatures.get(lo);
+    const layers=s.compositions.main.layers.filter(l=>l.enabled!==false && (l.in??0)<=t && (l.out??s.meta.duration)>t);
+    const value=JSON.stringify([s.meta,s.fonts,layers,layers.map(l=>s.assets[l.assetId]),
+      s.adjustments?.filter(x=>active(x,t)&&x.enabled!==false).map(({start,end,id,...params})=>params)]);
+    signatures.set(lo,value);
+    return value;
+  }
+  function remove(key) {
+    if(!cache.has(key))return;
+    if(cache.get(key).url.startsWith("blob:"))URL.revokeObjectURL(cache.get(key).url);
+    cache.delete(key);
+  }
+  function remember(index,url,resolution=resolutionForMode()) {
+    const key=resolution+"/"+index;
+    remove(key);
+    cache.set(key,{index,resolution,url,signature:signature(p,index)});
+    const here=Math.round(time*fps);
+    if(resolution===resolutionForMode()&&index>=here&&index<=here+5)surface.prepare(index);
+    if(cache.size>300)remove(cache.keys().next().value);
+  }
+  function paintCache() {
+    const bar=document.querySelector(".neural-cache");
+    if(!bar)return;
+    const ranges=[];
+    const total=p.spec.meta.duration*fps;
+    const resolution=resolutionForMode();
+    const frames=[...cache.values()].filter(e=>e.resolution===resolution).map(e=>e.index);
+    frames.sort((a,b)=>a-b);
+    for(let n=0;n<frames.length;){
+      const first=frames[n++];
+      while(n<frames.length && frames[n]===frames[n-1]+1)n++;
+      const range=el("span");
+      range.style.left=first/total*100+"%";
+      range.style.width=(frames[n-1]+1-first)/total*100+"%";
+      ranges.push(range);
+    }
+    bar.replaceChildren(...ranges);
+    bar.dataset.frames=frames.length;
+    const {width,height}=p.spec.meta.renderCanvas;
+    const limits=p.previewQualities[quality.value];
+    const scale=Math.min(limits.scale,limits.maxEdge/Math.max(width,height));
+    const dimensions=Math.round(width*scale)+"×"+Math.round(height*scale);
+    bar.dataset.resolution=dimensions;
+    bar.title="紫色 · "+dimensions+" 已缓存 "+frames.length+" 帧，各档合计最多 300 帧";
+  }
+  async function preview(count=1) {
+    const fx=fxAt("neural");
+    if(!fx || fx.enabled===false || fx.amount===0 || mode.value==="off" || !shot.item || playing()) return;
+    const frame=Math.round(time*fps);
+    if(cached(frame)&&count===1)return show(cached(frame).url);
+    if(busy) {queued=true;return;}
+    const resolution=resolutionForMode();
+    const params=new URLSearchParams({project:p.projectId,revision:p.revision,frame,count,size:resolution});
+    busy=true;
+    const original=p,token=serial;
+    message("AI 计算中…");
+    try {
+      const r=await fetch("/api/cut/preview?"+params);
+      if(!r.ok) throw Error((await r.json()).detail);
+      const raw=await r.arrayBuffer(),view=new DataView(raw);
+      if(p!==original)return;
+      for(let pos=0;pos<raw.byteLength;) {
+        const index=view.getUint32(pos,true),size=view.getUint32(pos+4,true);
+        pos+=8;
+        const url=URL.createObjectURL(new Blob([new Uint8Array(raw,pos,size)],{type:"image/jpeg"}));
+        pos+=size;
+        remember(index,url,resolution);
+      }
+      paintCache();
+      if(serial===token && !playing() && cached(frame)) show(cached(frame).url);
+    } catch(e) {
+      if(serial===token)message("AI 预览失败 · "+e.message);
+    } finally {
+      busy=false;
+      if(queued) {queued=false;void preview();}
+    }
+  }
+  function schedule() {
+    const frame=Math.round(time*fps),ai=fxAt("neural"),hit=cached(frame);
+    const smart=mode.value==="smart", running=playing();
+    const enabled=normal()&&ai&&ai.enabled!==false&&ai.amount!==0;
+    const fast=smart&&enabled&&!shot.layer.finishMix&&(ai.settings?.passes??defaults.passes)===1;
+    if(!running||!fast)feed.stop();
+    if(seeking){hide();return;}
+    if(running){
+      if(!presenting){
+        hide();
+        presenting=true;
+        syncPlan();
+      }
+      if(fast)void feed.fill(p,frame,resolutionForMode(),true);
+      if(!enabled||mode.value==="off"){surface.clear();message("");return;}
+      const last=Math.ceil(Math.min(ai.end,p.spec.meta.duration)*fps-1e-7);
+      const visible=surface.draw(frame,shot.layer.id,last,fps);
+      message(visible?"AI 缓存":fast?"AI 缓冲中":"");
+      return;
+    }
+    const keep=!!hit&&enabled&&mode.value!=="off"&&surface.holds(frame);
+    hide(keep);
+    if(syncPlan())return;
+    surface.prime(frame);
+    if(monitor.enabled&&enabled&&mode.value!=="off"&&hit&&!keep)show(hit.url);
+    if(monitor.enabled&&normal()){
+      monitor.load(p,shot,frame,!!((smart||mode.value==="exact")&&enabled),resolutionForMode(),smart);
+      return;
+    }
+    if(enabled&&mode.value!=="off"&&hit) {
+      show(hit.url);
+      message("AI 缓存");
+    }
+    if(fast){
+      timer=setTimeout(()=>{
+        if(!hit)message("DLSS · 预览中…");
+        void feed.fill(p,frame,resolutionForMode(),false,()=>{if(!playing()&&!cached(frame))void preview();});
+      },90);
+    }else if(!hit&&enabled&&(smart||mode.value==="exact"))timer=setTimeout(preview,180);
+  }
+  mode.onchange=()=>{
+    if(mode.value==="exact"||mode.dataset.last==="exact"){
+      for(const key of cache.keys())remove(key);
+      paintCache();
+    }
+    mode.dataset.last=mode.value;
+    schedule();
+  };
+  quality.addEventListener("change",()=>{
+    if(!p)return;
+    feed.stop();hide();paintCache();schedule();
+  });
+  function button(title,action,disabled=false) {
+    const b=el("button",title); b.onclick=action; b.disabled=disabled; return b;
+  }
+  function slider(title,value,min,max,step,onchange,live) {
+    const row=el("label"),input=el("input"),out=el("output",value);
+    input.type="range";input.min=min;input.max=max;input.step=step;input.value=value;
+    input.setAttribute("aria-label",title);
+    row.append(el("span",title),input,out);
+    input.oninput=()=>{out.value=input.value;live?.(+input.value);};
+    input.onchange=()=>onchange(+input.value);
+    panel.append(row);
+  }
+  function select(title,values,value,fn) {
+    const row=el("label",title), sel=el("select");
+    for(const [k,v] of values) sel.add(new Option(v,k));
+    sel.value=String(value);
+    sel.onchange=()=>fn(sel.value);
+    row.append(sel);panel.append(row);
+  }
+  function actions(...buttons) {
+    const group=el("div");group.className="fx-actions";group.append(...buttons);panel.append(group);
+  }
+  function gradePanel() {
+    if(!normal()) return panel.append("将播放头移到视频片段上");
+    const l=shot.layer, path=layerPath(shot.item.i)+"/grade";
+    const input=p.spec.assets[l.assetId].inputLut;
+    panel.append(el("strong",l.name||l.id),el("small",input?"输入转换 · "+input.split("/").pop():"原始色彩"));
+    if(monitor.enabled) {
+      if(p.gradeProject)actions(button("打开锁剪配方与参考片",openPlan));
+      actions(button("基础调色",()=>{fine=false;draw();},!fine),
+        button("神经精修",()=>{fine=true;draw();},fine));
+      if(fine)return finishPanel(l);
+    } else actions(button("打开调色台",toggleGrade));
+    for(const [key,title] of Object.entries({exposure:"曝光",temperature:"色温",tint:"色调",contrast:"对比度",
+        highlights:"高光",shadows:"阴影",saturation:"饱和度"})) {
+      const exp=key==="exposure", cap=exp?3:100;
+      const change=v=>({...l.grade,[key]:v});
+      slider(title,l.grade?.[key]??0,-cap,cap,exp ? .05 : 1,v=>{
+        resetDraft(); write([patch(path,change(v))]);
+      },v=>{
+        feed.stop();hide();clearTimeout(debounce);
+        debounce=setTimeout(()=>{draftGrade(l.id,change(v));redraw();},55);
+      });
+    }
+    actions(button("重置",()=>write([patch(path,{})])),button("复制调色",()=>{
+      savedGrade={...l.grade};draw();
+    }),button("粘贴",()=>write([patch(path,savedGrade)]),!savedGrade));
+  }
+  function finishPanel(l) {
+    const fx=fxAt("neural");
+    if(!fx||fx.enabled===false||fx.amount===0)
+      return panel.append(el("p","请先为当前镜头启用 AI 增强条。"));
+    const path=layerPath(shot.item.i)+"/finishMix";
+    const preset={detail:96,light:85,color:78,skin:50,skinTone:0,highlights:65,shadows:35};
+    const set=value=>{
+      if(value && monitor.model===false)return message("请先安装肤色分区模型");
+      mode.value="smart";
+      write([patch(path,value)]);
+    };
+    if(!l.finishMix) {
+      panel.append(el("p","在增强画面上单独控制细节、明暗和色彩，保护肤色、高光与暗部。仅作用于本镜头与 AI 条重叠的区域。"));
+      actions(button("启用本镜精修",()=>set(preset)));
+      return;
+    }
+    const mix={...preset,...l.finishMix};
+    for(const [key,title] of Object.entries({detail:"材质细节",light:"局部明暗",color:"色彩变化",
+        skin:"皮肤纹理保护",skinTone:"皮肤明暗保护",highlights:"高光保护",shadows:"暗部保护"}))
+      slider(title,mix[key],0,100,1,v=>set({...mix,[key]:v}));
+    actions(button("还原默认",()=>set(preset)),button("关闭精修",()=>set(null)));
+  }
+  function add(kind,lut) {
+    const start=snap(time);
+    const end=Math.min(p.spec.meta.duration,...list().filter(a=>a.kind===kind && a.start>start).map(x=>x.start));
+    if(fxAt(kind)||end<=start) return;
+    const item={id:uuid(),kind,start,end,enabled:true,amount:1,...(kind==="lut"?{lut}:{settings:defaults})};
+    selected=item.id;
+    save([...list(),item]);
+  }
+  async function upload(fx) {
+    const input=el("input");input.type="file";input.accept=".cube";
+    input.onchange=async()=>{
+      const file=input.files[0];if(!file)return;
+      const params=new URLSearchParams({project:p.projectId,name:file.name});
+      try {
+        const r=await fetch("/api/cut/luts?"+params,{method:"POST",body:file});
+        const j=await r.json();
+        if(!r.ok) throw Error(j.detail);
+        if(!luts.includes(j.path))luts.push(j.path);
+        if(fx) setFx(fx,{lut:j.path});else add("lut",j.path);
+      } catch(e) {message(e.message);}
+    };
+    input.click();
+  }
+  function effectPanel() {
+    const fx=currentFx();
+    if(!fx) {
+      panel.append(el("p","从播放头添加效果，延伸到下一条同类效果或片尾。"));
+      if(tab==="lut") {
+        actions(button("导入 .cube",()=>upload()));
+        for(const file of luts)actions(button("+ "+file.split("/").pop(),()=>add("lut",file)));
+      } else if(p.spec.compositions.main.layers.some(l=>l.type==="video" && l.enabled!==false &&
+        p.spec.assets[l.assetId]?.neural && (l.out??p.spec.meta.duration)>time)) {
+        panel.append(el("p","此版本含已增强底片。切换到原片版本后再添加 AI，避免重复增强。"));
+      } else actions(button("+ AI 神经增强",()=>add("neural")));
+      return;
+    }
+    const ai=fx.kind==="neural";
+    panel.append(el("strong",name(fx)),el("small",fx.start.toFixed(2)+" – "+fx.end.toFixed(2)+" s · 仅画面"));
+    actions(button(fx.enabled===false?"启用":"关闭",()=>setFx(fx,{enabled:fx.enabled===false})),
+      button("分割",split,!(time>fx.start && time<fx.end)),
+      button("删除",()=>save(list().filter(a=>a.id!==fx.id))));
+    const range=el("div");range.className="fx-actions";
+    for(const key of ["start","end"]) {
+      const field=el("input");field.type="number";field.step=1/fps;field.value=fx[key];
+      field.setAttribute("aria-label",key==="start"?"效果开始":"效果结束");
+      field.onchange=()=>{if(!valid(fx,{...fx,[key]:snap(+field.value)}))field.value=fx[key];else setFx(fx,{[key]:snap(+field.value)});};
+      range.append(el("small",key==="start"?"入":"出"),field);
+    }
+    panel.append(range);
+    slider("混合 %",Math.round((fx.amount??1)*100),0,100,1,v=>setFx(fx,{amount:v/100}));
+    if(!ai) {
+      select("LUT",[...new Set([fx.lut,...luts])].map(a=>[a,a.split("/").pop()]),fx.lut,v=>setFx(fx,{lut:v}));
+      actions(button("导入 .cube",()=>upload(fx)));
+      return;
+    }
+    const s={...defaults,...fx.settings};
+    const change=(k,v)=>setFx(fx,{settings:{...s,[k]:v}});
+    actions(button("精校当前帧",()=>{pause();mode.value="exact";mode.onchange();},fx.enabled===false||!active(fx,time)||fx.amount===0),
+      button("仅看调色",()=>{mode.value="off";mode.onchange();}));
+    select("预设",[["a","A"],["b","B · 均衡"]],s.profile,v=>change("profile",v));
+    select("光流",[["High","高"],["Medium","中"],["Low","低"]],s.flow,v=>change("flow",v));
+    for(const [key,title,max] of [["strength","强度",200],["tone","局部光调",100],["structure","表面结构",100],["original","原片混合",99]])
+      slider(title,Math.round(100*s[key]),key==="strength"?1:0,max,1,v=>change(key,v/100));
+    slider("遍数",s.passes,1,4,1,v=>change("passes",v));
+    slider("风格",s.style,0,2,1,v=>change("style",v));
+  }
+  function draw() {
+    tabs.forEach((btn,i)=>btn.setAttribute("aria-pressed",String(tab===kinds[i])));
+    panel.hidden=tab==="shot";$("fx-shot").hidden=tab!=="shot";
+    panel.replaceChildren();
+    if(tab==="grade")gradePanel();
+    else if(tab==="speed")speedPanel(panel,p.spec,shot,next=>{
+      const at=shot.start;
+      pause();
+      write([{op:"replace",path:layerPath(shot.item.i),value:next}]).then(()=>{
+        if(time>=next.out)jump(at,true);
+      });
+    });
+    else if(tab!=="shot")effectPanel();
+    for(const b of document.querySelectorAll("[data-fx]"))b.classList.toggle("picked",b.dataset.fx===currentFx()?.id);
+  }
+  function choose(kind,id) {
+    if(kind==="grade"&&!monitor.enabled)return toggleGrade();
+    if(kind==="shot"&&monitor.enabled)return toggleGrade();
+    tab=kind;selected=id;draw();
+    panel.parentElement.scrollTop=0;
+  }
+  function toggleGrade() {
+    pause();
+    linked=false;
+    monitor.toggle(!monitor.enabled);
+    monitor.position(p,shots,shot);
+    choose(monitor.enabled?"grade":"shot");
+    schedule();
+  }
+  $("grade-close").onclick=toggleGrade;
+  tabs.forEach((btn,i)=>btn.onclick=()=>choose(kinds[i]));
+  function split() {
+    const fx=currentFx();
+    if(fx && time>fx.start && time<fx.end) {
+      selected=uuid();
+      return save(list().flatMap(a=>a===fx?[{...a,end:time},{...a,start:time,id:selected}]:[a]));
+    }
+    message("请先定位到效果条内部");
+  }
+  const tools=cutTools({commit,pause,jump,message,playing,
+    active:()=>currentFx()?"fx:"+currentFx().id:shot.layer.type==="video"?"layer:"+shot.layer.id:null,
+    preview:pos=>{
+      if(pos==null){skim(null);schedule();}
+      else {feed.stop();hide();skim(pos);}
+    }
+  });
+  function valid(fx,x) {
+    return x.start>=0 && x.end<=p.spec.meta.duration && x.end-x.start>=1/fps-1e-8 &&
+      !list().some(a=>a.kind===fx.kind && a.id!==fx.id && a.start<x.end && a.end>x.start);
+  }
+  const timeline=$("timeline");
+  sourcePlacement({timeline,project:()=>p,pause,commit,jump,message});
+  timeline.addEventListener("pointerdown",e=>{
+    const b=e.target.closest("[data-fx],.picture .cut-block");
+    if(!b||e.button!==0)return;
+    const fx=list().find(x=>x.id===b.dataset.fx);
+    const i=p.spec.compositions.main.layers.findIndex(x=>x.id===b.dataset.id);
+    const l=p.spec.compositions.main.layers[i];
+    if(!fx && (!l||l.type!=="video"||l.timeRemap||l.loop||(l.playbackRate??1)<=0))return;
+    pause();
+    const rect=b.getBoundingClientRect();
+    const edge=Math.min(8,rect.width*.28);
+    const part=e.clientX-rect.left<edge?"start":rect.right-e.clientX<edge?"end":"body";
+    drag={b,fx,l,i,part,x:e.clientX,w:b.parentElement.clientWidth,revision:p.revision,
+      start:fx?fx.start:l.in??0,end:fx?fx.end:l.out??p.spec.meta.duration};
+    b.setPointerCapture(e.pointerId);
+  });
+  function reorder(layers,d,delta) {
+    const track=layers.filter(l=>l.type==="video" && l.enabled!==false)
+      .sort((a,b)=>(a.in??0)-(b.in??0));
+    const from=track.indexOf(d.l), center=(d.start+d.end)/2+delta;
+    const to=track.findIndex(l=>(l.in??0)<=center && center<(l.out??p.spec.meta.duration));
+    if(to<0||from===to)return null;
+    const group=track.slice(Math.min(from,to),Math.max(from,to)+1);
+    if(group.length>64 || group.some((l,i)=>!l.out || l.timeRemap || l.parent ||
+      (i && group[i-1].out!==(l.in??0)) || JSON.stringify(l).includes('"k":')))return null;
+    let cursor=group[0].in??0;
+    if(from<to)group.push(group.shift());
+    else group.unshift(group.pop());
+    const ops=[];
+    for(const l of group) {
+      const path=layerPath(layers.indexOf(l)), out=round(cursor+l.out-(l.in??0));
+      ops.push(patch(path+"/in",cursor),patch(path+"/out",out));
+      cursor=out;
+    }
+    return ops;
+  }
+  timeline.addEventListener("pointermove",e=>{
+    if(!drag)return;
+    const d=drag, duration=p.spec.meta.duration;
+    if(!d.moved && Math.abs(e.clientX-d.x)<3)return;
+    d.moved=true;
+    const delta=tools.align(d,snap((e.clientX-d.x)*duration/d.w),e.altKey);
+    let start=d.part==="end"?d.start:round(d.start+delta),end=d.part==="start"?d.end:round(d.end+delta);
+    d.ops=null;
+    if(d.fx && valid(d.fx,{start,end})) {
+      d.ops=[patch("/adjustments",list().map(x=>x===d.fx?{...x,start,end}:x))];
+    } else if(!d.fx) {
+      const layers=p.spec.compositions.main.layers;
+      const path=layerPath(d.i);
+      const rate=d.l.playbackRate??1;
+      const media=round((d.l.mediaStart??0)+(d.part==="start"?delta*rate:0));
+      const length=p.spec.assets[d.l.assetId].duration;
+      const others=layers.filter(l=>l!==d.l && l.type==="video" && l.enabled!==false);
+      const overlaps=others.filter(l=>(l.in??0)<end && (l.out??duration)>start);
+      const collision=overlaps.length>0;
+      if(start>=0 && end<=duration && end-start>=1/fps-1e-8 && media>=0 &&
+         (length==null?end<=d.end:media+(end-start)*rate<=length+1e-7) && !collision)
+        d.ops=[patch(path+"/in",start),patch(path+"/out",end),patch(path+"/mediaStart",media)];
+      if(collision && d.part==="body") d.ops=reorder(layers,d,delta);
+      if(overlaps.length===1 && d.part!=="body" && media>=0) {
+        const other=overlaps[0],base=layerPath(layers.indexOf(other));
+        if(!other.timeRemap && !other.loop && (other.playbackRate??1)>0) {
+          if(d.part==="start" && other.out===d.start && start-(other.in??0)>=1/fps-1e-8)
+            d.ops=[patch(base+"/out",start),patch(path+"/in",start),patch(path+"/mediaStart",media)];
+          if(d.part==="end" && other.in===d.end && (other.out??duration)-end>=1/fps-1e-8 &&
+             length!=null && media+(end-start)*rate<=length+1e-7)
+            d.ops=[patch(path+"/out",end),patch(base+"/in",end),
+              patch(base+"/mediaStart",round((other.mediaStart??0)+delta*(other.playbackRate??1)))];
+        }
+      }
+    }
+    d.b.classList.toggle("blocked",!d.ops);
+    if(d.ops) {d.b.style.left=start/duration*100+"%";d.b.style.width=(end-start)/duration*100+"%";}
+    message(d.ops?start.toFixed(2)+" – "+end.toFixed(2)+" s":"与相邻片段重叠或超出余量");
+  });
+  function finish(e) {
+    if(!drag)return;
+    tools.guide(null);
+    const d=drag;drag=null;
+    d.b.classList.remove("blocked");
+    d.b.style.left=d.start/p.spec.meta.duration*100+"%";d.b.style.width=(d.end-d.start)/p.spec.meta.duration*100+"%";
+    if(e.type==="pointercancel")return;
+    if(d.moved) {
+      d.b.addEventListener("click",e=>e.stopPropagation(),{once:true});
+      if(d.ops)try{commit(tools.dragOps(d),d.revision);}catch(err){message(err.message);}
+    }
+    if(d.fx) {
+      if(!d.moved && !active(d.fx,time))jump(d.fx.start);
+      choose(d.fx.kind,d.fx.id);
+    }
+  }
+  timeline.addEventListener("pointerup",finish);
+  timeline.addEventListener("pointercancel",finish);
+  timeline.addEventListener("click",e=>{
+    if(e.target.closest(".picture .cut-block") && !["shot","grade","speed"].includes(tab))choose(monitor.enabled?"grade":"shot");
+  });
+  api("cut/luts").then(data=>{luts=data;if(p&&tab==="lut")draw();}).catch(e=>message(e.message));
+  function update(project,current,t,sequence,scrubbing=false) {
+    const changed=p!==project;
+    seeking=scrubbing;
+    if(changed)linked=false;
+    if(changed||shot!==current)monitor.position(project,sequence,current);
+    shots=sequence;
+    if(changed)resetDraft();
+    p=project;shot=current;time=t;fps=p.spec.meta.fps;
+    tools.update(project,t);
+    if(changed) {
+      for(const [key,entry] of cache) if(entry.signature!==signature(p,entry.index)) remove(key);
+      requestAnimationFrame(paintCache);
+    }
+    const key=[p.revision,t,playing(),seeking].join("/");
+    if(changed||key!==previous) {previous=key;schedule();}
+    const render=[shot.start,fxAt("lut")?.id,fxAt("neural")?.id].join("/");
+    if(changed||renderKey!==render) {renderKey=render;draw();}
+  }
+  addEventListener("pagehide",()=>{feed.stop();hide();});
+  return {update,hide(){
+    tools.stopHover();
+    clearTimeout(timer);++serial;queued=false;
+    presenting=false;
+    surface.prime(Math.round(time*fps));
+  },toggleGrade};
+}

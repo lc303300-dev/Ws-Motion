@@ -2,6 +2,18 @@
 
 在项目根目录使用宿主 Python 3.11。以下功能按需使用。保持工程、脚本、输入和缓存都在任务范围内。所有 bpy 工具在 Blender 进程内导入，普通 Studio 不需要 Blender。
 
+## 按时间码对照两条视频
+
+从仓库根目录用 `scripts/shot_compare.py` 对照标杆和当前版本，或同一镜头修改前后的版本。脚本只读本地视频，在任务内指定新图名，保留原比例，不覆盖已有图。
+
+```powershell
+$py = ".venv/Scripts/python.exe"
+$task = "tasks/<任务名>"
+& $py scripts/shot_compare.py "$task/01-ref/参考片.mp4" "$task/02-work/试剪.mp4" --pair 12 3.5 --pair 24 9 --offsets 0 0.5 1 -o "$task/02-work/blender/对照-v1.jpg"
+```
+
+每组 `--pair` 依次给出左、右视频的起点秒数。`--offsets` 给两边加相同的秒数，省略时每组只取起点。标签显示视频各自从首帧起算的实际帧时间。挑同类镜头，留意切点和画幅差异。拼图只支持抽帧观察，动态、节奏和声音回原片连看。判断依据见[成片验收](reconstruction.md)。
+
 ## 持续执行和质量检查
 
 ```powershell

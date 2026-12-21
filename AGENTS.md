@@ -6,8 +6,15 @@
 - `OpenMotionWork` 与 `OpenMotion` 是只读来源。按 [README](README.md) 配置本机素材库路径。所有新代码、缓存、迁移副本和产物写入本工作区。执行旧脚本前先迁移所需代码并检查其输出目录。
 - PowerShell 中多行 Python 写入 `.py` 后执行。文本文件与文本子进程 I/O 显式使用 UTF-8，禁止用 PowerShell 管道改写中文文件。二进制媒体使用原始字节读写。
 
+## Agent 优先
+
+- 所有剪辑功能优先提供 Agent 原生调用、修改和回读能力。新增剪辑操作时同步维护 `python -m motionforge cut`、`wsmotion_cut`、参数说明和无浏览器回归。网页服务于预览和手调，常规剪辑不依赖模拟点击。
+- 先读取明确版本的时间轴和 revision。按稳定 ID 试算及提交，通过同一 Studio 历史撤销、重做。试听、独奏、分屏与视图设置不应改写成片。操作说明见[Agent 剪辑工作区](knowledge/guides/agent-cut-workspace.md)。
+
 ## 任务与接力
 
+- **一个视频任务只占一个项目标签。** 同一条片子的换配乐、试剪、节奏、调色、文案、音效、时长等备选稿都在原项目内做版本。明确要比较、试一版或保留原稿时，先用 `python -m motionforge version "<当前项目或版本 ID>" --create "短版本名"`，只改返回的 `path`，按该文件校验、验帧，交付返回的版本链接。普通修改继续写用户选中的版本。用户指定新片或独立任务、从受保护验收样例衍生创作时再建任务。
+- `handoff` 返回 `projectId`、`currentVersion` 和 `versions`。以当前打开链接或用户指明的版本为准，版本 ID 可直接用于 `handoff`、`version` 和 `studio`。同任务版本共享素材，换素材用新文件名，禁止覆盖其他版本依赖的文件。沿用已有 brief、确认结果和台账行，记录本轮版本名、来源、版本 ID 和变更。生成脚本若写死主版路径，先改为接受目标版本路径。
 - 用户说「修改『项目名称』」时，在 `Ws-Motion` 运行 `python -m motionforge handoff "项目名称"`（Windows 可用 `./.venv/Scripts/python.exe`）。命令只读，按任务名、Studio 工程名、台账名称、别名或任务 ID 查找在制及归档工程。若有多个候选，列出名称让用户选定。若找不到，查 `TASKS.md` 和本机台账。
 - 接手时用摘要核对当前阶段、已确认规格、工程位置、时间轴与已有交付。按本次修改打开涉及的图层、素材、脚本和验收报告。若摘要标记 brief 截断，读取原文补齐相关约束。仅收到项目名时，先说明已接手哪一个工程，再确认本次改动。续作沿用原制作决定和此前用户确认的约束。
 - 首次制作时，把 `tasks/_template/` 复制到 `tasks/<YYYYMMDD-HHMM-slug>/`，填写 brief 与 `task.json`，并登记到本机台账。台账首次使用时从 `TASKS.template.md` 初始化。从验收工程衍生创作时，也先建自己的任务目录并复制需要的工程文件和素材。
@@ -32,8 +39,15 @@
 
 ## 动态参考与执行路线
 
-- Blender 只使用[原生制作模式](BLENDER.md)。用 [wsmotion-blender](.agents/skills/wsmotion-blender/SKILL.md) 按镜头查专业资料、验帧和修正。通过本机 Blender 执行原生命令、`.blend` 与可信 `bpy` 脚本，镜头设计以 Blender 能力为准。需要合成时只接收成品媒体。保持可选与解耦，常规命令、Studio 启动和其他渲染器不探测或依赖 Blender。
+- 接收含现成逐镜提示词的制作包也触发即梦审稿。完成只读盘点和制作问答后，在首次审稿、改稿或准备上传和报价前，按 wsmotion-studio 开工检查走导演流程，用 `python -m motionforge dreamina-guides ad` 读取当前总则和实景广告分册。人物戏选 `drama`，补拍加 `pickup`，可组合。直接用即梦 CLI 时同样执行。若输出截断，分段补读原文。只记录实际读完的分册和复核过的镜号。
 
+- 确认生成背景音乐时，默认执行 `python -m motionforge music <任务目录> --prompt "配乐风格、乐器、节奏与段落"`，通过 Studio 音频 API 池调用 Atlas Cloud 最新已核实的 Suno Chirp 纯器乐模型。提交前核对 [音频模型目录](https://www.atlascloud.ai/docs/models/audio)，若有更新的兼容正式版，用 `--model` 指定其准确 ID。试听 `02-work/music/` 下的候选，将选中曲复制到 `project/assets/` 并编入时间轴。用户另有指定时按其要求执行，沿用音乐或无配乐时不调用。
+
+- Blender 只使用[原生制作模式](BLENDER.md)。按 [wsmotion-blender](.agents/skills/wsmotion-blender/SKILL.md) 制作。在用户目标和授权范围内自主选技术、工序与试验，保留可编辑的 `.blend`，通过本机 Blender 和可信 `bpy` 脚本执行。合成时只接收成品媒体。常规命令、Studio 启动和其他渲染器不探测或依赖 Blender。[本地素材库入口](knowledge/guides/blender/local-assets.md)。
+- **三维镜头的成品标准**。用户指定的成片参考贯穿试做、修改和交付，按指定用途对照原片的代表镜头与连续动作。复原项目另用[原始资料核验还原度](knowledge/guides/blender/reconstruction.md)。按可见差距决定下一步。生图按需、依授权使用，不能据此宣布达标。在 brief 分开记录还原依据、参考片时间码与成片差距、实际审看范围、技术结果及用户确认。
+
+- 编写、改写或审查即梦视频和动态底图提示词时，Agent 先走视频导演提示词流程并读取仓库 `knowledge/guides/dreamina-prompts.md`。人物戏把贯穿表演的情绪、关系与潜台词直接写入提示词正文，保留关键动作，给自然反应留出空间。无人物时从观看感受与展示目标出发。Agent 根据视频继承要求、是否切镜及明确同步点自行选用 T1–T5，只有总时长时不强拆秒数。局部改稿优先沿用原结构，正文按内容用【画面】【表演与对白】等抬头分段，末尾用【声音】统领声音要求与备注。按任务读取同目录 `dreamina-drama.md`、`dreamina-ad.md` 或 `dreamina-pickup.md`，核对动作因果、空间连续性与镜尾状态。交付前按总则的「成稿复核」检查实际发送的正文，尤其是精简、静音和补拍后的版本。模板仅供 Agent，直接交付适合本镜的中文成稿，不让用户填表，不把模板发给模型。模板只保留通用写作规则，学习材料的名称、出处和时间码不写入模板。
+- 使用即梦 AI 等生成式 AI 编写或提交视频、动态底图及音效提示词时，默认在每条提示词末尾单独加一行「备注：仅生成音效，不生成音乐」。已有同义备注时不重复添加。用户明确要求静音或不生成音效时，改为「备注：不生成音效，不生成音乐」。配乐按用户确认的方案单独处理，独立配乐任务不加这条备注。
 - 核对素材时，从题材和镜头动作提炼三到五个关键词，用 `python -m motionforge inspire --dynamic --json` 检索 OpenMotion 案例并直接抽帧看关键画面（或通过 `av`/Pillow 对 `01-ref/` 参考片出多帧拼图），**不要专门开浏览器去 `/references` 网页点播视频**。以项目参考原片和案例原片判断气质、镜头运动和剪辑完成度，记录参考片段及可借鉴点。
 - 开工后把候选写入任务的 `02-work/动态参考候选.json`。在 brief 记录看过的案例、关键时间段，以及实际采用的构图、转场或节拍。没有合适案例时记下检索结果和选择依据。便于接手者用同一入口复查动态。
 - 用本地 MotionForge 负责工程、预览和交付。确有适合委派的批量工作时，可用 [全局 OAR MCP](OAR-DEPLOYMENT.md) 调用 DSH，并在 brief 记下实际执行路线。已有素材可直接进入本地合成。逐画板需要底图处理时，用 `python -m motionforge backgrounds` 读取已确认的方案、接入即梦或应用本地运镜。分镜提示词按视频导演提示词线路准备。遇到即梦要求积分批准时记录待确认状态，收到批准后复用原提交。
@@ -56,10 +70,10 @@
 | --- | --- |
 | `01-ref/` | 本次制作留存的原始设计稿、参考素材和参考片 |
 | `02-work/` | 提示词、分镜、辅助脚本、中间产物和候选稿 |
-| `project/spec.json` | 可编辑工程的唯一事实源 |
+| `project/spec.json`、`project/spec.v-<版本名>.json` | 主版本和命名版本各自唯一的工程文件，素材路径均相对同一 `project/` |
 | `project/assets/` | 工程引用的图片、视频、音频和字体，使用相对 `project/` 的路径 |
 | `project/.cache/`、`tasks/_cache/` | 可重新生成的任务预览、代理文件和共享缓存 |
-| `04-deliver/` | 成片和验收报告，完整 AE 工程包放在 `04-deliver/after-effects/` |
+| `04-deliver/` | 主版成片和验收报告。命名版本放在 `04-deliver/versions/v-<版本名>/`，各版本的完整 AE 工程包放在对应交付目录下的 `after-effects/` |
 
 导入、生成、渲染和导出前，确认工具的下载、临时输出和最终路径都落在对应目录。需要显式指定 `-o`、`--frames` 或 `--json` 时传入任务内的路径。共享字体文件可以放在 `fonts/`，单任务引用的字体随 `project/assets/` 保存。仓库根目录留给软件源码和维护文件。
 

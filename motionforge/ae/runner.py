@@ -12,7 +12,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from motionforge.ae.spec2ae import Compiler
-from motionforge.io import atomic_json, atomic_text, project_delivery_directory
+from motionforge.io import atomic_json, atomic_text
+from motionforge.versions import delivery_for
 from motionforge.schema import load_project
 
 
@@ -82,7 +83,7 @@ def engine_lock():
 
 
 def delivery_directory(spec: Path):
-    return project_delivery_directory(spec.parent) / "after-effects"
+    return delivery_for(spec) / "after-effects"
 
 
 def build_project(spec: Path, *, inspect=False, compile_only=False, support_files=None, progress=None,

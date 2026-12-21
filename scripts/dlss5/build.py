@@ -16,6 +16,7 @@ def main():
     parser.add_argument("--headers", type=Path, default=CACHE / "ngx-probe")
     parser.add_argument("--dll", type=Path, default=CACHE / "magpie-research/nvngx_dlssnr.dll")
     parser.add_argument("--passes-only", action="store_true", help="Leave installed legacy worker and DLL untouched")
+    parser.add_argument("--preview-only", action="store_true", help="Build the optional Studio preview adapter only")
     args = parser.parse_args()
     with args.dll.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
@@ -31,6 +32,9 @@ def main():
     targets = {"style0-passes.exe": out / "style0.exe"}
     if not args.passes_only:
         targets.update({"nvngx_dlssnr.dll": args.dll, "style0.exe": out / "style0.exe"})
+        targets["preview.exe"] = out / "style0.exe"
+    if args.preview_only:
+        targets = {"preview.exe": out / "style0.exe"}
     for name, file in targets.items():
         tmp = INSTALL / (name + ".tmp")
         shutil.copyfile(file, tmp)

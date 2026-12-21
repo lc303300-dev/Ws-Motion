@@ -228,4 +228,42 @@ for (const category of Object.keys(categories)) {
   });
 }
 
+async function checkApp(name, start = false) {
+  const row = $(name);
+  const label = row.querySelector("b");
+  const detail = row.querySelector("span");
+  label.textContent = start ? "启动中…" : "检测中…";
+  if (name === "ableton") $("start-live").hidden = true;
+  label.dataset.ok = label.dataset.error = "false";
+  detail.textContent = "";
+  try {
+    const response = await fetch(`/api/settings/apps/${name}${start ? "/start" : ""}`, {
+      method: "POST", headers: start ? { "X-Studio-Action": "start-live" } : {},
+    });
+    if (!response.ok) throw new Error();
+    const result = await response.json();
+    label.textContent = result.status;
+    detail.textContent = `${result.detail} · ${new Date().toLocaleTimeString()}`;
+    label.dataset.ok = String(["可调用", "已连接", "已就绪"].includes(result.status));
+    if (name === "ableton") $("start-live").hidden = result.status !== "已就绪";
+  } catch {
+    label.textContent = "检测失败";
+    detail.textContent = "请确认 Studio 服务已启动并重试。";
+  }
+  label.dataset.error = String(label.dataset.ok !== "true");
+}
+
+async function checkApps() {
+  $("check-apps").disabled = true;
+  await Promise.all(["blender", "ableton"].map(name => checkApp(name)));
+  $("check-apps").disabled = false;
+}
+
+$("check-apps").addEventListener("click", checkApps);
+$("start-live").addEventListener("click", async () => {
+  $("check-apps").disabled = true;
+  await checkApp("ableton", true);
+  $("check-apps").disabled = false;
+});
+checkApps();
 load();

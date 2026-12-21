@@ -4,6 +4,10 @@ MotionForge 在 Windows 上用 `spec.json` 驱动 Skia 渲染、Studio Lite 和�
 
 编写关键帧前可查阅[动画字段、预览模式与 AE 导出方式](ANIMATION-SUPPORT.md)。
 
+[参考片调色](knowledge/guides/agent-grading.md)使用 `python -m motionforge grade` 分析 SDR 视频，先生成对照图和参数，再将通过回读检查的调色素材写入命名版本。
+
+[Sony 原片分区调色](knowledge/guides/camera-grading.md)使用 `grade --finish` 从锁剪工程回到 10 位 S-Log3 原片，分区控制皮肤、服装和环境，支持光流跟踪、回读复测及失败后继续。
+
 三维镜头可从 [Three.js 独立脚本或 Studio 三维工作室](THREE-STUDIO.md) 制作。运行 `python -m motionforge render-3d` 可直接输出 MP4 或透明 ProRes 4444 MOV。
 
 [Blender 原生制作](BLENDER.md)为可选功能。通过 `python -m motionforge blender run` 调用本机 Blender 原生命令、工程和脚本。可直接交付 Blender 产物，也可将成片作为普通视频入轨。没有 Blender 的机器能接收视频并使用其余功能。
@@ -13,6 +17,12 @@ MotionForge 在 Windows 上用 `spec.json` 驱动 Skia 渲染、Studio Lite 和�
 复杂程序化镜头另有 [Cinema 离线渲染与声音合成](CINEMA.md)。可用 `python -m motionforge cinema` 渲染 Python + GLSL 场景，支持深度景深、多次时空采样、嵌套场景和 GPU 粒子。
 
 ## 制作任务与版本管理
+
+同一条片子的试剪、换配乐或调色稿都放在同一个项目下。左侧「版本」点选切换，顶部版本名可展开或收起列表。点「另存为新版本」可从当前稿继续试做。点击版本行右侧的垃圾桶并确认后，可从列表底部「已删除」恢复。主版本保留。删除版本只记录状态，保留源文件、素材和导出。各版本独立保存时间轴、导出记录和编辑历史，重启 Studio 后撤销历史清空。版本共用素材，替换时请用新文件名。
+
+Agent 可用 `python -m motionforge version "<任务或版本 ID>"` 列出已有版本，加 `--create "木吉他版"` 从指定版本另存。主版保留 `project/spec.json`。新版本用同目录的 `spec.v-木吉他版.json`，默认输出到 `04-deliver/versions/v-木吉他版/`。后续用命令返回的 `path` 校验，用 `projectId` 接手或打开 Studio。
+
+旧任务按 `task.json` 中的 `sourceTask` 归组。可在本机 `tasks/project-groups.json` 用「旧任务 ID → 所属任务 ID」补充或覆盖关系，值为空字符串时独立显示，`labels` 对象可按任务 ID 设定短版本名。旧目录、素材和原链接保持独立。备份这些旧工程时一并保留关联目录和分组文件。
 
 将 `Ws-Motion` 选为 Agent 工作区。Agent 按 [落盘规范](AGENTS.md#制作文件落盘) 在 `tasks/<YYYYMMDD-HHMM-slug>/` 为每项制作建目录，将需求、工程、素材和交付收在同一个任务下，并更新本机台账 `tasks/TASKS.local.md`。
 
@@ -87,9 +97,29 @@ python3.11 -m venv .venv
 ./start-studio.sh
 ```
 
-Studio 地址为 `http://127.0.0.1:8765`。左侧可折叠列表显示 `tasks/` 中的项目及归档，点击即可切换。可用 `http://127.0.0.1:8765/?project=<任务目录名>` 直接打开对应制作任务。在画布点选图层后可拖移、缩放和旋转，按 Shift 等比缩放。双击文字原地编辑，Ctrl+Enter 保存。时间轴支持拖动播放头、入出点和关键帧。空格启动或暂停带分轨音频的 RAM 预览。
+Studio 地址为 `http://127.0.0.1:8765`。点击编辑器顶部「返回首页」打开项目库 `/projects`，每个任务显示一张带封面的卡片，可按项目、目录或版本名搜索。切换卡片上的版本会更新封面和打开目标。仓库两份验收样例仅供回归测试，Studio 和制作交接均隐藏。点击编辑器顶部「当前版本」按钮，在版本管理弹窗中切换、另存、删除或恢复本项目的版本。可用 `http://127.0.0.1:8765/?project=<任务目录名>` 直接打开对应制作任务。在画布点选图层后可拖移、缩放和旋转，按 Shift 等比缩放。双击文字原地编辑，Ctrl+Enter 保存。时间轴支持拖动播放头、入出点和关键帧。空格启动或暂停带分轨音频的 RAM 预览。
 
-合成预览右上角可选 1/8、1/4、1/2 或清晰画质，长边上限分别为 240、480、960 和 1440 像素，默认使用 1/4。时间标尺的绿条标出当前画质已缓存的区段。首批画面缓冲后即可播放，后续帧随播放补充。暂停或拖动播放头停手后恢复全分辨率画面。
+### Studio 手动微调
+
+- **一键居中**。暂停后点选画面里的元素，右侧点「画布居中」。六个图标分别对齐左边、水平中心、右边、顶部、垂直中心和底部。对齐依据为当前帧变换后选框的外接矩形，素材里的透明留白也计入选框。
+- **对齐另一个元素**。先选要移动的元素，再按住 Shift 点参考元素，也可以从「对齐到」下拉框选择。橙色虚线表示参考，参考元素保持原位。Esc 清除参考。拖动时粉色线提示吸附，Alt 暂停吸附。选中画布元素后按方向键移动 1 个设计像素，Shift 加方向键移动 10 个。时间轴获得焦点时左右键逐帧移动播放头。
+- **保留动效**。带动画的位置、旋转和缩放默认整段调整，保留原关键帧时刻与缓动。「当前帧」只在已有动画的属性上编辑或插入关键帧。静态属性对整层生效。不透明度和色相等其他已动画属性按当前帧调整。
+- **找镜头和元素**。「成片」显示镜头缩略图和当前时刻的画面元素。「全部图层」保留原始画面层序。点左侧小三角展开分组或分属性关键帧。搜索框可跨全片查找。Ctrl 加滚轮或右上角加减号缩放时间轴，点倍率恢复全片。拖动面板顶边可调整高度，双击顶边复原。
+- **对照画面调声音**。音轨集中在「声音」面板。顶部保留完整镜头条，点任意镜头跳到该镜头第一帧，已选音轨保持选中。搜索只筛选音轨。切换面板不改变播放头位置和混音。
+- **微调和交接**。可编辑文字、位置、等比缩放、旋转和不透明度，选中音轨可改音量、起点、淡入和淡出。替换素材、调色和高级属性修改交给 Agent。点属性栏顶部「复制给 Agent」，将版本 ID、时间和选中项信息粘贴到对话中。
+
+合成预览右上角可选 1/8、1/4、1/2 或清晰画质，长边上限分别为 240、480、960 和 1440 像素。时间标尺的绿条标出当前画质已缓存的区段。首批画面缓冲后即可播放，后续帧随播放补充。暂停或拖动播放头停手后恢复清晰画面。
+
+## 本机应用与 Live 托盘
+
+在 Studio Lite 的「设置 → 本机应用」中查看 Blender 后台自检与 Ableton Live 12 Suite 的实际连接。Windows 上「已就绪」表示找到了默认安装位置的 Live 和 WsMusic 命令，只有收到 Live 12 的 WsMusicOSC 协议 2 回应才显示「已连接」。打开设置和重新检测均不会启动 Live。
+
+本工作区调用 Live 时使用 `python -m motionforge live` 代替 `wsmusic live`，后续参数沿用 WsMusic。需要安装项目 Windows 依赖、同级 WsMusic 虚拟环境或 PATH 中的 wsmusic，并在 Live 的 MIDI 控制界面启用 WsMusicOSC。
+
+- `python -m motionforge live ensure` 和设置中的「后台启动」可手动唤起。首次执行 `python -m motionforge live inspect 0` 等宿主操作时会自动唤起并等待握手。已有桌面 Live 保持原样。写入操作仍遵循 WsMusic 的工程校验，不自动重试。
+- `status`、`plan`、`stop`、离线制作和普通 Studio 启动均不唤起 Live。直接运行外部 WsMusic 命令保留其原行为。
+- 托管的 Live 在 Windows 通知区域显示 Live 图标，可能位于折叠菜单中。双击显示或收起。主窗口右上角 × 和最小化收起到托盘。右键选「退出 Live」请求正常退出，如有保存提示请自行处理。快捷键和应用内退出命令保留原行为。
+- 连接超时时双击图标检查启动提示，确认 UDP 11000 和 11001 没有被其他客户端占用。托盘错误日志位于 `tasks/_cache/live-tray.log`。
 
 ## API 设置
 
@@ -102,6 +132,8 @@ Studio 地址为 `http://127.0.0.1:8765`。左侧可折叠列表显示 `tasks/` 
 配置和手动填写的 Key 保存在 Git 忽略的本机工作区数据库 `.motionforge/api-settings.sqlite3`。请将该数据库作为凭证文件保管。Agent 可使用 `wsmotion_api_settings_read` 读取配置及分类选择，用 `wsmotion_api_settings_update` 新增、编辑、切换、删除和测试配置。网页和 MCP 返回 Key 的配置状态，实际 Key 由设置表单录入。
 
 ## 本地 CLI
+
+实拍访谈见 [脚本核对、剪辑、调色和剪映交接](knowledge/guides/interview-edit.md)。`python -m motionforge interview <spec>` 检查脚本关键词和时间线。加 `--jianying` 生成本地草稿，需安装可选依赖 `jianying`。默认由 Agent 先调色、按需增强，单主轨逐镜交接最终画面，图文、原生字幕、分组对白和配乐独立。仅明确要求双轨比较时加 `--neural-layer 70`。
 
 从仓库内的黄金样例规范复建含图片、视频和音频的验收工程。生成与导出前，用 `Get-Command ffmpeg,ffprobe` 确认两个程序都在客户端使用的 `PATH` 上。黄金样例的中文字族为微软雅黑（Microsoft YaHei），回退字族为 Noto Sans SC。
 
@@ -119,7 +151,7 @@ $demo = 'tasks/golden'
 
 ### 按需导出
 
-Studio Lite 提供 MP4、透明 MOV 和 AEP。格式右侧的齿轮可选择分辨率，MP4 可调比特率，透明 MOV 使用带 Alpha 的 ProRes 4444。分辨率只影响导出，本次工程编辑继续使用项目自己的画布。
+点击 Studio Lite 顶部「导出」进入独立页面，选择 MP4、透明 MOV 或 AEP，确认设置后点击「开始导出」。进度、取消和历史文件都在此页。点「返回编辑」回到原播放位置。帧率可跟随项目或选择常用档位。MP4 比特率提供低、默认、高三档，目标分别为 10、25、50 Mbps。透明 MOV 使用带 Alpha 的 ProRes 4444。设置按格式记忆，导出分辨率与帧率不会改写编辑工程。
 
 AEP 的「导出引擎」默认使用 Python 直写。图像、视频、合成、基础变换和音轨可保留为 AE 图层。需要转换的图层会输出 PNG 序列并在导出状态中提示。选择「旧版（需要 After Effects）」可使用 ExtendScript 构建与 AE 对帧。Python 工程包在 `04-deliver/after-effects/direct/`，移交时复制 AEP 和同目录的素材。
 
@@ -141,7 +173,7 @@ AE 脚本模式在空闲的独立本机 After Effects 进程中启动。默认�
 
 文本配方与分镜索引随仓库交付。换机后如需检索本地案例原片和动态示意，从维护者处恢复 OpenMotion 只读素材库，并在启动客户端或 CLI 前把 `OPENMOTION_CATALOG` 设为该素材库的 `library/templates/catalog` 绝对路径。重建索引时，向 `scripts/ingest_openmotion_knowledge.py` 传入 `--source`，指向该素材库的 `library` 目录。OpenMotionWork 是旧资产迁移来源，按需恢复为只读副本。维护工作另需从维护者处取得 [AGENTS.md](AGENTS.md) 所述的架构蓝图。
 
-在 Studio Lite 顶栏打开「动态参考」，用题材、构图和镜头动作搜索。页面优先提供任务 `01-ref/` 内的视频和 OpenMotion 案例原片，动作示意另有独立播放和时间滑杆。原片以来源媒体流播放，动作示意从本机 OpenMotion 只读素材库加载。
+在 Studio Lite 顶栏打开「动态参考」，用题材、构图和镜头动作搜索。页面优先提供当前版本和主版本 `01-ref/` 内的项目参考视频，标为「参考」或「原片」的视频优先。HEVC 等格式使用含声音的浏览器兼容缓存，「独立打开原片」保留原文件入口。OpenMotion 案例及动作示意从本机只读素材库加载。
 
 ```powershell
 $task = 'tasks/golden'
@@ -150,7 +182,23 @@ $task = 'tasks/golden'
 
 观看后在任务 brief 记下可复查的案例时间段与实际借鉴点。Codex 可通过全局 OAR MCP 委派独立任务给 DSH，安装与验收见 [OAR 部署手册](OAR-DEPLOYMENT.md)。
 
+### 即梦 AI 视频提示词
+
+Motion 的[即梦 Agent 模板入口](knowledge/guides/dreamina-prompts.md)按镜头结构和任务分派[人物戏](knowledge/guides/dreamina-drama.md)、[广告与实景](knowledge/guides/dreamina-ad.md)、[补拍](knowledge/guides/dreamina-pickup.md)。模板由 Agent 读取。只有生成的镜头正文可用于预检与提交。
+
+在开工记录中可用 `"promptFile": "prompts/p01.md"` 代替 `prompt`。文件相对开工记录所在目录。用 `python -m motionforge dreamina-prompt knowledge/guides/examples/dreamina-ad.md --duration 6` 离线预览成稿示例。
+
+按[即梦视频提示词标准](knowledge/guides/dreamina-prompts.md)编写和检查人物戏、一镜到底及商业底图。逐画板 `shots.p01.prompt` 继续接受中文正文，也可以直接放入[结构化镜头对象](knowledge/guides/dreamina-courtyard.json)。以下命令只在本地输出文案，检查节拍、时长和字数。加 `--silent` 可预览静音版。
+
+```powershell
+& $py -m motionforge dreamina-prompt knowledge/guides/dreamina-courtyard.json --duration 5
+```
+
 ### 逐画板底图
+
+`backgrounds` 为即梦视频提示词默认补上「备注：仅生成音效，不生成音乐」。若开工记录中 `audio.generateSoundEffects` 为 `false`，则使用「备注：不生成音效，不生成音乐」。成片配乐单独处理。
+
+确认生成背景音乐后，在 Studio 设置中选用 Atlas Cloud 音频接入，运行 `python -m motionforge music tasks/<任务名> --prompt "轻柔钢琴与弦乐，90 BPM，渐强后收束"`。命令检查 `02-work/intake.json` 的确认与配乐选择，默认使用 [Suno Chirp v5](https://www.atlascloud.ai/docs/more-models/suno/chirp-v5/generateAudio)（`suno/chirp-v5`）生成纯器乐。可用 `--model` 指定新版兼容模型。首次提交可能计费，超时后重复原命令可续查。若提交结果未知，先在控制台核对任务 ID，避免重新计费。候选曲和任务记录位于 `02-work/music/`，试听后将选中曲复制到 `project/assets/` 并添加到工程音轨。
 
 逐画板底图命令使用包含 `pNN/spec.json` 的工程目录。开工记录的 `shots` 按画板编号设置 `static`、`camera` 或 `generate`，生成镜头还需要 `prompt`。使用即梦时，`--gfx` 指向含 `pNN/bg_pure.png` 和 `pNN/gfx.json` 的分层素材目录。将第二张图放在同一画板目录，填写镜头的 `lastFrame` 文件名即可传入首、尾两帧。所有即梦底图默认采用 **2.0 Fast**（`seedance_2.0_fast_vip`）与 **720p**，按明确要求可在单个镜头填写 `model` 或 `resolution`。待确认积分会记录在报告中，获批后将该镜的 `creditCeiling` 写入方案并用相同工作目录续跑。成功素材回写工程，未取得生成素材的镜头可用本地运镜预览。
 

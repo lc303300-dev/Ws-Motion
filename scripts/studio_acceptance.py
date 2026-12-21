@@ -128,14 +128,21 @@ def populate(source, target):
 
 def browser_exports(browser):
     results = {}
-    for kind, timeout in (("mp4", 60), ("ae", 155)):
-        browser.js(f"document.querySelector('#format').value={json.dumps(kind)}")
+    browser.click(browser.point("#export-link"))
+    browser.wait("!!document.querySelector('#export:not(:disabled)')")
+    for kind, timeout in (("mp4", 60), ("aep", 155)):
+        browser.js(f"""(() => {{
+            const format = document.querySelector('#format');
+            format.value = {json.dumps(kind)};
+            format.dispatchEvent(new Event("change"));
+            if (format.value === 'aep') document.querySelector('#export-engine').value = 'legacy';
+        }})()""")
         browser.click(browser.point("#export"))
         browser.wait("!document.querySelector('#export').disabled", timeout)
-        summary = browser.js("document.querySelector('#export-status').textContent")
+        summary = browser.js("document.querySelector('#export-message').textContent")
         if not summary.startswith("质检通过"):
             raise RuntimeError(f"{kind}: {summary}")
-        results[kind] = summary.removeprefix("质检通过 · ")
+        results["ae" if kind == "aep" else kind] = summary.removeprefix("质检通过 · ")
     return results
 
 
@@ -151,6 +158,12 @@ def edit_project(browser, spec, url, *, full):
     browser.click(browser.point(".ruler .timeline-track", .52))
     browser.wait("Number(document.querySelector('#preview').dataset.frame) > 3 && document.querySelector('#preview').dataset.scale === '1'")
     pos = browser.point('#gizmo polygon[data-layer="hero"]')
+    browser.click(pos)
+    browser.wait("document.querySelector('#gizmo polygon.selected')?.dataset.layer === 'hero'")
+    browser.click(browser.point(".stage-area", .005))
+    browser.wait("""document.querySelector('#preview').dataset.selected === '' &&
+        !document.querySelector('#gizmo .selected, #gizmo [data-action], #timeline .selected') &&
+        document.querySelector('#clip-actions').hidden""")
     scale = browser.js("document.querySelector('#gizmo').getScreenCTM().a")
     browser.js("""window.motionCheck=[]; document.querySelector('#gizmo').addEventListener('pointermove', () => {
         const t=performance.now(); requestAnimationFrame(() => motionCheck.push(performance.now()-t));
@@ -166,6 +179,9 @@ def edit_project(browser, spec, url, *, full):
     drag_ms = browser.js("Math.max(...motionCheck)")
     width = browser.js("document.querySelector('.ruler .timeline-track').getBoundingClientRect().width")
     route_key = '.keyframe[data-layer="route"][data-key-index="1"]'
+    browser.click(browser.point("#view-layers"))
+    browser.js("document.querySelector('.show-keys[data-keys=route]').click()")
+    browser.js(f"document.querySelector('{route_key}').scrollIntoView({{block:'center'}})")
     start = browser.point(route_key)
     browser.drag(start, (start[0] + width * .2 / doc["meta"]["duration"], start[1]))
 

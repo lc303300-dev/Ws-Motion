@@ -30,6 +30,27 @@ SERVER_VERSION = _server_version()
 
 TOOLS = [
     {
+        "name": "wsmotion_cut",
+        "description": (
+            "Agent-native Studio timeline. Supply an explicit version. Call request={action:'describe'} for commands, "
+            "inspect for IDs and revision. Use edit with revision, edits and optional dryRun for atomic changes. "
+            "Supports sources, replacement, trimming, speed curves, LUT, AI, captions, audio, preview and undo. "
+            "Export only on explicit user request. No browser required."
+        ),
+        "inputSchema": {
+            "type": "object", "required": ["project"], "additionalProperties": False,
+            "properties": {
+                "project": {"type": "string", "minLength": 1},
+                "port": {"type": "integer", "default": 8765},
+                "request": {"type": "object", "properties": {
+                    "action": {"type": "string", "default": "inspect"},
+                    "revision": {"type": "integer"}, "dryRun": {"type": "boolean"},
+                    "edits": {"type": "array", "items": {"type": "object"}}
+                }}
+            }
+        }
+    },
+    {
         "name": "wsmotion_api_settings_read",
         "description": "Discover the local Dreamina CLI and read the workspace API pool and video/image/audio selections. Returns key presence, never key values.",
         "inputSchema": {"type": "object", "properties": {}},
@@ -153,10 +174,15 @@ TOOLS = [
 
 
 def _call_tool(name: str, args: dict):
+    if name == "wsmotion_cut":
+        from motionforge.studio.cut_agent import execute
+        return execute(args["project"], args.get("request"), int(args.get("port", 8765)))
     if name == "wsmotion_api_settings_read":
         return APISettings().read()
     if name == "wsmotion_api_settings_update":
         return APISettings().execute(args)
+    from motionforge import versions
+    importlib.reload(versions)
     importlib.reload(studio_server)
     importlib.reload(mf_main)
     port = int(args.get("port", 8765))

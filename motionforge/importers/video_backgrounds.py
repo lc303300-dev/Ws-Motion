@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
+from motionforge.importers.dreamina_prompt import MarkdownPrompt, video_prompt
 from motionforge.io import atomic_json
 from motionforge.schema import Project
 
@@ -33,6 +34,14 @@ def read_json(path):
 
 def save_json(path, data):
     atomic_json(path, data)
+
+
+def shot_prompt(plan, page, duration=None):
+    try:
+        return video_prompt(plan["shots"][page]["prompt"], duration=duration,
+                            sound_effects=plan["audio"]["generateSoundEffects"])
+    except ValueError as exc:
+        raise ValueError(f"{page} 的提示词无效：{exc}") from exc
 
 
 def read_approval(path):
@@ -61,9 +70,20 @@ def read_approval(path):
                 or shot.get("mode") not in ("static", "camera", "generate")):
             raise ValueError(f"{page} 须指定 static、camera 或 generate")
         if shot["mode"] == "generate":
-            prompt = shot.get("prompt")
-            if not plan["videoBackground"] or not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 3400:
+            if not plan["videoBackground"]:
                 raise ValueError(f"{page} 的生成需要用户授权和有效镜头提示词")
+            if ("prompt" in shot) == ("promptFile" in shot):
+                raise ValueError(f"{page} 须在 prompt 与 promptFile 中选择一项")
+            if "promptFile" in shot:
+                name = shot["promptFile"]
+                root = Path(path).resolve().parent
+                if not isinstance(name, str) or not re.fullmatch(r"[\w./-]+\.md", name, re.I):
+                    raise ValueError(f"{page} 的 promptFile 须为相对 Markdown 路径")
+                source = (root / name).resolve()
+                if Path(name).anchor or not source.is_relative_to(root) or not source.is_file():
+                    raise ValueError(f"{page} 的 promptFile 须在开工记录目录内且存在")
+                shot["prompt"] = MarkdownPrompt(source.read_text(encoding="utf-8-sig"))
+            shot_prompt(plan, page)
             for field in ("model", "resolution"):
                 if field in shot and not isinstance(shot[field], str):
                     raise ValueError(f"{page} 的 {field} 须采用即梦 CLI 模型目录中的参数")
@@ -202,6 +222,8 @@ def generate(plan, gfx_dir, work_dir, title, duration, fps, budget, *, project_a
     deadline = time.monotonic() + budget
     shots = plan.get("shots", {})
     pages = [page for page, shot in shots.items() if shot["mode"] == "generate"]
+    # Check all timings before creating a canvas or uploading any other page.
+    prompts = {page: shot_prompt(plan, page, duration) for page in pages}
     ratio = plan["ratio"]
     project = str(uuid5(NAMESPACE_URL, root.resolve().as_uri()))
     canvas = {}
@@ -235,6 +257,7 @@ def generate(plan, gfx_dir, work_dir, title, duration, fps, budget, *, project_a
         target.parent.mkdir(parents=True, exist_ok=True)
         state_path = root / f"{page}.json"
         shot = shots[page]
+        text = prompts[page]
         model = shot.get("model", MODEL)
         resolution = shot.get("resolution", RESOLUTION)
         sources = [("image", source)]
@@ -244,18 +267,29 @@ def generate(plan, gfx_dir, work_dir, title, duration, fps, budget, *, project_a
         try:
             with source.open("rb") as image_file:
                 digest = hashlib.file_digest(image_file, "sha256")
-            digest.update(json.dumps([model, ratio, duration, shot["prompt"]], ensure_ascii=False).encode("utf-8"))
-            if resolution != RESOLUTION:
-                digest.update(resolution.encode("utf-8"))
+            last_digest = b""
             if len(sources) == 2:
                 with sources[1][1].open("rb") as last_file:
-                    digest.update(hashlib.file_digest(last_file, "sha256").digest())
-            fingerprint = digest.hexdigest()
+                    last_digest = hashlib.file_digest(last_file, "sha256").digest()
+
+            def fingerprint(prompt_text):
+                key = digest.copy()
+                key.update(json.dumps([model, ratio, duration, prompt_text], ensure_ascii=False).encode("utf-8"))
+                if resolution != RESOLUTION:
+                    key.update(resolution.encode("utf-8"))
+                key.update(last_digest)
+                return key.hexdigest()
+
+            current_input = fingerprint(text)
             if state_path.exists():
                 state = read_json(state_path)
                 if not isinstance(state, dict):
                     return result(page, "fallback", reason="提交记录无法识别")
-                if state.get("input") != fingerprint:
+                # Older nodes were quoted with the original prompt. Resume those jobs unchanged.
+                legacy = (isinstance(shot["prompt"], str) and "audioNote" not in state
+                          and (state.get("submissionStarted") or state.get("creditPending"))
+                          and state.get("input") == fingerprint(shot["prompt"]))
+                if state.get("input") != current_input and not legacy:
                     raise BackgroundError("已提交的镜头参数发生变化，保留原提交并使用本地运镜")
             if not target.exists():
                 if not state.get("submissionStarted") and not state.get("creditPending"):
@@ -278,14 +312,15 @@ def generate(plan, gfx_dir, work_dir, title, duration, fps, budget, *, project_a
                     prompt = f"以 {{{{node:{image_nodes[0]}}}}} 为首帧。"
                     if len(image_nodes) == 2:
                         prompt += f"以 {{{{node:{image_nodes[1]}}}}} 为尾帧。"
-                    state.update({"imageNodeId": image_nodes[0], "videoNodeId": video, "input": fingerprint})
+                    state.update({"imageNodeId": image_nodes[0], "videoNodeId": video, "input": current_input,
+                                  "audioNote": text.rsplit("\n", 1)[-1]})
                     if len(image_nodes) == 2:
                         state["lastImageNodeId"] = image_nodes[1]
                     cli("node", "create", "video", "--project-id", project, "--node-id", video,
                         "--update-id", key("video-update"), "--title", f"{page} 视频底图",
                         "--model", model, "--mode", "first_last_frame", *refs,
                         "--ratio", ratio, "--duration", str(max(4, math.ceil(duration))),
-                        "--resolution", resolution, "--count", "1", "--prompt", prompt + shot["prompt"])
+                        "--resolution", resolution, "--count", "1", "--prompt", prompt + text)
                     save_json(state_path, state)
                     quote = cli("node", "quote", "--project-id", project, "--node-id", video)
                     if quote.get("confirmationRequired") or shot.get("creditCeiling") is not None:

@@ -190,13 +190,20 @@ def render(a):
         _encode(a, stage, tmp, output)
 
 
+def load_scene(stage, source: Path):
+    """Data-only presets never go through the trusted Python loader."""
+    if source.suffix.lower() == ".json":
+        from .brand import load_preset
+        return load_preset(stage, source)
+    return runpy.run_path(str(source.resolve()))["setup"](stage)
+
+
 def _encode(a, stage, tmp: Path, output: Path):
     count = math.ceil(a.duration*a.fps - 1e-9)
     if not count:
         raise ValueError("Duration too short")
     print(stage.ctx.info['GL_RENDERER'], stage.size, count, flush=True)
-    setup = runpy.run_path(str(a.source.resolve()))["setup"]
-    draw = setup(stage)
+    draw = load_scene(stage, a.source)
     options = (['-preset', 'p6', '-rc', 'vbr', '-cq', '15', '-b:v', '0', '-spatial-aq', '1']
                if a.codec == 'h264_nvenc' else ['-preset', 'fast', '-crf', '15'])
     cmd = ['ffmpeg', '-nostdin', '-v', 'error', '-f', 'rawvideo', '-pix_fmt', 'rgb24',

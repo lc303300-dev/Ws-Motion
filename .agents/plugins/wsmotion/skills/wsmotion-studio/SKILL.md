@@ -1,6 +1,8 @@
 ---
 name: wsmotion-studio
 description: >-
+  Prepare new videos from scripts, storyboards or production packs, including
+  即梦视频、动态底图、逐镜提示词编写与审稿. Load the current directing standards first.
   Agent-first MotionForge workflow through the wsmotion MCP tools or the
   equivalent CLI: validate spec.json, assets, and font coverage; render a
   labeled multi-timestamp Skia contact sheet for frame review without opening
@@ -8,6 +10,7 @@ description: >-
   keep Studio Lite running in the background only for human delivery and
   editing.
 whenToUse: >-
+  Start at video intake, including packages with existing prompts and direct Dreamina CLI use.
   Load when a task touches a MotionForge project under tasks/, when the user
   asks for a motion breakdown from a reference video and PDF artboards,
   wants to validate, preview, check frames, or deliver a spec.json project, or
@@ -16,6 +19,14 @@ whenToUse: >-
 ---
 
 # Ws-Motion Agent 主导工作流
+
+## 即梦制作包开工检查
+
+只读盘点文件、规格、账号和制作问答可先做。涉及即梦视频或动态底图时，即使已有逐镜提示词，也要在首次审稿、改稿或准备上传和报价之前完成以下步骤。直接用即梦 CLI 和走 backgrounds 同样适用。
+
+1. 先走 video-director-prompt 导演与语料流程。在仓库根目录执行 `python -m motionforge dreamina-guides ad` 通读总则与广告实景分册。人物戏用 `drama`，补拍加 `pickup`，混合任务可一次传入多个分册。若输出截断，分段补读对应文件。旧版 CLI 没有此命令时，直接读下文「生成式 AI 提示词」指定的仓库原文。
+2. 对照原图和动作逐镜复核，已有稿件也要检查。用户指定原文直用时保留原稿。在任务 brief 记录实际读完的分册和审过的镜号，未审的镜头不报已通过。
+3. 用 `dreamina-prompt` 离线预览拟提交的单镜成稿，核对最终正文与声音选项。模板仅供阅读，禁止作为生成输入。格式检查通过不能代替导演审稿。
 
 适用于 Codex、Antigravity、Claude Code、DeepSeek Harness 等任意 Agent。**核心原则：Agent 通过本地文件、MCP 与 Skia CLI 主导创作与验帧；Studio Lite Web 端是交付给人类用户的交互画布，普通制片任务严禁为此启动浏览器。**
 
@@ -26,6 +37,24 @@ whenToUse: >-
 从 Ws-Motion 仓库根目录读取 `knowledge/guides/复刻指导-全模态输入规范.md`，配合参考视频和 PDF 使用。逐画板核对静态版式，按时间码记录运动、遮挡与转场，再对齐两类证据。区分实测值和推断值，按指南第 7 章输出复刻指导中的 JSON，转成工程后再校验。
 
 仅分析资料时保留原工程。进入新片制作时，按仓库 `AGENTS.md` 完成制作前问答，收到用户确认后再创建任务或生成素材。
+
+## Agent 原生剪辑
+
+剪辑优先用 `wsmotion_cut` 或 `python -m motionforge cut "<明确版本 ID>" --at <秒>`。先 inspect 读取 revision 和 layer:、audio:、fx: 目标，再 edit 试算与提交，复读同一版本。MCP 的 request 与 CLI 的 `--file` 共用 UTF-8 JSON，传 `{"action":"describe"}` 查看命令。剪辑、变速、音频、调色与神经增强直接走原生接口，预览用 preview、listen。视图参数用 view 交付给用户。详见仓库 `knowledge/guides/agent-cut-workspace.md`。
+
+## 实拍访谈剪辑与剪映交接
+
+实拍访谈、对话合集、核对脚本漏剪或转交剪映时，读仓库根目录的 `knowledge/guides/interview-edit.md`。按原声核实人物和句尾，盘点每个源文件，按参考片的剪口、人物反应与色彩取样，建立版本化核对表。锁剪后运行 `python -m motionforge interview <spec>` 并复查取舍、口型和剪口。用户要求时才用 `--jianying` 生成链接式草稿。默认由 Agent 调色后按需做神经增强，单主轨逐镜引用成片，图文、原生字幕、分组对白和配乐独立。回读 verified.json 的 finished 模式及轨道清单，不另加灰片、LUT 或增强轨。仅用户明确要求双轨实验时加 `--neural-layer <0到100>`。只在用户已授权对应本机草稿库时新增草稿，禁止更新旧草稿和全局索引。
+
+## 参考调色与回归检查
+
+已有剪辑按参考片调色时，参阅 仓库根目录的 `knowledge/guides/agent-grading.md`。优先核对素材 ID、拍摄元数据和取样时间。若有锁剪映射且原片是 50p 全范围 10 位 Sony S-Log3 / S-Gamut3.Cine，先读 `knowledge/guides/camera-grading.md`，按 `grade --finish` 做人物、服装和环境分区，检查遮罩、预览代理与原片回读。只有 SDR 输入时核对技术转换。同机位同光线用 `grade --reference … --scenes …` 联合分析，访谈带上本地 YuNet 模型。先看预测图，应用到命名版本后用同一计划对前后版本运行 `grade --audit`。对照实际合成帧和剪口，记录未改善项、脸框覆盖和实测范围。亮度通过不能代表审美验收。
+
+## 生成式 AI 提示词
+
+编写、改写或审查即梦视频和动态底图提示词时，Agent 先走视频导演提示词流程并读取仓库 `knowledge/guides/dreamina-prompts.md`。人物戏把贯穿表演的情绪、关系与潜台词直接写入提示词正文，保留关键动作，给自然反应留出空间。无人物时从观看感受与展示目标出发。Agent 根据视频继承要求、是否切镜及明确同步点自行选用 T1–T5，只有总时长时不强拆秒数。局部改稿优先沿用原结构，正文按内容用【画面】【表演与对白】等抬头分段，末尾用【声音】统领声音要求与备注。按任务读取同目录 `dreamina-drama.md`、`dreamina-ad.md` 或 `dreamina-pickup.md`，核对动作因果、空间连续性与镜尾状态。交付前按总则的「成稿复核」检查实际发送的正文，尤其是精简、静音和补拍后的版本。模板仅供 Agent，直接交付适合本镜的中文成稿，不让用户填表，不把模板发给模型。模板只保留通用写作规则，学习材料的名称、出处和时间码不写入模板。
+
+使用即梦 AI 等生成式 AI 编写或提交视频、动态底图及音效提示词时，默认在每条提示词末尾单独加一行「备注：仅生成音效，不生成音乐」。已有同义备注时不重复添加。用户明确要求静音或不生成音效时，改为「备注：不生成音效，不生成音乐」。配乐按用户确认的方案单独处理，独立配乐任务不加这条备注。
 
 ## 1. Agent 校验与视觉验帧（零浏览器）
 
@@ -71,6 +100,8 @@ netsh interface ipv4 show excludedportrange protocol=tcp
 若 `8765` 在排除区间或已被占用，显式传备用端口（例如 `port: 18765`），并把该端口写进交付链接。
 
 ## 3. 工作区 API 池（视频 / 图片 / 音频）
+
+- 确认生成背景音乐时，默认执行 `python -m motionforge music <任务目录> --prompt "配乐风格、乐器、节奏与段落"`，通过 Studio 音频 API 池调用 Atlas Cloud 最新已核实的 Suno Chirp 纯器乐模型。提交前核对 [音频模型目录](https://www.atlascloud.ai/docs/models/audio)，若有更新的兼容正式版，用 `--model` 指定其准确 ID。试听 `02-work/music/` 下的候选，将选中曲复制到 `project/assets/` 并编入时间轴。用户另有指定时按其要求执行，沿用音乐或无配乐时不调用。
 
 - `mcp__wsmotion__wsmotion_api_settings_read` 读取 API 池和三类选择；检测到即梦 CLI 时池里会出现 `dreamina-cli`。**读取只返回凭证是否已配置，永远不返回密钥内容。**
 - `mcp__wsmotion__wsmotion_api_settings_update` 用一个 `action` 完成管理：

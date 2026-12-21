@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>首页 · 项目库 · MotionForge</title>
+  <link rel="stylesheet" href="/static/style.css?v=16">
+  <link rel="stylesheet" href="/static/projects.css?v=2">
+</head>
+<body>
+  <header class="toolbar">
+    <div class="brand"><span class="brandmark" aria-hidden="true"></span>MotionForge</div>
+    <span class="spacer"></span>
+    <a id="back" class="toolbar-link" href="/" hidden>← 返回编辑</a>
+  </header>
+  <main>
+    <header class="library-head">
+      <h1>项目库</h1>
+      <label class="search-box">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7"/><path d="M16 16l5 5"/></svg>
+        <input type="search" id="search" placeholder="搜索项目、版本或目录" aria-label="搜索项目、版本或目录">
+      </label>
+    </header>
+    <nav aria-label="项目筛选">
+      <button class="quiet" id="active" aria-pressed="true">在制</button>
+      <button class="quiet" id="archive" aria-pressed="false">归档</button>
+      <span class="spacer"></span>
+      <span class="minor" id="count" role="status"></span>
+    </nav>
+    <div id="library">正在读取项目…</div>
+  </main>
+  <dialog id="confirm-dialog" class="confirm-dialog" aria-labelledby="confirm-title">
+    <h2 id="confirm-title" class="confirm-title">删除项目</h2>
+    <p id="confirm-message" class="confirm-message"></p>
+    <p id="confirm-error" class="confirm-error" role="alert" hidden></p>
+    <div class="confirm-actions">
+      <button id="confirm-cancel" class="quiet" type="button" autofocus>取消</button>
+      <button id="confirm-ok" class="danger-btn" type="button">确认删除</button>
+    </div>
+  </dialog>
+  <script type="module" src="/static/js/projects.js?v=2"></script>
+</body>
+</html>

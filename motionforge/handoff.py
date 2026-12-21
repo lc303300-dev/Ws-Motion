@@ -6,7 +6,8 @@ import unicodedata
 from pathlib import Path
 from urllib.parse import unquote
 
-from motionforge.io import is_golden_fixture
+from motionforge.versions import (Library, delivery_for, regression_fixture_id, split_key,
+                                  task_projects, version_key, versions)
 
 TASKS = Path(__file__).resolve().parents[1] / "tasks"
 BRIEF_LIMIT = 4500
@@ -92,11 +93,13 @@ def _timeline(spec):
 def handoff(query: str, tasks: Path = TASKS):
     """Return either one task's context or a list of matches requiring disambiguation."""
     tasks = tasks.resolve()
+    query, requested_version = split_key(query.strip().replace("\\", "/"))
     lookup = _name_key(query)
     if not lookup:
         raise ValueError("provide a project name or task ID")
 
     ledger_titles = _ledger_titles(tasks)
+    library = Library(tasks, task_projects(tasks))
     roots = [path for path in tasks.glob("*") if not path.name.startswith("_")]
     roots.extend(path for path in tasks.glob("_archive/*/*") if not path.name.startswith("_"))
     exact, partial = [], []
@@ -105,8 +108,16 @@ def handoff(query: str, tasks: Path = TASKS):
             continue
         manifest_path = root / "task.json"
         spec_path = root / "project/spec.json"
-        if is_golden_fixture(spec_path, tasks):
+        if version_key(root.relative_to(tasks).as_posix(), requested_version) in library.trashed:
             continue
+        if regression_fixture_id(spec_path, tasks):
+            continue
+        if requested_version:
+            if root.relative_to(tasks).as_posix() != query:
+                continue
+            spec_path = dict(versions(spec_path)).get(requested_version)
+            if spec_path is None:
+                continue
         brief_path = root / "00-brief.md"
         if not any(path.is_file() for path in (manifest_path, spec_path, brief_path)):
             continue
@@ -130,7 +141,7 @@ def handoff(query: str, tasks: Path = TASKS):
         names = [project_key, root.name, manifest.get("id"), title, spec_title, *ledger_names, *aliases]
         keys = {_name_key(name) for name in names if isinstance(name, str)} - {""}
         summary = {"title": title, "key": project_key, "status": manifest.get("status")}
-        candidate = (summary, root, manifest, spec, issues)
+        candidate = (summary, root, manifest, spec, issues, spec_path)
         if query.strip().replace("\\", "/") == project_key:
             exact = [candidate]
             break
@@ -147,16 +158,17 @@ def handoff(query: str, tasks: Path = TASKS):
             "matches": [summary for summary, *_ in matches],
         }
 
-    summary, root, manifest, spec, issues = matches[0]
+    summary, root, manifest, spec, issues, spec_path = matches[0]
+    base = summary["key"]
     paths = {}
     for name, relative in {
         "brief": "00-brief.md",
         "task": "task.json",
-        "spec": "project/spec.json",
+        "spec": spec_path,
         "intake": "02-work/intake.json",
         "references": "01-ref",
         "work": "02-work",
-        "delivery": "04-deliver",
+        "delivery": delivery_for(spec_path),
     }.items():
         path = root / relative
         paths[name] = str(path) if path.exists() else None
@@ -172,6 +184,9 @@ def handoff(query: str, tasks: Path = TASKS):
         "result": "found",
         "task": summary,
         "directory": str(root),
+        "currentVersion": requested_version or library.label(base),
+        "projectId": version_key(base, requested_version),
+        "versions": library.entries(base) if base in library.paths else [],
         "paths": paths,
         "project": project,
         "confirmedIntake": {

@@ -11,6 +11,44 @@
 
 默认 1920×1080、60 fps、H.264、无声，时间单位为秒。使用 `--codec h264_nvenc` 选择英伟达硬件编码。`--start 12 --duration 2` 对第 12 至 14 秒试渲。输出路径必须为 MP4，已有文件需要显式 `--replace`。FFmpeg 退出正常、分辨率、帧率、帧数、首帧核对后才会发布文件。
 
+## 品牌动效预设
+
+从奕尚 V04 提炼的四种镜头。每个镜头用一个 UTF-8 JSON 文件描述，可替换素材和节拍。先运行示例，在 `tasks/_cache/cinema-brand/` 查看横竖屏拼图、四份配置和程序生成的示例素材。示例不读取客户工程。重新运行会刷新示例文件，制作时请把所需配置和素材复制到任务的 `02-work/` 下再改。
+
+```powershell
+.venv/Scripts/python.exe -m scripts.cinema_brand_example
+.venv/Scripts/python.exe -m scripts.cinema_brand_example --portrait
+.venv/Scripts/python.exe -m scripts.cinema_brand_example --preset tasks/_cache/cinema-brand/roll.json
+.venv/Scripts/python.exe -m unittest tests.test_cinema tests.test_cinema_brand
+```
+
+`--preset` 可指向自己的 JSON，支持叠加 `--portrait`。命令按镜头时长抽取四帧，写入同一缓存目录的 `<配置名>-landscape.jpg` 或 `<配置名>-portrait.jpg`，保留输入文件。素材路径以 JSON 所在目录为起点，只能引用本目录和子目录。
+
+| effect | 素材 | 动作与调节 |
+| --- | --- | --- |
+| `metal` | `logo` | 从轮廓生成带倒角的立体标志，旋转后正面对镜头。透明 PNG 使用透明度，完全不透明的图用黑底亮色轮廓。 |
+| `roll` | `cards` | 三排海报交错加速，刹停后推近中排。`travel` 控制中排移动格数，默认 16。`land` 指定停在中心的海报，从 0 开始。 |
+| `pulse` | `music`，可选 `background` | 从音乐文件的 `audioStart` 秒开始，每 10 毫秒测量一次响度变化，用它驱动光环。`bpm` 单独控制镜头节拍，需手动设置。 |
+| `assemble` | `cards` 和 `logo` | 海报穿过镜头后聚成标志。`seed` 固定飞行轨迹，默认 442。`density` 控制网格密度，默认 120，可设 32 至 320。细笔画可提高密度。 |
+
+两种海报镜头均接收 1 至 128 张图片，按 `cardAspect`（宽除以高，默认 0.5）居中裁切。共用 `accent` 设置主色，`intensity` 调节运动强度，范围 0 至 1.5。镜头时长为 `beats × 60 / bpm` 秒，默认 8 拍、120 BPM，即 4 秒。例如，让第三张海报落在正中可用这份配置。
+
+```json
+{
+  "effect": "roll",
+  "cards": ["study0.png", "study1.png", "study2.png", "study3.png", "study4.png", "study5.png"],
+  "bpm": 120, "beats": 8, "travel": 16, "land": 2,
+  "cardAspect": 0.5, "accent": "#F9B23B", "intensity": 1
+}
+```
+
+### 剪辑与验收
+
+- 先找音乐重拍，再定镜头入点。把 `audioStart` 对到该入点在原曲中的位置。跳到镜头中段复查时，`--start` 按镜头内时间计，保留原来的 `audioStart`。声音提前结束时，剩余部分按静音处理。
+- 海报在镜头约 73% 处达到最高速度，约 86.5% 处停下。要把刹停卡在重拍上，从重拍往前数 `0.865 × 镜头时长`。高速段先试 `--samples 8 --shutter 0.32`，查看海报边缘、文字拖影和最后居中的作品。
+- 重组时先固定种子，在 75% 处看海报疏密，末帧核对标志方向、留白与细笔画。相同配置按绝对时间计算，补渲时可直接跳到目标位置。
+- 需要离线底片时，`motionforge cinema` 接收上述 JSON。`--duration` 只决定截取长度，完整镜头需填入计算出的秒数。输出为无声视频，放入任务的 `project/assets/` 后在 Studio Lite 合成。配乐和文案分轨保留，调整着色器参数需修改 JSON 并重新渲染。
+
 ## 镜头接口
 
 把场景与 GLSL 源文件放在任务的 `02-work/` 中。Python 场景提供 `setup(stage)`，返回接受绝对时间秒数的绘制函数。通过 `Path(__file__).resolve().parent` 定位同目录文件。按时间求值并固定随机种子，确保从任意入点渲染时姿态一致。

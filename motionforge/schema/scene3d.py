@@ -29,6 +29,7 @@ class Key3D(Pose):
 
 
 class Object3D(Pose):
+    anchorId: SceneID | None = None
     name: str = Field(min_length=1, max_length=100)
     kind: Literal["box", "sphere", "torus", "knot", "cylinder", "crystal", "particles", "glb"]
     model: Digest | None = None
@@ -90,3 +91,10 @@ class Scene3D(Record):
     camera: Camera
     lighting: Lighting
     objects: list[Object3D] = Field(max_length=100)
+
+    @model_validator(mode="after")
+    def unique_anchors(self):
+        ids = [obj.anchorId for obj in self.objects if obj.anchorId]
+        if len(ids) != len(set(ids)):
+            raise ValueError("Duplicate anchorId")
+        return self

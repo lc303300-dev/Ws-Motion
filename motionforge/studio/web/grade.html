@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Agent 调色台 · MotionForge</title>
+<link rel="stylesheet" href="/static/grade.css?v=5">
+</head>
+<body>
+<header>
+  <a id="back" href="/">‹　剪辑</a>
+  <strong><i></i>Agent 调色台</strong>
+  <span class="truncate" id="title"></span>
+  <span class="grow"></span>
+  <small id="state" role="status">载入中</small>
+  <button id="save" disabled>保存配方</button>
+  <button id="render" class="primary" disabled>生成新版本</button>
+</header>
+<p id="error" role="alert" hidden></p>
+<main hidden>
+  <section id="desk">
+    <nav>
+      <div class="modes">
+        <button data-view="wipe">划像</button>
+        <button data-view="grade">分区调色</button>
+        <button data-view="neural">神经渲染</button>
+        <button data-view="final" aria-pressed="true">精修</button>
+        <button data-view="skin">皮肤遮罩</button>
+      </div>
+      <span class="grow"></span>
+      <button id="axis-toggle" aria-expanded="true" aria-controls="axis" title="显示或收起镜头预览轴">镜头轴</button>
+      <button id="fit" title="点击切换画面放大">适应</button>
+      <button id="resetSplit" title="划像中线居中">居中</button>
+    </nav>
+    <div id="viewer">
+      <div id="screen" data-view="final">
+        <div id="pictures">
+          <img id="final" alt="精修">
+          <img id="left" alt="左侧对照">
+        </div>
+        <span class="tag" id="label"></span><span class="tag" id="right">精修</span>
+        <div id="divider"></div>
+        <input id="split" type="range" min="0" max="100" value="50" aria-label="划像位置">
+      </div>
+      <span id="loading">正在取帧</span>
+    </div>
+    <div class="transport">
+      <button id="prev" title="上一镜">‹</button>
+      <select id="shots" aria-label="选择镜头"></select>
+      <button id="next" title="下一镜">›</button>
+      <output id="tc"></output>
+      <input id="time" type="range" step="1" aria-label="镜头内逐帧定位">
+      <output id="source"></output>
+    </div>
+    <section id="axis" aria-label="镜头预览轴">
+      <div id="strip" role="group" aria-label="镜头缩略图" tabindex="0"></div>
+      <div id="overview">
+        <button id="locate" title="将当前镜头滚动到中央">定位当前</button>
+        <div id="ruler">
+          <div id="cuts"></div>
+          <div id="needle"></div>
+          <input id="all-time" type="range" step="1" aria-label="跨镜头定位">
+        </div>
+        <output id="length"></output>
+      </div>
+    </section>
+    <section id="meters">
+      <div id="scope">
+        <div class="line"><select id="meter" aria-label="精修示波器"><option>亮度波形</option><option>色度矢量</option></select><span class="unit">精修 · 10 bit</span></div>
+        <canvas width="720" height="180" aria-label="精修信号示波器"></canvas>
+      </div>
+      <div id="readings">
+        <div class="line"><b>信号对照</b><span class="unit">10 bit · Y′ / IRE</span></div>
+        <table><thead><tr><th>底片</th><th>暗部 1%</th><th>中位</th><th>高光 99.9%</th><th>≥100 占比</th></tr></thead><tbody></tbody></table>
+      </div>
+    </section>
+  </section>
+  <aside>
+    <div class="line"><b>神经渲染基准</b><span id="profile"></span></div>
+    <div class="note" id="params"></div>
+    <hr>
+    <div class="line"><b>精修配方</b><button id="auto">恢复建议值</button></div>
+    <div class="note" id="group"></div>
+    <div id="sliders"></div>
+    <div id="advice"></div>
+    <div class="line"><button id="revert">还原已保存</button><button id="copy">同步到同场景</button></div>
+    <hr>
+    <div class="line"><b>场景参考</b><select id="references" aria-label="参考片时间"></select></div>
+    <button id="openRef" title="放大参考帧"><img id="ref" alt="参考片画面"></button>
+    <div class="line"><label for="compare">划像左侧</label><select id="compare"><option value="0">分区调色</option><option value="1">神经渲染</option><option value="ref">参考画面</option></select></div>
+  </aside>
+</main>
+<dialog id="create"><form id="form">
+  <h2>生成精修版本</h2>
+  <p>将已保存配方应用到全片。保留当前基准和各条音轨。</p>
+  <input id="name" placeholder="新版本名称" required maxlength="48">
+  <div class="line"><button id="cancel" type="button">取消</button><button class="primary">开始渲染</button></div>
+</form></dialog>
+<dialog id="reference"><img alt="放大参考帧"><button id="close">关闭</button></dialog>
+<script type="module" src="/static/js/grade.js?v=5"></script>
+</body></html>

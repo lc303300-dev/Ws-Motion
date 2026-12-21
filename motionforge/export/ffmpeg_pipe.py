@@ -7,6 +7,7 @@ import tempfile
 import time
 import uuid
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, wait
+from fractions import Fraction
 from functools import lru_cache
 from multiprocessing.shared_memory import SharedMemory
 from pathlib import Path
@@ -29,10 +30,11 @@ _PROCESS_RENDERER = None
 _PROCESS_FRAMES = None
 
 
-def _process_worker_init(project_json, root, name):
+def _process_worker_init(project_json, root, name, enhanced=None):
     """Use the export's project snapshot, including any canvas override."""
     global _PROCESS_RENDERER, _PROCESS_FRAMES
     _PROCESS_RENDERER = Renderer(Project.model_validate_json(project_json), Path(root))
+    _PROCESS_RENDERER.enhanced = enhanced or {}
     _PROCESS_FRAMES = SharedMemory(name=name)
 
 
@@ -45,9 +47,10 @@ def _process_render_block(start, stop, offset, stride, alpha):
         offset += stride
 
 
-def _stream_local(project, root, pipe, stop, count, stride, alpha, check_cancel, progress):
+def _stream_local(project, root, pipe, stop, count, stride, alpha, check_cancel, progress, enhanced=None):
     """Render into one buffer while the other drains to the encoder."""
     with Renderer(project, root) as renderer, ThreadPoolExecutor(max_workers=1) as writer:
+        renderer.enhanced = enhanced or {}
         buffers = [bytearray(stride) for _ in range(min(stop, 2))]
         pending = None
         for index in range(stop):
@@ -66,7 +69,7 @@ def _stream_local(project, root, pipe, stop, count, stride, alpha, check_cancel,
                 progress(stop, count)
 
 
-def _stream_frames(project, root, pipe, count, workers, alpha, check_cancel, progress):
+def _stream_frames(project, root, pipe, count, workers, alpha, check_cancel, progress, enhanced=None):
     size = project.meta.renderCanvas
     stride = size.width * size.height * 4
     # Leave one block for the writer while all workers are busy. Bound live
@@ -85,12 +88,12 @@ def _stream_frames(project, root, pipe, count, workers, alpha, check_cancel, pro
         except OSError:
             pass  # Low memory or unavailable shared storage: stream one frame at a time.
     if shared is None:
-        _stream_local(project, root, pipe, count, count, stride, alpha, check_cancel, progress)
+        _stream_local(project, root, pipe, count, count, stride, alpha, check_cancel, progress, enhanced)
         return
 
     try:
         with ProcessPoolExecutor(max_workers=workers, initializer=_process_worker_init,
-                                 initargs=(project.model_dump_json(by_alias=True), str(root), shared.name)) as pool:
+                                 initargs=(project.model_dump_json(by_alias=True), str(root), shared.name, enhanced)) as pool:
             pending = {}
 
             first = min(24, count // 8) if os.name == "nt" and not per_frame_filters(project) else 0
@@ -106,7 +109,7 @@ def _stream_frames(project, root, pipe, count, workers, alpha, check_cancel, pro
             for start in range(first, min(count, first + slots * block), block):
                 submit(start)
             if first:
-                _stream_local(project, root, pipe, first, count, stride, alpha, check_cancel, progress)
+                _stream_local(project, root, pipe, first, count, stride, alpha, check_cancel, progress, enhanced)
             for start in range(first, count, block):
                 future, offset, stop = pending.pop(start)
                 if check_cancel is not None:
@@ -168,12 +171,11 @@ def encoder_options(ext, bitrate_mbps, threads=4, *, use_nvenc=None):
                     "-rc", "cbr", "-qp", "16", "-b:v", rate, "-maxrate", rate, "-bufsize", rate,
                     "-g", "100000", "-forced-idr", "0", "-no-scenecut", "1",
                     "-movflags", "+faststart"]
-        # -crf overrides -b:v in libx264, so a rate target alone cannot hold the plate:
-        # that branch also produced 0.45 Mbps on this project. Keep CRF for quality and
-        # additionally pin the VBV window to the requested rate.
+        # Let FFmpeg convert Mbps into x264's kbps and enable CBR filler on stills.
+        # CRF or an extra numeric vbv-maxrate would override the selected rate.
         return ["-vf", scale709 + "yuv420p", "-c:v", "libx264", "-preset", "veryfast",
                 "-threads:v", str(threads), "-b:v", rate, "-maxrate", rate, "-bufsize", rate,
-                "-crf", "16", "-x264-params", f"vbv-maxrate={bitrate_mbps:g}:vbv-bufsize={bitrate_mbps:g}",
+                "-x264-params", "nal-hrd=cbr",
                 "-g", "100000", "-sc_threshold", "0", "-movflags", "+faststart"]
     if ext == ".mov":
         return ["-vf", scale709 + "yuva444p10le", "-c:v", "prores_aw", "-threads:v", str(threads)]
@@ -215,6 +217,7 @@ def render_project(project: Project, root: Path, output: Path, *, bitrate_mbps=2
         raise ValueError(f"{ext} requires even render canvas dimensions ({odd} is odd); "
                          f"run `motionforge canvas <project> --write` to normalise the render canvas")
     fps = project.meta.fps
+    rate = Fraction(fps).limit_denominator(1000000)
     count = frame_count(project.meta.duration, fps)
     if count < 1:
         raise ValueError("duration has no output frames")
@@ -224,7 +227,7 @@ def render_project(project: Project, root: Path, output: Path, *, bitrate_mbps=2
     more_inputs, mix = audio_args(project.audio, project.assets, root, count / fps, ext)
     args = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-filter_threads", str(threads),
             "-filter_complex_threads", str(threads), "-f", "rawvideo", "-pixel_format", "bgra", "-video_size",
-            f"{width}x{height}", "-framerate", f"{fps:.12g}", "-i", "pipe:0", *more_inputs, "-map", "0:v:0",
+            f"{width}x{height}", "-framerate", str(rate), "-i", "pipe:0", *more_inputs, "-map", "0:v:0",
             *mix, *encoder_options(ext, bitrate_mbps, threads, use_nvenc=use_nvenc), "-colorspace", "bt709",
             "-color_primaries", "bt709", "-color_trc", "bt709", str(partial)]
     started = time.perf_counter()
@@ -241,7 +244,12 @@ def render_project(project: Project, root: Path, output: Path, *, bitrate_mbps=2
             # Keep Skia's native byte order all the way to FFmpeg's colour conversion.
             process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=log)
             try:
-                _stream_frames(project, root, process.stdin, count, render_workers, alpha, check_cancel, progress)
+                from motionforge.export.cut_fx import prepared
+                split = count // 2 if any(x.enabled and x.kind == "neural" for x in project.adjustments) else 0
+                before = (lambda i,n: progress(int(split*i/n),count)) if progress else None
+                after = (lambda i,n: progress(split+int((count-split)*i/n),count)) if progress and split else progress
+                with prepared(project, root, cancel=check_cancel, progress=before) as plates:
+                    _stream_frames(project, root, process.stdin, count, render_workers, alpha, check_cancel, after, plates)
                 process.stdin.close()
                 if check_cancel is None:
                     process.wait(timeout=180)

@@ -1,0 +1,299 @@
+"""Compile stable-ID timeline commands into one Studio undo transaction."""
+from copy import deepcopy
+from uuid import uuid4
+
+from motionforge.schema import Project
+from .cut_retime import crop_speed, mean, number, read_speed, snap, speed, timed
+from .state import apply_patch
+
+COMMANDS = {
+    "set": "target values", "copyGrade": "target from", "split": "target at id", "left": "target at", "right": "target at",
+    "delete": "target", "trim": "target start end", "move": "target start",
+    "roll": "target at", "reorder": "target to", "pack": "",
+    "speed": "target rate duration preset points lock", "replace": "target asset sourceIn inherit",
+    "append": "asset sourceIn sourceOut id", "insert": "asset sourceIn sourceOut start id",
+    "effect": "kind start end amount lut settings id enabled", "patch": "operations",
+}
+TRACKS = ("video", "caption", "graphic", "music", "sound", "lut", "neural")
+DEFAULT_AI = dict(passes=1, strength=1, tone=.15, structure=1, original=0, profile="b", style=0, flow="High")
+
+
+def track(kind, x):
+    if kind == "fx":
+        return x["kind"]
+    if kind == "audio":
+        return "music" if x["group"] == "BGM" else "sound"
+    if x["type"] == "video":
+        return "video"
+    if x["type"] == "text" and ("字幕" in (x.get("group") or "") or "caption" in (x.get("group") or "").lower()
+                                or x["id"].lower().startswith("caption")
+                                or (x["id"].lower().startswith("sub") and x["id"][3:4].isdigit())):
+        return "caption"
+    return "graphic"
+
+
+def rows(doc):
+    for kind, items in (("layer", doc["compositions"]["main"]["layers"]),
+                        ("audio", doc.get("audio", {}).get("tracks", [])), ("fx", doc.get("adjustments", []))):
+        for i, x in enumerate(items):
+            a = x.get("in", x.get("start", 0))
+            b = round(a+x["dur"], 9) if kind == "audio" else x.get("out") or x.get("end") or doc["meta"]["duration"]
+            yield {"key": kind+":"+x["id"], "track": track(kind, x), "start": a, "end": b,
+                   "index": i, "item": x}
+
+
+def select(doc, target=None):
+    available = list(rows(doc))
+    if target is None:
+        return available
+    if isinstance(target, dict):
+        unknown = target.keys()-{"track", "at", "before", "after", "search"}
+        if unknown or not target:
+            raise ValueError(f"选择器无效 {target}")
+        if "track" in target:
+            available = [r for r in available if r["track"] == target["track"]]
+        for key in ("at", "before", "after"):
+            if key in target:
+                t = number(target[key])
+                available = [r for r in available if (r["start"] <= t < r["end"] if key == "at" else
+                             r["end"] <= t if key == "before" else r["start"] >= t)]
+        if "search" in target:
+            term = target["search"].casefold()
+            available = [r for r in available if any(term in str(r["item"].get(k, "")).casefold()
+                         for k in ("name", "group", "text", "comment", "id", "assetId"))]
+        return available
+    keys = [target] if isinstance(target, str) else target
+    found = [r for r in available if r["key"] in keys]
+    if len(found) != len(keys):
+        raise ValueError("未找到目标，或存在重复 ID。请使用 layer:、audio: 或 fx: 前缀")
+    return found
+
+
+def merge(item, values):
+    for k, v in values.items():
+        if isinstance(v, dict) and isinstance(item.get(k), dict):
+            merge(item[k], v)
+        else:
+            item[k] = deepcopy(v)
+
+
+def shift_keys(value, delta):
+    if isinstance(value, list):
+        for v in value:
+            shift_keys(v, delta)
+    if isinstance(value, dict):
+        for k, v in value.items():
+            if k == "k" and isinstance(v, list):
+                for key in v:
+                    key["t"] = max(0, round(key["t"]+delta, 9))
+            else:
+                shift_keys(v, delta)
+
+
+def bounds(row, a, b, move=False):
+    item, origin = row["item"], row["start"]
+    if a < 0 or b <= a:
+        raise ValueError("片段区间无效")
+    if row["key"].startswith("fx:"):
+        item.update(start=a, end=b)
+    elif row["key"].startswith("audio:"):
+        length = round(b-a, 9)
+        item.update(start=a, dur=length)
+        if not move:
+            item.update(mediaStart=round(item.get("mediaStart", 0)+a-origin, 9),
+                        fadeIn=min(item.get("fadeIn", 0), length) if a == origin else 0,
+                        fadeOut=min(item.get("fadeOut", 0), length) if b == row["end"] else 0)
+    else:
+        if move:
+            shift_keys(item, a-origin)
+        elif row["track"] == "video":
+            if item.get("timeRemap"):
+                crop_speed(item, a, b)
+                return
+            source, points = read_speed(item)
+            item["mediaStart"] = round(source+(a-origin)*mean(points), 9)
+        item.update({"in": a, "out": b})
+
+
+def video_rows(doc):
+    return sorted((r for r in rows(doc) if r["track"] == "video" and r["item"].get("enabled", True)),
+                  key=lambda r: r["start"])
+
+
+def arrange(doc, edit):
+    videos = video_rows(doc)
+    cursor = 0
+    if edit["op"] == "reorder":
+        keys = [r["key"] for r in videos]
+        i, j = keys.index(edit["target"]), keys.index(edit["to"])
+        lo, hi = sorted((i, j))
+        videos = videos[lo:hi+1]
+        if any(a["end"] != b["start"] for a, b in zip(videos, videos[1:])):
+            raise ValueError("只能直接换序连续镜头")
+        cursor = videos[0]["start"]
+        videos.insert(j-lo, videos.pop(i-lo))
+    if not videos:
+        raise ValueError("没有可排列的主画面")
+    for r in videos:
+        end = round(cursor+r["end"]-r["start"], 9)
+        bounds(r, cursor, end, move=True)
+        cursor = end
+
+
+def asset_for(doc, key):
+    ids = [k for k, x in doc["assets"].items() if x["type"] == "video" and (k == key or x.get("sourceKey") == key)]
+    if not key or len(ids) != 1:
+        raise ValueError("请指定本版本中唯一的已登记视频素材 ID 或 sourceKey")
+    return ids[0]
+
+
+def change(doc, e):
+    op = e["op"]
+    if op not in COMMANDS or e.keys()-{"op", *COMMANDS[op].split()}:
+        raise ValueError(f"命令或字段不支持 {op}，可用字段 {COMMANDS.get(op)}")
+    meta = doc["meta"]
+    fps, duration = meta["fps"], meta["duration"]
+    main = doc["compositions"]["main"]
+    layers = main["layers"]
+    if op == "patch":
+        return apply_patch(doc, e["operations"])
+    if op in ("reorder", "pack"):
+        arrange(doc, e)
+        return doc
+    if op in ("insert", "append"):
+        asset_id = asset_for(doc, e["asset"])
+        source = number(e.get("sourceIn", 0))
+        length = int((number(e["sourceOut"])-source)*fps+1e-7)/fps
+        start = duration if op == "append" else snap(e["start"], fps)
+        end = round(start+length, 9)
+        if op == "append":
+            meta["duration"] = main["duration"] = end
+        layers.append({"id": e.get("id", uuid4().hex), "type": "video", "group": "新增镜头",
+                       "assetId": asset_id, "name": asset_id, "mediaStart": source, "fit": "cover",
+                       "in": start, "out": end})
+        return doc
+    if op == "effect":
+        item = {k: v for k, v in e.items() if k != "op"}
+        item.setdefault("id", uuid4().hex)
+        if item["kind"] == "neural":
+            item["settings"] = {**DEFAULT_AI, **item.get("settings", {})}
+        item["start"] = snap(item["start"], fps)
+        existing = doc.setdefault("adjustments", [])
+        next_start = min((x["start"] for x in existing if x["kind"] == item["kind"]
+                          and x["start"] > item["start"]), default=duration)
+        item["end"] = snap(item["end"], fps) if "end" in item else next_start
+        existing.append(item)
+        return doc
+    if e["target"] is None:
+        raise ValueError("编辑需要明确指定 target")
+    selected = select(doc, e["target"])
+    if not selected or (len(selected) > 1 and op not in ("set", "copyGrade", "delete", "left", "right", "split")):
+        raise ValueError("请选择有效目标，位移、变速、替换等操作每次指定一个片段")
+    if len(selected) > 1 and "id" in e:
+        raise ValueError("多选分割时请让系统分配新 ID")
+    if "at" in e:
+        at = snap(e["at"], fps)
+    changed = False
+    for row in reversed(selected):
+        x, i = row["item"], row["index"]
+        a, b = row["start"], row["end"]
+        kind = row["key"].split(":")[0]
+        items = layers if kind == "layer" else doc["audio"]["tracks"] if kind == "audio" else doc["adjustments"]
+        if op in ("speed", "replace", "roll", "copyGrade") and row["track"] != "video":
+            raise ValueError("操作需要视频层")
+        if op == "set":
+            if "id" in e["values"]:
+                raise ValueError("请保留稳定 ID")
+            merge(x, e["values"])
+        elif op == "copyGrade":
+            source, = select(doc, e["from"])
+            if source["track"] != "video":
+                raise ValueError("调色来源必须是单个视频片段")
+            x["grade"] = deepcopy(source["item"].get("grade") or {})
+        elif op == "delete":
+            items.pop(i)
+        elif op in ("split", "left", "right"):
+            if "at" not in e:
+                raise ValueError("请提供剪点 at")
+            if not a < at < b:
+                continue
+            if op == "split":
+                part = {**row, "item": deepcopy(x)}
+                part["item"]["id"] = e.get("id", ("caption-" if row["track"] == "caption" else "")+uuid4().hex)
+                bounds(part, at, b)
+                items.insert(i+1, part["item"])
+            bounds(row, at if op == "left" else a, b if op == "left" else at)
+        elif op == "trim":
+            bounds(row, snap(e.get("start", a), fps), snap(e.get("end", b), fps))
+        elif op == "move":
+            start = snap(e["start"], fps)
+            bounds(row, start, round(start+b-a, 9), move=True)
+        elif op == "roll":
+            other = next((v for v in video_rows(doc) if v["start"] == b), None)
+            if not other or "at" not in e:
+                raise ValueError("请指定前镜头和相邻剪点的新位置 at")
+            bounds(row, a, at)
+            bounds(other, at, other["end"])
+        elif op == "speed":
+            speed(x, e, fps, duration)
+        elif op == "replace":
+            x["assetId"] = asset_for(doc, e["asset"])
+            if not e.get("inherit", True):
+                for k in ("baseMatrix", "transform", "grade", "finishMix", "masks", "effects", "blend",
+                          "timeRemap", "loop", "playbackRate", "reverseTrim"):
+                    x.pop(k, None)
+                x["fit"] = "cover"
+            _, points = read_speed(x)
+            timed(x, a, b, number(e.get("sourceIn", 0)), points)
+        changed = True
+    if not changed:
+        raise ValueError("播放头未处于所选片段内部")
+    return doc
+
+
+def compile_edits(original, edits):
+    if not isinstance(edits, list) or not 1 <= len(edits) <= 128:
+        raise ValueError("需要 1–128 个剪辑操作")
+    doc = deepcopy(original)
+    for n, edit in enumerate(edits):
+        try:
+            doc = change(doc, edit)
+        except (ValueError, TypeError, KeyError, IndexError, AttributeError, ArithmeticError) as err:
+            raise ValueError(f"第 {n+1} 项剪辑失败 {err}") from err
+    Project.model_validate(doc)
+    before = {r["key"]: r for r in rows(original)}
+    after = {r["key"]: r for r in rows(doc)}
+    if len(after) != len(list(rows(doc))):
+        raise ValueError("重复的时间轴 ID")
+    touched = [k for k, r in after.items() if k not in before or r["item"] != before[k]["item"]]
+    removed = [k for k in before if k not in after]
+    for key in touched:
+        r = after[key]
+        x = r["item"]
+        if r["track"] == "neural" and x.get("enabled", True) and any(
+                v["start"] < r["end"] and v["end"] > r["start"]
+                and doc["assets"][v["item"]["assetId"]].get("neural") for v in video_rows(doc)):
+            raise ValueError("请使用原片版本，避免重复增强")
+        if r["end"] > doc["meta"]["duration"]+1e-7:
+            raise ValueError(f"{key} 超过序列末尾")
+        if r["track"] == "video" and not x.get("loop") and x.get("playbackRate", 1) > 0:
+            limit = doc["assets"][x["assetId"]].get("duration")
+            source = x.get("mediaStart", 0)
+            end = source + (r["end"]-r["start"])*x.get("playbackRate", 1)
+            if x.get("timeRemap"):
+                end = max(k["v"] for k in x["timeRemap"]["k"])
+            if limit is not None and end > limit+1e-7:
+                raise ValueError(f"{key} 原片余量不足")
+    if any(e["op"] in ("speed", "trim", "move", "roll", "insert", "reorder", "pack") for e in edits):
+        videos = video_rows(doc)
+        for a, b in zip(videos, videos[1:]):
+            if a["end"] > b["start"]+1e-7 and (a["key"] in touched or b["key"] in touched):
+                raise ValueError("主画面重叠，请先腾出空位或使用 roll、reorder")
+    operations = []
+    for k in sorted(original.keys() | doc.keys()):
+        if k not in doc:
+            operations.append(dict(op="remove", path="/"+k))
+        elif k not in original or doc[k] != original[k]:
+            operations.append(dict(op="add" if k not in original else "replace", path="/"+k, value=doc[k]))
+    return doc, operations, touched, removed
+

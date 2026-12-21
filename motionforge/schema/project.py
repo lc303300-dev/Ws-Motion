@@ -8,6 +8,7 @@ from typing import Annotated, Generic, Literal, TypeVar
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
 from motionforge.schema.scene3d import Scene3D, SceneID
+from motionforge.schema.finish_mix import Mix
 
 
 def validate_ease(value: str) -> str:
@@ -163,9 +164,20 @@ class NeuralReceipt(Model):
 class Asset(Model):
     type: Literal["video", "image", "audio"]
     src: Source
+    sourceKey: Annotated[str, Field(pattern=r"^[a-f0-9]{24}$")] | None = None
+    inputLut: Source | None = None
+    cameraSync: Source | None = None
     neural: NeuralReceipt | None = None
     fps: Positive | None = None
     duration: Positive | None = None
+
+    @model_validator(mode="after")
+    def camera_source(self):
+        if (self.sourceKey or self.inputLut) and self.type != "video":
+            raise ValueError("只有视频可登记原片或输入 LUT")
+        if self.cameraSync and self.type != "video":
+            raise ValueError("cameraSync requires a video asset")
+        return self
 
 
 class Transform(Model):
@@ -278,7 +290,30 @@ class SourceInk(Model):
     height: Positive
 
 
+class ClipGrade(Model):
+    exposure: float = Field(default=0, ge=-3, le=3)
+    contrast: float = Field(default=0, ge=-100, le=100)
+    saturation: float = Field(default=0, ge=-100, le=100)
+    temperature: float = Field(default=0, ge=-100, le=100)
+    tint: float = Field(default=0, ge=-100, le=100)
+    highlights: float = Field(default=0, ge=-100, le=100)
+    shadows: float = Field(default=0, ge=-100, le=100)
+
+
+class Adjustment(Model):
+    id: str
+    kind: Literal["lut", "neural"]
+    start: Time
+    end: Positive
+    enabled: bool = True
+    amount: Unit = 1
+    lut: Source | None = None
+    settings: NeuralSettings | None = None
+
+
 class Layer(Model):
+    grade: ClipGrade | None = None
+    finishMix: Mix | None = None
     id: str = Field(min_length=1)
     name: str = ""
     group: str | None = None
@@ -336,6 +371,8 @@ class Layer(Model):
 
     @model_validator(mode="after")
     def required_fields(self):
+        if (self.grade is not None or self.finishMix is not None) and self.type != "video":
+            raise ValueError("仅视频片段支持独立调色")
         if self.reverseTrim and (self.playbackRate >= 0 or self.type not in {"video", "precomp"}):
             raise ValueError("reverseTrim needs reverse playback")
         if self.positionedText and not self.preferFullFont and any(
@@ -404,10 +441,20 @@ class Project(Model):
     assets: dict[str, Asset] = Field(default_factory=dict)
     compositions: dict[str, Composition]
     audio: Audio = Field(default_factory=Audio)
+    adjustments: list[Adjustment] = Field(default_factory=list)
     aeOnlyHints: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def references(self):
+        if len({a.id for a in self.adjustments}) != len(self.adjustments):
+            raise ValueError("效果条 ID 重复")
+        ends = {}
+        for a in sorted(self.adjustments, key=lambda a: a.start):
+            if not ends.get(a.kind, 0) <= a.start < a.end <= self.meta.duration:
+                raise ValueError("同类效果条不能重叠或超出时间线")
+            if (a.kind == "lut") != bool(a.lut) or (a.kind == "neural") != bool(a.settings):
+                raise ValueError("效果条参数不完整")
+            ends[a.kind] = a.end
         if "main" not in self.compositions:
             raise ValueError("compositions.main is required")
         for key, asset in self.assets.items():

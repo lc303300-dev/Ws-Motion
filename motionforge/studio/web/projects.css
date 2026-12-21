@@ -1,0 +1,49 @@
+main { width: min(1540px, 92%); margin: 34px auto 48px; }
+.library-head, nav, .card-tools, .card-tools .minor { display: flex; align-items: center; gap: 10px; }
+.library-head { justify-content: space-between; flex-wrap: wrap; }
+h1 { margin: 0; font-size: 24px; font-weight: 650; }
+main svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.7;
+  stroke-linecap: round; stroke-linejoin: round; }
+.search-box { position: relative; width: min(300px, 100%); }
+.search-box svg { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: var(--muted); }
+#search { width: 100%; padding: 9px 12px 9px 36px; background: var(--well); border-radius: 8px; }
+nav { margin: 20px 0 18px; gap: 5px; }
+nav button { padding-inline: 16px; }
+nav [aria-pressed=true] { color: var(--accent); background: #233b40; border-color: #31535a; }
+#library { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 248px), 1fr)); gap: 20px; }
+.project-card {
+  position: relative; min-width: 0; border-radius: 11px; border: 1px solid var(--border);
+  background: var(--panel); transition: background .16s, border-color .16s;
+}
+.project-card:hover, .project-card:focus-within { background: #202933; border-color: #526471; }
+.project-card.editing { border-color: #487e78; }
+.project-link { display: block; text-decoration: none; color: inherit; border-radius: 10px; }
+.cover {
+  position: relative; isolation: isolate; aspect-ratio: 16/9; overflow: hidden; border-radius: 10px 10px 0 0;
+  background: linear-gradient(130deg, #25323f, #131b24); display: grid; place-items: center;
+}
+.cover img, .cover::before { position: absolute; inset: 0; width: 100%; height: 100%; }
+.cover img { object-fit: cover; opacity: 0; transition: opacity .14s; }
+.cover img.ready { opacity: 1; }
+.cover.portrait::before { content: ""; background: center/cover var(--backdrop); filter: blur(16px) brightness(.65); transform: scale(1.25); }
+.cover.portrait img { object-fit: contain; }
+.fallback { font-size: 12px; color: var(--muted); }
+.project-link strong { display: block; margin: 13px 14px 0; font-size: 15px; font-weight: 600;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.project-link:hover strong { color: var(--accent); }
+.current { pointer-events: none; position: absolute; top: 10px; left: 10px; padding: 4px 8px;
+  border-radius: 5px; background: #102828eb; color: var(--accent); font-size: 11px; }
+.current::before { content: ""; display: inline-block; width: 6px; height: 6px; background: currentColor;
+  margin-right: 6px; border-radius: 50%; vertical-align: 1px; }
+.card-tools { margin: 6px 10px 10px 14px; min-height: 29px; gap: 8px; }
+.card-tools .minor { gap: 6px; margin-right: auto; white-space: nowrap; }
+.card-tools .minor svg { width: 14px; height: 14px; }
+.card-tools select { min-width: 0; max-width: 64%; text-overflow: ellipsis; padding: 4px 6px; font-size: 12px; }
+.delete { display: grid; place-items: center; padding: 5px; color: var(--muted); }
+.delete:hover { color: var(--danger); background: #422830; }
+@media (max-width: 620px) {
+  main { margin-top: 20px; }
+  #library { gap: 14px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 205px), 1fr)); }
+  .search-box { width: 100%; }
+  .project-link strong { font-size: 14px; }
+}

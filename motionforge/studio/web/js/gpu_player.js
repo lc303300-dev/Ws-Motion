@@ -1,5 +1,6 @@
 import { computeHitBox, easeValue, evaluateComp, valueAt } from "./timeline_eval.js?v=2";
 import { projectId } from "./ws.js";
+import { colorSource } from "./cut-color.js?v=1";
 
 const DEFAULT_QUALITIES = {
   eighth: { scale: 0.125, maxEdge: 240 },
@@ -10,16 +11,63 @@ const DEFAULT_QUALITIES = {
 
 const MAX_VIDEO_ELEMENTS = 24;
 const MAX_SPRITE_CACHE = 400;
+const MAX_FRAME_HOLD_MS = 250;
+const VIDEO_DRIFT_SECONDS = 0.14;
 
 const canvasBlends = new Set(["normal", "multiply", "screen", "overlay", "darken", "lighten",
   "color-dodge", "color-burn", "hard-light", "soft-light", "difference", "exclusion", "hue",
   "saturation", "color", "luminosity"]);
+
+// Convert matching absolute polygons and colors to numeric tracks once. Reuse
+// valueAt for easing, hold frames, looping and local time in nested comps.
+const numericTracks = new WeakMap();
+function polygonTrack(path) {
+  if (numericTracks.has(path)) return numericTracks.get(path);
+  let count;
+  const k = [];
+  for (const key of path.k) {
+    const tokens = key.v.trim().split(/[\s,]+/);
+    if (tokens.at(-1) !== "Z" || tokens.length < 10 || tokens.length % 3 !== 1) return null;
+    const v = [];
+    for (let i = 0; i < tokens.length - 1; i += 3) {
+      if (tokens[i] !== (i ? "L" : "M")) return null;
+      const x = Number(tokens[i + 1]), y = Number(tokens[i + 2]);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+      v.push(x, y);
+    }
+    count ??= v.length;
+    if (count !== v.length) return null;
+    k.push({...key, v});
+  }
+  const track = {...path, k};
+  numericTracks.set(path, track);
+  return track;
+}
+
+function fillAt(fill, t) {
+  if (!fill?.k) return hexWithOpacity(fill);
+  if (!numericTracks.has(fill)) {
+    const k = fill.k.map(key => ({...key, v: (key.v.slice(1) + "ff").slice(0, 8)
+      .match(/../g).map(channel => parseInt(channel, 16))}));
+    numericTracks.set(fill, {...fill, k});
+  }
+  const [r,g,b,a] = valueAt(numericTracks.get(fill), t).map(v => Math.min(255, Math.max(0, Math.round(v))));
+  return "rgba(" + [r,g,b,a / 255].join(",") + ")";
+}
+
+function liveOverlay(layer) {
+  return (layer.type === "solid" || layer.type === "image") && layer.effects?.length &&
+    layer.effects.every(e => ["ramp", "tint"].includes(e.type) &&
+      Object.entries(e).every(([key, v]) => key === "opacity" || !v?.k));
+}
 
 export function precisionReason(spec) {
   for (const comp of Object.values(spec.compositions)) {
     for (const layer of comp.layers) {
       if (layer.enabled === false) continue;
       if (!canvasBlends.has(layer.blend ?? "normal")) return "特殊混合模式";
+      if (layer.masks?.some(m => m.path?.k && !polygonTrack(m.path))) return "复杂遮罩动画";
+      if (liveOverlay(layer) && !layer.shimmer && !layer.trim && !layer.textAnimator) continue;
       if (layer.effects?.length && (["solid", "precomp", "video"].includes(layer.type)
           || layer.trim || layer.textAnimator || layer.shimmer)) return "图层效果";
       if (layer.effects?.some(e => Object.values(e).some(v => Array.isArray(v?.k)))) return "动态效果";
@@ -28,7 +76,7 @@ export function precisionReason(spec) {
   return "";
 }
 
-function sourceTime(layer, t, duration, fps) {
+export function sourceTime(layer, t, duration, fps) {
   const rate = layer.playbackRate ?? 1;
   const end = Math.max(0, duration - 1 / fps);
   const start = layer.mediaStart || (rate < 0 ? end : 0);
@@ -269,9 +317,12 @@ export class GPUPlayer {
     });
   }
 
-  setProject(project) {
+  setProject(project, time = this.time) {
     const prevAssets = this.project?.assets;
+    this.time = time;
     this.project = project;
+    this.hasFrame = false;
+    this.holdSince = null;
     this.overrides.clear();
     if (prevAssets && project?.assets) {
       for (const [id, entry] of this.videos) {
@@ -448,9 +499,12 @@ export class GPUPlayer {
   _capturePoster(entry) {
     if (entry.posterBitmap || entry.seeking || entry.el.readyState < 2) return;
     if (entry.el.videoWidth <= 0 || entry.el.videoHeight <= 0) return;
+    const time = entry.el.currentTime;
     createImageBitmap(entry.el).then(bmp => {
-      if (!entry.posterBitmap && this.videos.has(entry.layerPath)) entry.posterBitmap = bmp;
-      else bmp.close();
+      if (!entry.posterBitmap && this.videos.get(entry.layerPath) === entry) {
+        entry.posterTime = time;
+        entry.posterBitmap = bmp;
+      } else bmp.close();
     }).catch(() => {});
   }
 
@@ -511,13 +565,16 @@ export class GPUPlayer {
       if (Number.isFinite(el.duration) && el.duration > 0) entry.duration = el.duration;
       if (entry.lastRequestedTime < 0 && !entry.seeking) {
         const target = entry.duration > 0 ? Math.min(entry.preseekTarget, Math.max(0, entry.duration - 0.001)) : entry.preseekTarget;
-        entry.seeking = true;
         entry.lastRequestedTime = target;
-        el.currentTime = target;
+        // Seeking to zero again can delay loadeddata and the first-frame poster.
+        if (Math.abs(el.currentTime - target) > 0.005) {
+          entry.seeking = true;
+          el.currentTime = target;
+        }
       }
     });
     el.addEventListener("loadeddata", () => {
-      if (!entry.seeking && entry.preseekTarget === 0) this._capturePoster(entry);
+      if (!entry.seeking) this._capturePoster(entry);
       this._scheduleRedraw();
     });
     el.addEventListener("seeked", () => {
@@ -553,13 +610,17 @@ export class GPUPlayer {
       if (el.playbackRate !== rate) el.playbackRate = rate;
       el.loop = !!layer.loop;
       if (el.paused) {
-        if (el.readyState >= 1 && Math.abs(el.currentTime - clamped) > 0.12 && !entry.seeking) {
+        const drift = Math.abs(el.currentTime - clamped);
+        // play() rewinds an ended element. Keep its final frame when the
+        // native clock finishes slightly ahead of the composition clock.
+        if (el.ended && !el.loop && drift <= VIDEO_DRIFT_SECONDS) return entry;
+        if (el.readyState >= 1 && drift > 0.12 && !entry.seeking) {
           entry.seeking = true;
           entry.lastRequestedTime = clamped;
           el.currentTime = clamped;
         }
         el.play().catch(() => {});
-      } else if (!entry.seeking && Math.abs(el.currentTime - clamped) > 0.14) {
+      } else if (!entry.seeking && Math.abs(el.currentTime - clamped) > VIDEO_DRIFT_SECONDS) {
         entry.seeking = true;
         entry.lastRequestedTime = clamped;
         el.currentTime = clamped;
@@ -591,7 +652,7 @@ export class GPUPlayer {
       if (layer.type === "image") {
         const url = this.project.assets[layer.assetId]?.url;
         if (url) this._loadImage(url);
-        if (layer.effects?.length) this._getSprite(compId, layer);
+        if (layer.effects?.length && !liveOverlay(layer)) this._getSprite(compId, layer);
       } else if (layer.type === "video") {
         const asset = this.project.assets[layer.assetId];
         if (asset) {
@@ -644,10 +705,17 @@ export class GPUPlayer {
     }
   }
 
-  _applyMasks(ctx, masks) {
+  _applyMasks(ctx, masks, t) {
     if (!masks?.length) return;
     for (const mask of masks) {
-      const p = this._path2d(mask.path);
+      let p;
+      if (mask.path.k) {
+        const points = valueAt(polygonTrack(mask.path), t);
+        p = new Path2D();
+        p.moveTo(points[0], points[1]);
+        for (let i = 2; i < points.length; i += 2) p.lineTo(points[i], points[i + 1]);
+        p.closePath();
+      } else p = this._path2d(mask.path);
       if (mask.inverted) {
         const inv = new Path2D("M -100000 -100000 H 100000 V 100000 H -100000 Z");
         inv.addPath(p);
@@ -704,7 +772,7 @@ export class GPUPlayer {
     const path = this._path2d(layer.path);
     const rule = layer.fillRule === "evenodd" ? "evenodd" : "nonzero";
     if (layer.fill) {
-      ctx.fillStyle = hexWithOpacity(layer.fill, 1);
+      ctx.fillStyle = fillAt(layer.fill, t);
       ctx.fill(path, rule);
     }
     const stroke = layer.stroke;
@@ -749,25 +817,26 @@ export class GPUPlayer {
     }
   }
 
-  _drawOverlayEffects(ctx, effects, width, height) {
+  _drawOverlayEffects(ctx, effects, width, height, t) {
     if (!effects?.length) return;
     for (const e of effects) {
+      const opacity = valueAt(e.opacity, t, 1);
       if (e.type === "tint") {
-        ctx.fillStyle = hexWithOpacity(e.color, e.opacity);
+        ctx.fillStyle = hexWithOpacity(e.color, opacity);
         ctx.fillRect(0, 0, width, height);
       } else if (e.type === "ramp") {
         const [x0, y0] = e.start || [0, 0];
         const [x1, y1] = e.end || [0, 100];
         const grad = ctx.createLinearGradient(x0, y0, x1, y1);
-        grad.addColorStop(0, hexWithOpacity(e.color, e.opacity));
-        grad.addColorStop(1, hexWithOpacity(e.color2, e.opacity));
+        grad.addColorStop(0, hexWithOpacity(e.color, opacity));
+        grad.addColorStop(1, hexWithOpacity(e.color2, opacity));
         ctx.fillStyle = grad;
         ctx.fillRect(0, 0, width, height);
       }
     }
   }
 
-  _boundsAndDrawer(compId, comp, state, t, playing, depth, width, height, activeVideos) {
+  _boundsAndDrawer(compId, comp, state, t, playing, depth, width, height, frame) {
     const layer = state.layer;
     const kind = layer.type;
 
@@ -777,7 +846,7 @@ export class GPUPlayer {
       return {
         bounds: [0, 0, w, h],
         draw: ctx => {
-          ctx.fillStyle = hexWithOpacity(layer.fill || "#FFFFFF", 1);
+          ctx.fillStyle = fillAt(layer.fill || "#FFFFFF", t);
           ctx.fillRect(0, 0, w, h);
         },
       };
@@ -792,10 +861,12 @@ export class GPUPlayer {
       const w = layer.width || (fit === "native" ? iw : comp.width);
       const h = layer.height || (fit === "native" ? ih : comp.height);
       const bounds = [0, 0, w, h];
-      if (layer.effects?.length) {
+      const pending = imgEntry && !imgEntry.bitmap && !imgEntry.failed;
+      if (layer.effects?.length && !liveOverlay(layer)) {
         const sprite = this._getSprite(compId, layer);
         return {
           bounds,
+          pending: pending && !sprite.bitmap,
           draw: ctx => {
             if (sprite.bitmap && sprite.bounds) {
               const [bl, bt, br, bb] = sprite.bounds;
@@ -808,6 +879,7 @@ export class GPUPlayer {
       }
       return {
         bounds,
+        pending,
         draw: ctx => {
           if (imgEntry?.bitmap) drawMedia(ctx, imgEntry.bitmap, imgEntry.width, imgEntry.height, w, h, fit);
         },
@@ -818,7 +890,7 @@ export class GPUPlayer {
       const asset = this.project.assets[layer.assetId];
       const fit = layer.fit || "cover";
       const pathKey = `${compId}/${layer.id}`;
-      activeVideos.add(pathKey);
+      frame.activeVideos.add(pathKey);
       const entry = asset ? this._syncVideo(pathKey, layer, asset, t, playing) : null;
       const ow = asset?.width || entry?.el.videoWidth || this.project.spec.meta.designCanvas.width;
       const oh = asset?.height || entry?.el.videoHeight || this.project.spec.meta.designCanvas.height;
@@ -826,14 +898,22 @@ export class GPUPlayer {
       const h = layer.height || (fit === "native" ? oh : comp.height);
       const hasTintOrRamp = layer.effects?.some(e => e.type === "tint" || e.type === "ramp");
       const filterStr = buildCssFilter(layer.effects);
+      const el = entry?.el;
+      const ready = el && el.readyState >= 2 && el.videoWidth && el.videoHeight;
+      let source = ready ? el : entry?.posterBitmap;
+      if (!ready && source && playing) {
+        const target = this._videoLocalTime(layer, asset, entry, t);
+        if (Math.abs(entry.posterTime - target) > VIDEO_DRIFT_SECONDS) source = null;
+      }
       return {
         bounds: [0, 0, w, h],
+        pending: el && !source && !el.error,
         draw: ctx => {
-          const source = entry && entry.el.readyState >= 2 ? entry.el : entry?.posterBitmap;
           if (!source) return;
           const sw = source === entry?.el ? source.videoWidth : source.width;
           const sh = source === entry?.el ? source.videoHeight : source.height;
           if (!sw || !sh) return;
+          if (compId === "main") source = colorSource(this, layer, t, source, sw, sh);
           if (hasTintOrRamp) {
             const scratch = this._scratch(depth, width, height);
             const sctx = scratch.ctx;
@@ -842,7 +922,7 @@ export class GPUPlayer {
             drawMedia(sctx, source, sw, sh, w, h, fit);
             sctx.filter = "none";
             sctx.globalCompositeOperation = "source-atop";
-            this._drawOverlayEffects(sctx, layer.effects, w, h);
+            this._drawOverlayEffects(sctx, layer.effects, w, h, t);
             ctx.save();
             ctx.setTransform(1, 0, 0, 1, 0, 0);
             ctx.drawImage(scratch.canvas, 0, 0);
@@ -960,6 +1040,9 @@ export class GPUPlayer {
 
     const sub = this.project.spec.compositions[layer.compId];
     const localTime = sourceTime(layer, t, sub.duration, this.project.spec.meta.fps);
+    const children = state.opacity > 0 && localTime < sub.duration
+      ? this._prepareComp(layer.compId, sub, localTime, null, playing, depth + 1, width, height, frame)
+      : [];
     return {
       bounds: [0, 0, sub.width, sub.height],
       draw: ctx => {
@@ -968,44 +1051,62 @@ export class GPUPlayer {
           ctx.rect(0, 0, sub.width, sub.height);
           ctx.clip();
         }
-        if (localTime < sub.duration) {
-          this._renderComp(ctx, layer.compId, sub, localTime, null, playing, depth + 1, width, height, activeVideos);
-        }
+        this._drawComp(ctx, children, depth + 1, width, height);
       },
     };
   }
 
-  _renderComp(ctx, compId, comp, t, boxes, playing, depth, width, height, activeVideos) {
+  // Sync media before clearing the visible canvas, including inside precomps.
+  _prepareComp(compId, comp, t, boxes, playing, depth, width, height, frame) {
     const states = evaluateComp(comp, t, compId === "main" ? this.overrides : null);
+    const draws = [];
     for (const state of states) {
       const layer = state.layer;
       if (layer.type === "null") continue;
       if (playing && state.opacity <= 0) continue;
 
-      const { bounds, draw } = this._boundsAndDrawer(compId, comp, state, t, playing, depth, width, height, activeVideos);
+      const { bounds, draw, pending } = this._boundsAndDrawer(compId, comp, state, t, playing, depth, width, height, frame);
       if (boxes && bounds) boxes.push(computeHitBox(state, bounds, compId));
       if (state.opacity <= 0) continue;
+      if (pending) frame.pending = true;
+      draws.push({ state, draw, t, bounds });
+    }
+    return draws;
+  }
 
+  _drawComp(ctx, draws, depth, width, height) {
+    for (const { state, draw, t, bounds } of draws) {
+      const layer = state.layer;
       const blend = layer.blend ?? "normal";
-      const needsScratch = blend !== "normal" || (state.opacity < 0.999999 && (
+      const overlay = liveOverlay(layer);
+      const needsScratch = overlay || blend !== "normal" || (state.opacity < 0.999999 && (
         layer.type === "precomp" || (layer.type === "shape" && layer.fill && layer.stroke)
       ));
 
       ctx.save();
       ctx.transform(...state.matrix);
-      this._applyMasks(ctx, layer.masks);
+      this._applyMasks(ctx, layer.masks, t);
+      // Match Skia's mipmapped minification for stills and glyphs. The default
+      // bilinear sampler can skip thin strokes at reduced preview resolutions.
+      const filterStill = layer.type === "image" || layer.type === "text";
 
       if (needsScratch) {
         const scratch = this._scratch(depth, width, height, this.compositeStack);
         scratch.ctx.setTransform(ctx.getTransform());
         scratch.ctx.save();
+        if (filterStill) scratch.ctx.imageSmoothingQuality = "medium";
         draw(scratch.ctx);
+        if (overlay) {
+          scratch.ctx.globalCompositeOperation = "source-atop";
+          this._drawOverlayEffects(scratch.ctx, layer.effects, bounds[2], bounds[3], t);
+        }
         scratch.ctx.restore();
         ctx.setTransform(1, 0, 0, 1, 0, 0);
         if (blend !== "normal") ctx.globalCompositeOperation = blend;
         ctx.globalAlpha *= state.opacity;
         ctx.drawImage(scratch.canvas, 0, 0);
       } else {
+        if (filterStill) ctx.imageSmoothingQuality = "medium";
         ctx.globalAlpha *= state.opacity;
         draw(ctx);
       }
@@ -1018,14 +1119,26 @@ export class GPUPlayer {
     this.time = t;
     const t0 = performance.now();
     const { width, height, scale } = this._canvasSize(this.quality);
+    const meta = this.project.spec.meta;
+    const comp = this.project.spec.compositions.main;
+    const boxes = playing ? null : [];
+    const frame = { activeVideos: new Set(), pending: false };
+    const draws = this._prepareComp("main", comp, t, boxes, playing, 0, width, height, frame);
+    this._pauseInactiveVideos(frame.activeVideos);
+    // Keep the last complete frame through a short decode delay. The playback
+    // clock keeps running, and a stalled asset must not freeze the whole shot.
+    if (playing && frame.pending && this.hasFrame) {
+      this.holdSince ??= t0;
+      if (t0 - this.holdSince < MAX_FRAME_HOLD_MS) return null;
+    } else {
+      this.holdSince = null;
+    }
     if (this.canvas.width !== width || this.canvas.height !== height) {
       this.canvas.width = width;
       this.canvas.height = height;
     }
 
     const ctx = this.ctx;
-    const meta = this.project.spec.meta;
-    const comp = this.project.spec.compositions.main;
     const factor = Math.min(width / comp.width, height / comp.height);
     const offsetX = (width - comp.width * factor) / 2;
     const offsetY = (height - comp.height * factor) / 2;
@@ -1039,14 +1152,12 @@ export class GPUPlayer {
       ctx.fillRect(0, 0, width, height);
     }
 
-    const boxes = playing ? null : [];
-    const activeVideos = new Set();
     ctx.save();
     ctx.translate(offsetX, offsetY);
     ctx.scale(factor, factor);
-    this._renderComp(ctx, "main", comp, t, boxes, playing, 0, width, height, activeVideos);
+    this._drawComp(ctx, draws, 0, width, height);
     ctx.restore();
-    this._pauseInactiveVideos(activeVideos);
+    this.hasFrame = true;
 
     const renderMs = Number((performance.now() - t0).toFixed(2));
     const metadata = {
@@ -1065,9 +1176,9 @@ export class GPUPlayer {
     return metadata;
   }
 
-  seek(t) {
+  seek(t, settled = true) {
     this.stop({ keepFrame: true });
-    this._warmupWindow(t, 2.0);
+    if (settled) this._warmupWindow(t, 2.0);
     return this.renderFrame(t, { playing: false });
   }
 
@@ -1139,7 +1250,7 @@ export class GPUPlayer {
     this.audioSources = [];
   }
 
-  play(fromTime) {
+  play(fromTime, audioProject=this.project) {
     if (!this.project) return;
     this.stop({ keepFrame: true });
     const fps = this.project.spec.meta.fps;
@@ -1181,20 +1292,19 @@ export class GPUPlayer {
         }
         const frameIndex = Math.min(session.lastFrame, Math.floor(nowTime * fps));
         if (frameIndex !== session.lastFrameIndex) {
-          session.lastFrameIndex = frameIndex;
-          this.renderFrame(frameIndex / fps, { playing: true });
+          if (this.renderFrame(frameIndex / fps, { playing: true })) session.lastFrameIndex = frameIndex;
         }
         session.raf = requestAnimationFrame(tick);
       };
       session.raf = requestAnimationFrame(tick);
     };
 
-    const hasAudio = this.project.spec.audio?.tracks?.some(track => track.enabled !== false);
+    const hasAudio = audioProject.spec.audio?.tracks?.some(track => track.enabled !== false);
     if (!hasAudio) {
       startLoop([]);
     } else {
       this.onStatus?.("准备音轨…");
-      void this._prepareAudio(this.project).then(startLoop);
+      void this._prepareAudio(audioProject).then(startLoop);
     }
   }
 

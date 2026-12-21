@@ -11,7 +11,8 @@ from pathlib import Path
 from motionforge.core.canvas import LONG_EDGE, plan as canvas_plan
 from motionforge.export.ffmpeg_pipe import render_project
 from motionforge.export.verify import verify
-from motionforge.io import is_golden_fixture, project_delivery_directory
+from motionforge.versions import (REGRESSION_TASKS, Library, create_version, delivery_for, regression_fixture_id,
+                                  split_key, task_projects, version_key, version_name, versions)
 from motionforge.renderer.skia_engine import Renderer
 from motionforge.schema import load_project
 
@@ -40,7 +41,7 @@ def render_command(args):
     warnings = Renderer(project, path.parent).registry.warnings()
     if warnings:
         print(json.dumps({"fontWarnings": warnings}, ensure_ascii=False), file=sys.stderr)
-    output = args.output or (project_delivery_directory(path.parent) / f"motion.{args.format or 'mp4'}")
+    output = args.output or (delivery_for(path) / f"motion.{args.format or 'mp4'}")
     if args.format and output.suffix.lower() != f".{args.format}":
         raise ValueError("output extension does not match --format")
     report(render_project(project, path.parent, output, bitrate_mbps=args.bitrate))
@@ -175,9 +176,25 @@ def validate_project(location: Path):
     from motionforge.core.font_registry import FontRegistry
     from motionforge.schema.project import resolve_asset
 
+    from motionforge.core.cut_color import original, read_cube, cube_path
+    for fx in project.adjustments:
+        if fx.lut:
+            read_cube(*cube_path(path.parent, fx.lut))
     for key, asset in project.assets.items():
         try:
-            resolve_asset(path.parent, asset.src)
+            if asset.sourceKey:
+                original(path.parent, asset)
+            if asset.inputLut:
+                read_cube(*cube_path(path.parent, asset.inputLut))
+            movie = resolve_asset(path.parent, asset.src)
+            if asset.cameraSync:
+                import av
+                from motionforge.core.camera_sync import Capture
+                sidecar = resolve_asset(path.parent, asset.cameraSync)
+                with av.open(str(movie)) as media:
+                    stream = media.streams.video[0]
+                    Capture.load(sidecar, movie, stream.width, stream.height,
+                                 float(stream.average_rate), stream.frames)
         except (OSError, ValueError) as error:
             raise ValueError(f"assets.{key}.src ({path.parent / asset.src}): {error}") from error
     for key in {obj.model for scene in project.scenes3d.values() for obj in scene.objects if obj.model}:
@@ -216,6 +233,42 @@ def validate_command(args):
     summary = validate_project(args.project)
     report(summary)
     return int(not summary["valid"])
+
+
+def cut_command(args):
+    from motionforge.studio.cut_agent import execute
+    raw = args.request
+    if args.file:
+        raw = sys.stdin.read() if args.file == "-" else Path(args.file).read_text(encoding="utf-8-sig")
+    request = json.loads(raw) if raw is not None else {}
+    if not isinstance(request, dict):
+        raise ValueError("请提供 JSON 请求对象")
+    if args.at is not None:
+        if request.get("action", "inspect") != "inspect":
+            raise ValueError("--at 用于查看播放头，其他操作请在请求中指定 at")
+        request["target"] = {"at": args.at}
+    report(execute(args.project, request, args.port))
+
+
+def interview_command(args):
+    from motionforge.export.interview import audit
+
+    if (args.install_new or args.neural_layer is not None) and not args.jianying:
+        raise ValueError("--install-new 和 --neural-layer 只能与 --jianying 同时使用")
+    path = spec_path(args.project)
+    summary = validate_project(path)
+    if not summary["valid"] or summary["fontWarnings"]:
+        report(summary)
+        return 1
+    check = audit(path, args.review)
+    if check["ok"] and args.jianying:
+        from motionforge.export.jianying import create_draft, install_new
+
+        check["draft"] = create_draft(path, neural_percent=args.neural_layer)
+        if args.install_new:
+            check["installed"] = str(install_new(Path(check["draft"]["folder"]), args.install_new))
+    report(check)
+    return int(not check["ok"])
 
 
 def canvas_command(args):
@@ -266,6 +319,11 @@ def verify_command(args):
 
 
 def export_ae_command(args):
+    if args.direct:
+        from motionforge.ae.direct import export_direct
+        path = spec_path(args.project)
+        report(export_direct(load_project(path), path.parent, progress=lambda *_: None, delivery=delivery_for(path)))
+        return 0
     from motionforge.ae.runner import build_project
 
     result = build_project(spec_path(args.project), inspect=args.verify, compile_only=args.compile_only,
@@ -338,7 +396,7 @@ def _wait_health(port, timeout=6.0, process=None, previous_pid=None):
 
 
 def resolve_studio_target(project=None, *, for_test=False):
-    from motionforge.studio.server import TASKS, task_projects
+    from motionforge.studio.server import TASKS
 
     projects_map = task_projects(TASKS)
     if project is None or str(project).strip() == "":
@@ -351,17 +409,23 @@ def resolve_studio_target(project=None, *, for_test=False):
             target = projects_map[default_key]
         else:
             target = (TASKS / "_template/project/spec.json").resolve()
-    elif str(project).casefold() == "golden":
-        target = TASKS / "golden/project/spec.json"
-    elif isinstance(project, str) and project in projects_map:
-        target = projects_map[project]
+    elif str(project).casefold() in REGRESSION_TASKS:
+        target = TASKS / str(project).casefold() / "project/spec.json"
+    elif isinstance(project, str) and split_key(project)[0] in projects_map:
+        base, name = split_key(project)
+        target = dict(versions(projects_map[base])).get(name)
+        if target is None:
+            raise ValueError("找不到指定版本。")
     else:
         target = spec_path(Path(project)).resolve()
-    if is_golden_fixture(target, TASKS):
+    fixture = regression_fixture_id(target, TASKS)
+    if fixture:
         if not for_test:
-            raise ValueError("黄金样例仅供 Agent 回归测试，不能在 Studio 中打开。")
-        return target, "golden", TASKS
-    project_id = next((k for k, v in projects_map.items() if v == target), ".")
+            raise ValueError("仓库验收样例仅供回归测试，不能在 Studio 中打开。")
+        return target, fixture, TASKS
+    name = version_name(target)
+    main = target.with_name("spec.json") if name else target
+    project_id = next((version_key(k, name) for k, v in projects_map.items() if v == main), ".")
     return target, project_id, TASKS
 
 
@@ -419,6 +483,13 @@ def ensure_studio(project=None, *, port: int = 8765, replace: bool = False, open
     from motionforge.studio.server import studio_signature
 
     target, project_id, tasks_dir = resolve_studio_target(project)
+    if project_id != ".":
+        catalog = Library(tasks_dir, task_projects(tasks_dir))
+        if project_id in catalog.trashed:
+            if project:
+                raise ValueError("该版本已删除，请先在 Studio 的「已删除」中恢复。")
+            project_id = catalog.roots[split_key(project_id)[0]]
+            target = catalog.paths[project_id]
     if not 1 <= port <= 65535:
         raise RuntimeError(f"Studio Lite 端口须在 1–65535 之间：{port}")
     try:
@@ -511,6 +582,8 @@ def studio_command(args):
 
     def trigger_restart():
         holder["restart"] = True
+        # Open editor tabs may keep a streaming preview connection during a restart.
+        holder["server"].config.timeout_graceful_shutdown = 6
         trigger_shutdown()
 
     app = create_app(target, shutdown=trigger_shutdown, restart=trigger_restart)
@@ -560,6 +633,92 @@ def inspire_command(args):
     return 0
 
 
+def score_command(args):
+    from motionforge.importers.score import receive
+    report(receive(args.package, spec_path(args.project), with_cues=args.cues))
+
+
+def grade_command(args):
+    from motionforge.grading import workflow
+
+    spec, key, _ = resolve_studio_target(args.project)
+    if key == ".":
+        raise ValueError("请选择任务目录中的工程。")
+    if args.resume and not args.apply:
+        raise ValueError("--resume requires --apply and a camera plan")
+    if args.workbench or args.develop or args.compare_grade or args.neural_master or args.refine_grade:
+        from motionforge.grading import bench
+        if args.times or args.scenes or args.face_model or args.encoder:
+            raise ValueError("Workbench uses the camera plan and locked plate format")
+        if args.neural_master:
+            report(bench.prepare(spec, args.neural_master.resolve()))
+        elif args.workbench:
+            report(bench.plan(spec, args.workbench.resolve()))
+        elif args.compare_grade:
+            report(bench.compare_versions(spec, args.compare_grade.resolve()))
+        elif args.refine_grade:
+            report(bench.refine(spec, args.refine_grade.resolve()))
+        else:
+            report(bench.develop(spec, args.develop.resolve()))
+    elif args.finish:
+        from motionforge.grading import finish
+        if args.times or args.face_model or args.scenes or args.encoder:
+            raise ValueError("Camera finishing uses the source mappings and models in the manifest")
+        report(finish.plan(spec, args.finish.resolve()))
+    elif args.apply or args.audit:
+        if args.times or args.face_model or args.scenes:
+            raise ValueError("Apply and audit use the sampling and faces saved in the plan")
+        if args.audit:
+            result = workflow.audit(spec, args.audit.resolve())
+            report(result)
+            return 2 if result["violations"] else 0
+        else:
+            from motionforge.schema import read_spec
+            from motionforge.grading import finish
+            if read_spec(args.apply).get("schema") == finish.SCHEMA:
+                if args.encoder:
+                    raise ValueError("Camera finishing requires HEVC Main10 NVENC")
+                result = finish.apply(spec, args.apply.resolve(), args.resume.resolve() if args.resume else None)
+                report(result)
+                return 2 if result["failed"] else 0
+            if args.resume:
+                raise ValueError("--resume requires a camera plan")
+            report(workflow.apply(spec, args.apply.resolve(), args.encoder or "libx264"))
+    else:
+        report(workflow.plan(spec, args.reference.resolve(), args.times, args.face_model, args.scenes))
+    return 0
+
+
+def music_command(args):
+    from motionforge.importers.music import generate
+    report(generate(args.task, args.prompt, model=args.model, wait=args.wait))
+
+
+def dreamina_guides_command(args):
+    """Read live workspace instructions separately from renderable shot text."""
+    from motionforge.importers.dreamina_prompt import AGENT_TEMPLATE
+
+    root = Path(__file__).resolve().parents[1] / "knowledge" / "guides"
+    guides = []
+    for name in dict.fromkeys(["prompts", *args.sections]):
+        path = root / f"dreamina-{name}.md"
+        body = path.read_text(encoding="utf-8-sig")
+        if not body.startswith(AGENT_TEMPLATE) or not body[len(AGENT_TEMPLATE):].strip():
+            raise ValueError(f"请检查 Agent 模板标记和正文 {path}")
+        guides.append(body)
+    print("\n".join(guides))
+    return 0
+
+
+def dreamina_prompt_command(args):
+    from motionforge.importers.dreamina_prompt import MarkdownPrompt, video_prompt
+
+    source = args.source.read_text(encoding="utf-8-sig")
+    prompt = MarkdownPrompt(source) if args.source.suffix.lower() == ".md" else json.loads(source)
+    print(video_prompt(prompt, duration=args.duration, sound_effects=not args.silent))
+    return 0
+
+
 def backgrounds_command(args):
     from motionforge.importers.video_backgrounds import run_pipeline
 
@@ -570,6 +729,25 @@ def backgrounds_command(args):
     return 0
 
 
+
+
+def version_command(args):
+    from urllib.parse import quote
+
+    path, key, tasks = resolve_studio_target(args.project)
+    if key == ".":
+        raise ValueError("请选择任务目录中的工程。")
+    base, _ = split_key(key)
+    library = Library(tasks, task_projects(tasks))
+    if key in library.trashed:
+        raise ValueError("该版本已删除，请先在 Studio 的「已删除」中恢复。")
+    if args.create is not None:
+        library.check_name(base, args.create)
+        path = create_version(path, args.create)
+        key = version_key(base, args.create)
+    report({"projectId": key, "path": str(path), "delivery": str(delivery_for(path)), "url": "http://127.0.0.1:8765/?project=" + quote(key, safe=""),
+            "versions": library.entries(base)})
+    return 0
 
 
 def handoff_command(args):
@@ -595,9 +773,20 @@ def parser():
     commands = app.add_subparsers(dest="command", required=True)
     from motionforge.cinema import add_command
     add_command(commands)
+    from motionforge.studio.local_apps import live_command
+    live = commands.add_parser("live", help="Run WsMusic Live commands with on-demand Windows tray startup")
+    live.add_argument("operation", choices=("ensure", "status", "plan", "verify", "browse", "inspect",
+                                            "build", "start", "stop", "mix", "parameter"))
+    live.add_argument("options", nargs=argparse.REMAINDER)
+    live.set_defaults(handler=live_command)
     blender = commands.add_parser("blender", help="Run native Blender and receive completed footage (optional)")
     blender.set_defaults(handler=blender_command)
     actions = blender.add_subparsers(dest="action", required=True)
+    cast = actions.add_parser("cast", help="Prepare rigged MakeHuman actors and SOMA motion")
+    cast.add_argument("operation", choices=("setup", "status", "motion", "build", "audit"))
+    cast.add_argument("--library", type=Path, default=Path("tasks/_cache/blender-cast"))
+    cast.add_argument("--work", type=Path, help="New output directory for motion, build or audit")
+    cast.add_argument("--source", type=Path, help="Local .blend for audit, JSON plan for build or motion")
     fab = actions.add_parser("fab", help="Find, acquire owned files, or stage Quixel assets from Fab")
     fab.add_argument("operation", choices=["index", "search", "stage", "login", "cloud", "files", "fetch"])
     fab.add_argument("query", nargs="?", help="Keywords, listing UUID for files/fetch, or package key for stage")
@@ -690,6 +879,11 @@ def parser():
     three.add_argument("--software", action="store_true", help="Force SwiftShader software rendering")
     three.add_argument("--replace", action="store_true", help="Replace an existing output after validation")
     three.set_defaults(handler=render_three_command)
+    version = commands.add_parser("version", help="List named edits or create one without duplicating assets")
+    version.add_argument("project", help="Task ID, version ID or spec path")
+    version.add_argument("--create", help="New version name")
+    version.set_defaults(handler=version_command)
+
     resume = commands.add_parser("handoff", help="Find a task by project name and read its handoff context")
     resume.add_argument("project", help="Project name, alias, or task ID")
     resume.set_defaults(handler=handoff_command)
@@ -702,6 +896,24 @@ def parser():
     validate = commands.add_parser("validate", help="Validate the schema and font coverage")
     validate.add_argument("project", type=Path)
     validate.set_defaults(handler=validate_command)
+    cut = commands.add_parser("cut", help="Agent timeline inspection, edits, monitoring and undo without a browser")
+    cut.add_argument("project", help="Task, explicit version ID or spec path")
+    cut.add_argument("--port", type=int, default=8765)
+    cut.add_argument("--at", type=float, help="Inspect a timeline position in seconds")
+    payload = cut.add_mutually_exclusive_group()
+    payload.add_argument("--file", help="UTF-8 JSON request file or - for stdin")
+    payload.add_argument("--request", help='Inline request, e.g. {"action":"describe"}')
+    cut.set_defaults(handler=cut_command)
+    interview = commands.add_parser("interview", help="Check a locked interview cut and optionally create a local Jianying draft")
+    interview.add_argument("project", type=Path)
+    interview.add_argument("--review", type=Path, help="Script checklist (default: 02-work/interview.json)")
+    interview.add_argument("--jianying", action="store_true",
+                           help="Stage finished shots on one picture track, with separate graphics, captions and audio")
+    interview.add_argument("--neural-layer", type=float, metavar="PERCENT",
+                            help="Experimental A/B only: split graded and neural plates into tracks, with 0-100 opacity")
+    interview.add_argument("--install-new", type=Path, metavar="LIBRARY",
+                           help="Also add one new draft to this existing local library, never replace")
+    interview.set_defaults(handler=interview_command)
     canvas = commands.add_parser("canvas", help="Report or rewrite render canvases to the standard long edge")
     canvas.add_argument("paths", type=Path, nargs="+")
     canvas.add_argument("--long-edge", type=int, default=LONG_EDGE,
@@ -737,6 +949,7 @@ def parser():
     ae = commands.add_parser("export-ae", help="Compile and build the native After Effects project")
     ae.add_argument("project", type=Path)
     mode = ae.add_mutually_exclusive_group()
+    mode.add_argument("--direct", action="store_true", help="Write and read back AEP in Python without launching AE")
     mode.add_argument("--verify", action="store_true", help="Render the saved queue and compare eight frames")
     mode.add_argument("--compile-only", action="store_true", help="Write the manifest and collected assets")
     ae.add_argument("--support-files", type=Path)
@@ -778,6 +991,50 @@ def parser():
     inspire.add_argument("--dynamic", action="store_true", help="Only return cases with a playable OpenMotion demo")
     inspire.add_argument("--json", type=Path, help="Save the shortlist to a task's working directory")
     inspire.set_defaults(handler=inspire_command)
+
+    score = commands.add_parser("score", help="Receive a verified local music mix")
+    accept = score.add_subparsers(dest="action", required=True).add_parser("receive")
+    accept.add_argument("package", type=Path, help="Directory with manifest.json and master WAV")
+    accept.add_argument("--project", type=Path, required=True, help="Project directory or spec.json")
+    accept.add_argument("--cues", action="store_true", help="Return verified cues without changing animation")
+    accept.set_defaults(handler=score_command)
+
+    grade = commands.add_parser("grade", help="Match SDR video to a reference or apply a reviewed plan")
+    grade.add_argument("project", help="Task, version ID or spec path")
+    mode = grade.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--workbench", type=Path, help="Pair neural plates with a camera plan for interactive finishing")
+    mode.add_argument("--neural-master", type=Path, help="Create single-pass 10-bit neural plates from a graded copy and open a workbench plan")
+    mode.add_argument("--develop", type=Path, help="Render a workbench plan into a separate named copy")
+    mode.add_argument("--compare-grade", type=Path, help="Audit grade, neural and finished plates on identical samples")
+    mode.add_argument("--refine-grade", type=Path, help="Revise workbench lighting after three-way review")
+    mode.add_argument("--reference", type=Path, help="BT.709 reference video")
+    mode.add_argument("--finish", type=Path, help="Analyse a Sony camera-original grading manifest")
+    grade.add_argument("--resume", type=Path, help="Recheck and reuse unchanged clips from a failed camera report")
+    mode.add_argument("--apply", type=Path, help="Grading plan for this named version")
+    mode.add_argument("--audit", type=Path, help="Compare another grade of the same edit against a captured plan")
+    grade.add_argument("--scenes", type=Path, help="JSON mapping asset groups to reference times")
+    grade.add_argument("--times", nargs="+", type=float, help="Reference times in seconds")
+    grade.add_argument("--face-model", type=Path, help="Local YuNet ONNX model")
+    grade.add_argument("--encoder", choices=("libx264", "h264_nvenc"), help="SDR apply only (default libx264)")
+    grade.set_defaults(handler=grade_command)
+
+    music = commands.add_parser("music", help="Generate approved instrumental BGM via Atlas Cloud Suno")
+    music.add_argument("task", type=Path, help="Task directory containing 02-work/intake.json")
+    music.add_argument("--prompt", required=True)
+    music.add_argument("--model", help="Override the default Suno Chirp model")
+    music.add_argument("--wait", type=int, default=600, help="Polling budget in seconds")
+    music.set_defaults(handler=music_command)
+
+    guides = commands.add_parser("dreamina-guides", help="只读即梦提示词总则和适用分册，仅供 Agent 阅读")
+    guides.add_argument("sections", nargs="+", choices=("ad", "drama", "pickup"),
+                        help="广告实景 ad、人物戏 drama、补拍 pickup，可组合")
+    guides.set_defaults(handler=dreamina_guides_command)
+
+    prompt = commands.add_parser("dreamina-prompt", help="本地预览即梦镜头提示词，不上传或生成视频")
+    prompt.add_argument("source", type=Path, help="单镜头 Markdown 手稿或 JSON 对象")
+    prompt.add_argument("--duration", type=float, help="校验单镜头时长（秒）")
+    prompt.add_argument("--silent", action="store_true", help="省略音效并使用静音备注")
+    prompt.set_defaults(handler=dreamina_prompt_command)
 
     backgrounds = commands.add_parser("backgrounds", help="Apply confirmed local or Dreamina artboard backgrounds")
     backgrounds.add_argument("projects", type=Path, help="Directory containing the extracted pNN projects")

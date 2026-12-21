@@ -1,3 +1,4 @@
+import {sample,header} from "./three-sync.js";
 import * as T from "three";
 import { api, projectId } from "./ws.js?v=7";
 import { Stage, poseAt } from "./three-render.js";
@@ -8,7 +9,7 @@ const names = {box:"圆角方块",sphere:"球体",torus:"圆环",knot:"扭结",c
 const camera = () => ({yaw:12,pitch:12,distance:5.7,fov:36,orbit:0,target:[0,0,0],keys:[]});
 const lighting = () => ({direction:-40,strength:3,environment:1,color:"#ffead2",exposure:1});
 const make = (kind,props={}) => ({kind,name:names[kind] || "模型",color:"#65b5bf",position:[0,0,0],
-  rotation:[0,0,0],spin:[0,30,0],scale:1,metalness:.72,roughness:.24,visible:true,override:false,keys:[],clip:-1,...props});
+  rotation:[0,0,0],spin:[0,30,0],scale:1,metalness:.72,roughness:.24,visible:true,override:false,keys:[],clip:-1,...props,anchorId:props.anchorId || crypto.randomUUID()});
 function preset(name) {
   if (name==="empty") return [];
   if (name==="studio") return [
@@ -293,7 +294,7 @@ async function bake() {
     const done=await new Promise((resolve,reject)=>{
       const ws=socket=new WebSocket((location.protocol==="https:"?"wss://":"ws://")+location.host+"/ws/three"+query);
       let plan;
-      ws.onopen=()=>ws.send(JSON.stringify({scene:id,revision:doc.revision}));
+      ws.onopen=()=>ws.send(JSON.stringify({scene:id,revision:doc.revision,sync:1}));
       ws.onclose=()=>reject(Error("烘焙连接已关闭，重新打开场景可检查入轨结果"));
       ws.onerror=()=>reject(Error("无法连接三维编码服务"));
       $("cancel").onclick=()=>{reject(Error("已取消烘焙"));ws.close();};
@@ -311,6 +312,10 @@ async function bake() {
           status(plan.dlss5Status+" · ProRes 4444 · "+n+" / "+plan.frames+" 帧");
           if (n===plan.frames) { $("cancel").disabled=true;return; }
           const rgba=await stage.draw(scene,n/plan.fps,plan.width,plan.height,true);
+          if (plan.sync===1) {
+            const anchors=new Map(stage.nodes.filter(n=>n.obj.visible).map(n=>[n.obj.anchorId,n.group]));
+            ws.send(header(n,sample(stage.camera,anchors,plan)));
+          }
           for (let p=0;p<rgba.length;p+=plan.chunk) {
             if (ws.readyState!==WebSocket.OPEN) return;
             ws.send(rgba.subarray(p,p+plan.chunk));

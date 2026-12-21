@@ -79,8 +79,9 @@ export class ViewportSocket {
   }
 }
 
-export async function api(path, data) {
-  const response = await fetch(`/api/${path}${projectQuery}`, data === undefined ? { cache: "no-store" } : {
+export async function api(path, data, project = projectId) {
+  const query = project === null ? "" : `?${new URLSearchParams({ project })}`;
+  const response = await fetch(`/api/${path}${query}`, data === undefined ? { cache: "no-store" } : {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data),
   });
   return readResponse(response);

@@ -10,6 +10,7 @@ import tempfile
 import time
 
 import av
+from PIL import Image
 
 from motionforge.core.animation import source_time
 from motionforge.schema.project import resolve_asset
@@ -35,6 +36,8 @@ def preset(settings):
 
 
 def run(cmd, stop, cwd):
+    if stop.is_set():
+        raise RuntimeError("已取消")
     # Read both pipes while the process is alive. Avoid inherited console windows.
     with subprocess.Popen([str(arg) for arg in cmd], cwd=cwd, stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", errors="replace",
@@ -42,7 +45,7 @@ def run(cmd, stop, cwd):
         deadline = time.monotonic()+21600
         while True:
             try:
-                out, err = proc.communicate(timeout=.35)
+                out, err = proc.communicate(timeout=.1)
                 break
             except subprocess.TimeoutExpired:
                 if stop.is_set() or time.monotonic() > deadline:
@@ -96,34 +99,79 @@ def check_plan(plan, w, h, fps):
         raise ValueError("VE 的执行计划包含其他效果或改变了画幅、帧率，已停止")
 
 
+# Studio serializes GPU jobs. Keep only the latest live input, and always
+# revalidate source timing and contents for clip and full renders.
+_live_info = None
+_live_input = None
+
+
+def live_info(src, cli, stop):
+    global _live_info
+    def signature(path):
+        st = path.stat()
+        return path, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino
+    key = signature(src), signature(cli)
+    cached = _live_info
+    if cached and cached[0] == key:
+        return cached[1]
+    info = inspect(src, stop), digest(src), digest(cli)
+    _live_info = key, info
+    return info
+
+
+def live_pair(source, enhanced, path):
+    """Stack the exact input and lossless output without two video transcodes."""
+    with av.open(str(source)) as before, av.open(str(enhanced)) as after:
+        left = next(before.decode(video=0)).to_image()
+        right = next(after.decode(video=0)).to_image()
+    if left.size != right.size:
+        raise ValueError("对比帧尺寸不一致")
+    pair = Image.new("RGB", (left.width * 2, left.height))
+    pair.paste(left)
+    pair.paste(right, (left.width, 0))
+    pair.save(path, compress_level=1)
+
+
 def process(root, source_id, asset, layer, req, stop, stage):
+    global _live_input
     cli = executable()
     src = resolve_asset(root, asset.src)
-    settings = req.settings
+    # Live pairs are always unmixed. The original slider runs on the canvas.
+    live = req.mode == "live"
+    settings = req.settings.model_copy(update={"original": 0.0}) if live else req.settings
     root = root.resolve()
     cache = (root/".cache/neural").resolve()
     dest = (root/"assets/neural").resolve()
     if any(not folder.is_relative_to(root) for folder in (cache, dest)):
         raise ValueError("输出必须在工程内")
     stage("检查原片")
-    w, h, fps, frames, alpha = inspect(src, stop)
+    if live:
+        info, source_hash, cli_hash = live_info(src, cli, stop)
+    else:
+        info, source_hash, cli_hash = inspect(src, stop), digest(src), digest(cli)
+    w, h, fps, frames, alpha = info
     pos = source_time(layer, max(layer.start, req.time), frames/float(fps), float(fps))
     at = min(frames-1, max(0, math.floor(pos*fps+1e-6)))
-    count = min(frames, 1 if req.mode == "frame" else round(3*fps))
+    count = min(frames, 1 if live or req.mode == "frame" else round(3*fps))
     first = min(at, frames-count)
     full = req.mode == "full"
     start, total = (0, frames) if full else (first, count)
-    key = hashlib.sha256(json.dumps([1, digest(src), digest(cli), source_id, settings.model_dump(),
+    key = hashlib.sha256(json.dumps([1, source_hash, cli_hash, source_id, settings.model_dump(),
                                      req.mode, start, total], sort_keys=True).encode("utf-8")).hexdigest()
-    for folder in (cache, dest):
-        folder.mkdir(parents=True, exist_ok=True)
-    directory = dest/key if full else cache/key
+    cache.mkdir(parents=True, exist_ok=True)
+    if full:
+        dest.mkdir(parents=True, exist_ok=True)
+    directory = dest/key if full else cache/("live" if live else key)
     if directory.is_symlink() or directory.resolve().parent != directory.parent:
         raise ValueError("无效的增强路径")
     directory.mkdir(exist_ok=True)
     plate = directory/("render.mov" if alpha and full else "render.mp4")
-    compare = cache/f"{key}-{first}.mp4"
-    cached = plate.exists()
+    compare = directory/f"{key}.png" if live else cache/f"{key}-{first}.mp4"
+    cached = compare.is_file() if live else plate.exists()
+    data = dict(cached=cached, frames=total, fps=float(fps), width=w, height=h,
+                start=first/float(fps), duration=count/float(fps))
+    if live and cached:
+        return data, compare
     with tempfile.TemporaryDirectory(dir=cache) as work:
         tmp = Path(work)
         def call(*cmd):
@@ -136,8 +184,14 @@ def process(root, source_id, asset, layer, req, stop, stage):
             source = tmp/"in.mp4"
             # Trim by frame index, independently of a container's nonzero start PTS.
             trim = f"trim=start_frame={start}:end_frame={start+total},setpts=N/({fps}*TB)"
-            ff("-i", src, "-vf", trim, "-an", "-r", fps, "-pix_fmt", "yuv420p", "-c:v", "libx264",
-               "-preset", "veryfast", "-crf", "0", source)
+            prepared = _live_input if live else None
+            if prepared and prepared[0] == (source_hash, start):
+                source.write_bytes(prepared[1])
+            else:
+                ff("-i", src, "-vf", trim, "-an", "-r", fps, "-pix_fmt", "yuv420p", "-c:v", "libx264",
+                   "-preset", "veryfast", "-crf", "0", source)
+                if live:
+                    _live_input = (source_hash, start), source.read_bytes()
             config = tmp/"nr.json"
             config.write_text(json.dumps(preset(settings)), encoding="utf-8")
             nr = tmp/"nr.mkv"
@@ -149,9 +203,21 @@ def process(root, source_id, asset, layer, req, stop, stage):
             result = json.loads(call(*cmd))
             if not result.get("ok") or result.get("completed") != 1 or not nr.is_file():
                 raise RuntimeError("VE 没有生成完整视频")
-            stage("检查增强帧并混合原片")
+            stage("检查单帧对比" if live else "检查增强帧并混合原片")
             if inspect(nr, stop)[:4] != (w,h,fps,total):
                 raise RuntimeError("神经渲染结果的尺寸、帧率或帧数不一致")
+            if live:
+                sample = tmp/"pair.png"
+                live_pair(source, nr, sample)
+                sample.replace(compare)
+                others = (f for f in directory.glob("*.png") if f != compare and len(f.stem) == 64
+                          and all(c in "0123456789abcdef" for c in f.stem))
+                for old in sorted(others, key=lambda f: f.stat().st_mtime_ns, reverse=True)[23:]:
+                    try:
+                        old.unlink(missing_ok=True)
+                    except PermissionError:
+                        pass  # A previous preview is still being served.
+                return data, compare
             pending = tmp/plate.name
             # Rebuild timestamps from the source rate to avoid Matroska's millisecond rounding.
             fmt = "format=gbrp10le,settb=AVTB,setpts=N/("+str(fps)+"*TB)"
@@ -179,10 +245,13 @@ def process(root, source_id, asset, layer, req, stop, stage):
             ff("-i",src,"-i",plate,"-filter_complex",graph,"-map","[p]","-an","-r",fps,
                "-c:v","libx264","-preset","veryfast","-crf","15","-movflags","+faststart",sample)
             sample.replace(compare)
-    data = dict(cached=cached, frames=total, fps=float(fps), width=w, height=h,
-                start=first/float(fps), duration=count/float(fps))
     if full:
         video = dict(type="video", src=plate.relative_to(root).as_posix(), fps=float(fps),
                      duration=frames/float(fps), neural=dict(sourceId=source_id,settings=settings.model_dump()))
+        if asset.cameraSync:
+            from motionforge.core.camera_sync import Capture, publish
+            capture = Capture.load(resolve_asset(root, asset.cameraSync), src, w,h,float(fps),frames)
+            sidecar = publish(plate,dict(width=w,height=h,fps=float(fps)),capture.samples)
+            video["cameraSync"] = sidecar.relative_to(root).as_posix()
         data.update(assetId=("three-" if source_id.startswith("three-") else "")+"nr-"+key, asset=video)
     return data, compare

@@ -161,6 +161,12 @@ class TestThreeStudio(unittest.TestCase):
         entry = json.loads((c.output/main["file"]).read_text(encoding="utf-8"))["layers"][0]
         self.assertEqual(entry["t"],"video")
         self.assertTrue(entry["straightAlpha"])
+        self.assertEqual(manifest["cameraSync"],1)
+        snapshot = c.output/entry["cameraSync"]
+        self.assertEqual(snapshot.read_bytes(),(self.spec.parent/p.assets[layer.assetId].cameraSync).read_bytes())
+        samples = json.loads(snapshot.read_text(encoding="utf-8"))["samples"]
+        self.assertEqual([s["frame"] for s in samples],list(range(8)))
+        self.assertEqual(samples[0]["data"]["points"][0]["id"],next(iter(p.scenes3d.values())).objects[0].anchorId)
         self.assertEqual((c.output/entry["src"]).read_bytes(),path.read_bytes())
         self.bake()
         self.assertIn("缓存命中", self.status())
@@ -182,7 +188,8 @@ class TestThreeStudio(unittest.TestCase):
         self.assertEqual(updated.id,layer.id)
         self.assertNotEqual(updated.assetId,layer.assetId)
         self.js("document.querySelector('#back').click()")
-        self.wait(lambda: self.js("!!document.querySelector('#three-link')?.href.includes('project=demo')"))
+        self.wait(lambda: self.js("!!document.querySelector('#reference-link')?.href.includes('project=demo')"))
+        self.assertFalse(self.js("!!document.querySelector('#three-link')"))
 
     def test_glb_and_camera(self):
         path = self.root / "example.glb"

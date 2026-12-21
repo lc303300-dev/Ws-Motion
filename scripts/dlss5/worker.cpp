@@ -31,7 +31,8 @@ void check(bool b, const char *label) {
 }
 int wmain(int argc, wchar_t **argv) {
   const bool passes = argc == 6 && wcscmp(argv[5], L"--passes-v1") == 0;
-  if (argc != 5 && !passes)
+  const bool preview = argc == 7 && wcscmp(argv[5], L"--preview-v1") == 0;
+  if (argc != 5 && !passes && !preview)
     fail("args");
   _setmode(_fileno(stdin), _O_BINARY);
   _setmode(_fileno(stdout), _O_BINARY);
@@ -39,6 +40,16 @@ int wmain(int argc, wchar_t **argv) {
   const UINT w = _wtoi(argv[2]), h = _wtoi(argv[3]), n = _wtoi(argv[4]);
   if (w < 64 || h < 64 || w > 4096 || h > 4096 || !n)
     fail("size");
+  // Studio owns one input/output RGBA surface plus full-resolution RG32F motion.
+  // A request and its reply form the fence for reusing the shared mapping.
+  BYTE *shared = nullptr;
+  if (preview) {
+    HANDLE mapping = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, argv[6]);
+    if (!mapping) fail("preview mapping");
+    shared = static_cast<BYTE *>(MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, size_t(w)*h*12));
+    CloseHandle(mapping);
+    if (!shared) fail("preview view");
+  }
   ComPtr<IDXGIFactory6> factory;
   ck(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
   ComPtr<IDXGIAdapter1> adapter;
@@ -149,6 +160,18 @@ int wmain(int argc, wchar_t **argv) {
       cmd->CopyTextureRegion(&a, 0, 0, 0, &b, nullptr);
   };
   for (UINT i = 0; i < n; i++) {
+    bool reset = i == 0;
+    if (preview) {
+      struct Request { UINT reset, preset, style; float intensity, tone, structure; } request;
+      if (fread(&request, sizeof(request), 1, stdin) != 1) return 0;
+      reset |= request.reset != 0;
+      opts.render_preset = request.preset;
+      opts.style = request.style;
+      opts.intensity = request.intensity;
+      opts.local_tone_strength = request.tone;
+      opts.local_structure_strength = request.structure;
+      api::SetOptions(opts);
+    }
     if (i) {
       ck(alloc->Reset());
       ck(cmd->Reset(alloc.Get(), nullptr));
@@ -159,7 +182,11 @@ int wmain(int argc, wchar_t **argv) {
       const size_t pitch = p.fp.Footprint.RowPitch;
       if (zero)
         memset(data, 0, pitch * (h - 1) + p.row);
-      else if (pitch == p.row) {
+      else if (preview) {
+        const BYTE *input = shared + (&p == &motion ? size_t(w)*h*4 : 0);
+        for (UINT y = 0; y < h; y++)
+          memcpy(data + y*pitch, input + y*p.row, p.row);
+      } else if (pitch == p.row) {
         if (fread(data, p.row, h, stdin) != h)
           fail("frame");
       } else {
@@ -188,7 +215,7 @@ int wmain(int argc, wchar_t **argv) {
     sub.motion = motion.image.Get();
     sub.width = w;
     sub.height = h;
-    sub.reset = i == 0;
+    sub.reset = reset;
     sub.output_state = uav;
     sub.depth_inverted = true;
     if (!api::Evaluate(sub))
@@ -206,10 +233,13 @@ int wmain(int argc, wchar_t **argv) {
     char *data;
     ck(out.buffer->Map(0, nullptr, (void **)&data));
     for (UINT y = 0; y < h; y++) {
-      if (fwrite(data + size_t(y) * out.fp.Footprint.RowPitch, 1, out.row, stdout) != out.row)
+      if (preview)
+        memcpy(shared + size_t(y)*out.row, data + size_t(y)*out.fp.Footprint.RowPitch, out.row);
+      else if (fwrite(data + size_t(y) * out.fp.Footprint.RowPitch, 1, out.row, stdout) != out.row)
         fail("write");
     }
     out.buffer->Unmap(0, nullptr);
+    if (preview && putchar(1) == EOF) fail("preview reply");
     if (fflush(stdout))
       fail("flush");
   }

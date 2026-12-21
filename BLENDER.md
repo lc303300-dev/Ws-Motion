@@ -2,6 +2,26 @@
 
 Blender 独立负责场景、动画、模拟、渲染与合成。WsMotion 按原顺序转发命令行参数，记录进程结果，按需验收视频和入轨。制作阶段无需 Studio、浏览器、MCP、Three.js 场景或 `spec.json`。同一台机器可继续使用已配置的 Blender 扩展、外部渲染器和自定义脚本。实际可用能力由该版本、设备、扩展及它们对后台运行的支持决定。
 
+## 镜头做到什么程度
+
+按用户指定的用途看原片。成片级参考用于判断交付品质，节奏或局部参考只约束相应部分。复原镜头同时用照片、图纸与文字考证内容。具体见[制作决策、试验与验收](knowledge/guides/blender/reconstruction.md)。同类镜头并排看画面，再用连续片段判断运动。把新镜头接在参考片的同类镜头旁，最明显的品质落差在哪里？由这个答案决定下一次试验。下方命令提供工具，执行成功只说明对应技术检查通过。
+
+**所有场景先保留材质本身的属性。** 导入、简化和换灯时优先保留原有反射、粗糙度、法线、凹凸和透光等信息。按材质和实际干湿、磨损情况补缺项，避免整场呈现相同的纯漫射质感。定图时从主机位和侧面核对高光、倒影、表面起伏与暗部层次。见[场景材质的保留与核验](knowledge/guides/blender/lookdev.md#场景材质的保留与核验)。
+
+## 如何选用当前能力
+
+写实环境先查[场景方法与古代渔村取件](knowledge/guides/blender/realistic-scenes.md)、[本机素材索引](knowledge/guides/blender/local-assets.md)和[十项插件实操](knowledge/guides/blender/plugin-cookbook.md)。其中记录了门窗避让、散布、叶色与白斑排查，另有旧建筑做旧、体积光及水面驱动的实测脚本。
+
+从镜头中最影响成败的问题查起。下面列的是本版工具实例，新工具和项目已有方法同样可以采用。在仓库根目录用 `python -m motionforge blender --help` 了解当前封装，结合本机 Blender 的实际功能、扩展和任务资产判断可行性。命令列表只覆盖封装过的能力。旧任务里某项工具不可用的记录可能已经过时。
+
+| 当前疑问 | 可从哪里开始 |
+| --- | --- |
+| 近景为什么像临时模型？ | 结合[造型](knowledge/guides/blender/modeling.md)和[材质灯光](knowledge/guides/blender/lookdev.md)找出轮廓、表面或光照的主要差距。需要现成资产时核对项目与本机素材，见下文 Fab 示例 |
+| 空间与动作是否可信？ | [摄影与动作](knowledge/guides/blender/camera.md)、[程序化与模拟](knowledge/guides/blender/procedural.md)、[参考测量与长任务](knowledge/guides/blender/workflow.md)。有可靠空间数据时再考虑地理工具 |
+| 试做是否值得扩展到全片？ | 直接对照参考与实际输出，结合下文的检查与复验定位原因。[经验记录](knowledge/guides/blender/lessons.md)说明哪些判断可以迁移、哪些只适用于当时的镜头 |
+
+更新工具时把用法、版本差异和适用条件留在对应章节。维护技能时优先保留可跨项目复用的判断方法。接手者应能从项目记录中分清曾经试过的、实际采用的和仍待验证的做法。
+
 ## 可选依赖
 
 [长任务与参考测量指南](knowledge/guides/blender/workflow.md) 提供 `workflow` 中断接续、质量检查、`match` 摄影机反推与多视角测量示例，以及摄影灯光、人物标点跟踪、骨骼关键帧和人群工具用法。测量、读取任务状态与视频标点跟踪均可在未安装 Blender 的机器上执行。
@@ -14,6 +34,10 @@ $py = ".venv/Scripts/python.exe"
 ```
 
 自检在 Blender 自带的 Python 中查询版本、Cycles 设备及内置编码能力，同时报告宿主机的 FFmpeg 和 ffprobe。无需在 MotionForge 的 Python 环境安装 bpy，也无需启用常驻服务。
+
+## 本机 Blender 资产的按需导入
+
+对 `D:\C4D_Ku\Blender` 中的 Tiny Texture 和 Classic Mountain，见[原生导入、修复和实渲核对](knowledge/guides/blender/native-packs.md)。优先从工作区的打包副本追加指定材质或山体。三维场景选光参阅[写实场景的选光与复现](knowledge/guides/blender/lookdev.md)。这些素材与工具均为可选项。
 
 ## Fab 与 Quixel Megascans
 

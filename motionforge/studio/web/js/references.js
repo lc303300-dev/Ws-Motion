@@ -45,8 +45,8 @@ function selectMode(next) {
   } else {
     pauseDemo();
     if (!movie.hasAttribute("src")) {
-      movie.src = current.preview.original;
-      previewStatus("正在加载参考原片…");
+      movie.src = current.preview.playback || current.preview.original;
+      previewStatus(current.preview.playback ? "正在准备兼容预览…" : "正在加载参考原片…");
     } else if (movie.error) {
       previewStatus("原片暂时无法加载。", true);
     }
@@ -70,7 +70,11 @@ for (const name of ["loadeddata", "playing"]) {
 }
 movie.addEventListener("waiting", () => { if (mode === "movie") previewStatus("正在缓冲原片…"); });
 movie.addEventListener("error", () => {
-  if (mode === "movie" && movie.hasAttribute("src")) previewStatus("原片暂时无法加载。", true);
+  if (mode !== "movie" || !movie.hasAttribute("src")) return;
+  if (current.preview.playback && movie.getAttribute("src") === current.preview.playback) {
+    movie.src = current.preview.original;
+    previewStatus("正在尝试直接加载原片…");
+  } else previewStatus("原片暂时无法加载。", true);
 });
 $("movie-mode").addEventListener("click", () => selectMode("movie"));
 $("demo-mode").addEventListener("click", () => selectMode("demo"));
@@ -168,7 +172,7 @@ async function search(query) {
     }
     $("case-status").textContent = data.matches.length
       ? `${data.matches.length} 个 OpenMotion 案例`
-      : (items.length ? "" : "没有找到匹配案例。");
+      : (items.length ? items.length + " 个项目参考视频" : "没有找到匹配案例。");
     const buttons = items.map(item => {
       const button = document.createElement("button");
       button.type = "button";

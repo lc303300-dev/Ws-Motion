@@ -213,6 +213,10 @@ def command(args):
     if args.action == "doctor":
         report(doctor())
         return 0
+    if args.action == "cast":
+        from motionforge.blender.cast import command as cast_command
+        report(cast_command(args))
+        return 0
     if args.action == "fab":
         from motionforge.blender.fab import command as fab_command
         report(fab_command(args))

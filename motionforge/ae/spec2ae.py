@@ -18,6 +18,7 @@ import skia
 from PIL import Image
 
 from motionforge.ae.precomp import restructure_for_ae
+from motionforge.core.camera_sync import Capture
 from motionforge.core.easing import ease_parts
 from motionforge.core.font_registry import FontRegistry, font_info, installed_fonts
 from motionforge.core.animation import animation_end, components, needs_sampling, tracks
@@ -215,6 +216,7 @@ class Compiler:
         self.notes = [*self.project.aeOnlyHints, *restructure_notes]
         self.fonts = {}
         self.media = {}
+        self.camera_sync = False
         self.layer_progress = None
         self._sprite_renderer = None
         self._bake_run = uuid.uuid4().hex
@@ -259,6 +261,16 @@ class Compiler:
                             (video.duration or 0) / 1_000_000)
                 info.update(nw=stream.width, nh=stream.height, sourceFps=float(stream.average_rate or asset.fps or 30),
                             sourceDuration=duration)
+                if asset.cameraSync:
+                    path = resolve_asset(self.root, asset.cameraSync)
+                    capture = Capture.load(path, src, stream.width, stream.height, info["sourceFps"], stream.frames)
+                    if not 1 <= capture.fps <= 99:
+                        raise ValueError("AE camera sync requires 1–99 fps")
+                    snapshot = self.output / "assets" / path.name
+                    shutil.copyfile(path, snapshot)
+                    info["cameraSync"] = snapshot.relative_to(self.output).as_posix()
+                    info["straightAlpha"] = True
+                    self.camera_sync = True
         self.media[asset_id] = info
         return info
 
@@ -356,6 +368,8 @@ class Compiler:
 
     def layer(self, layer, comp, comp_cid, nodes):
         if layer.id in self._bake_ids[comp_cid] or layer.aeFallback == "bake_png":
+            if layer.type == "video" and self.project.assets[layer.assetId].cameraSync:
+                raise ValueError(f"{layer.id}: camera sync requires native video export")
             # World-space sequences already include ancestor transforms.
             return None if layer.type == "null" else self.bake(layer, comp)
         xf = layer.transform
@@ -684,6 +698,8 @@ class Compiler:
         manifest = {"project": project_title, "root": root, "fps": self.fps, "comps": comp_records,
                     "duration": self.project.meta.duration, "fonts": list(self.fonts.values()), "audio": audio,
                     "width": target.width, "height": target.height}
+        if self.camera_sync:
+            manifest["cameraSync"] = 1
         atomic_json(self.output / "manifest.json", manifest, ascii_only=True)
         atomic_text(self.output / "export_report.txt", "\n".join(dict.fromkeys(self.notes)) + "\n" if self.notes else "Native export\n")
         if progress:
