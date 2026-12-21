@@ -177,7 +177,7 @@ def intake(root, name=None, mode="visual", sound_keys=()):
                   "dialogue": "需要核对原片对白。分组只做画面，主 Agent 另按声音复核规则处理有声原片，不能听时保留未核实。",
                   "mixed": "先做画面索引，主剪另按选定 key 核对需保留的原声。"}[mode]
         result["handoff"] = (
-            f"请在「{Path(__file__).resolve().parents[1]}」打开《命令.md》，直接按“索引执行规范”执行。"
+            f"请在「{Path(__file__).resolve().parents[1]}」打开《VIDEO-INDEX.md》，直接按“索引执行规范”执行。"
             f"素材目录「{root.absolute()}」，库名「{name}」，参考片相对路径为 {json.dumps(data['references'], ensure_ascii=False)}。"
             f"只用 scripts/video_index.py。先 scan，有重复候选时运行一次 dedupe。主 Agent 运行 prepare {name} --agents 12{audio_flag}，"
             "按 dispatch.json 每组派一个能看图的子 Agent，只写各自答案。名额不足分轮执行。主 Agent 用 check 验收，"
@@ -201,7 +201,8 @@ def note_path(folder, w):
     return folder / "notes" / (w["key"] + ".json")
 
 
-TEXT_FIELDS = {"visual", "subject", "scene", "shot", "motion", "light", "audio", "missing"}
+TEXT_FIELDS = {"visual", "subject", "scene", "shot", "motion", "light", "audio", "missing",
+               "camera", "condition", "uncertain"}
 FIELDS = TEXT_FIELDS | {"start", "end", "picture", "sound", "tags", "speech", "evidence", "step"}
 # Screen editorial language in annotations only. Verbatim speech may itself contain opinions.
 EDITORIAL = re.compile(
@@ -336,10 +337,79 @@ def report(folder, data):
         lines.append(f"| {group} | {len(items)} | {sum(i.get('duration',0) for i in items)/60:.2f} |")
     lines += ["", "从工作区根目录检索，默认只查原片。", "", "\x60\x60\x60powershell",
               f".\\.venv\\Scripts\\python.exe -X utf8 scripts/video_index.py find {folder.name} --limit 5",
-              "\x60\x60\x60", "", "详见 [执行命令](../../../命令.md)。"]
+              "\x60\x60\x60", "", "详见 [执行命令](../../../VIDEO-INDEX.md)。"]
     save(folder / "索引.md", "\n".join(lines) + "\n")
     save(folder / "progress.json", dict(result, pendingKeys=missing, soundPendingKeys=sound_missing))
     return result
+
+
+TIME_RANGE = re.compile(r"(?<![\d.:])(\d+(?:\.\d+)?)\s*(?:秒|s)?\s*[-—–~～至到]\s*(\d+(?:\.\d+)?)\s*(?:秒|s)", re.I)
+
+
+def invalid_times(row):
+    return [m.group() for m in TIME_RANGE.finditer(row.get("visual", ""))
+            if not row["start"] <= float(m[1]) < float(m[2]) <= row["end"]]
+
+
+def audit(folder, data, limit):
+    """Read-only triage. Never silently rewrite observations."""
+    counts = Counter()
+    examples = defaultdict(list)
+    total = 0
+    last = {}
+    for w in windows(data):
+        for r in rows(folder, w):
+            if r["picture"] != "reviewed":
+                continue
+            total += 1
+            flags = {}
+            bad = invalid_times(r)
+            if bad:
+                flags["timeRange"] = bad
+            if not r.get("camera"):
+                flags["noCameraField"] = True
+            if r.get("uncertain"):
+                flags["uncertain"] = r["uncertain"]
+            colors = set(re.findall(r"(?:土黄|橙黄|橙|黄|深蓝|藏青)色外套", r["visual"]))
+            prev = last.get(w["id"], set())
+            if prev - colors and colors - prev:
+                flags["checkClothing"] = [sorted(prev - colors), sorted(colors - prev)]
+            last[w["id"]] = colors
+            for label, detail in flags.items():
+                counts[label] += 1
+                if len(examples[label]) < limit:
+                    examples[label].append(dict(key=w["key"], file=Path(w["path"]).name,
+                                                start=r["start"], end=r["end"], detail=detail))
+    return dict(segments=total, counts=counts, examples=examples)
+
+
+def frame_at(folder, w, at):
+    if not w["start"] <= at < w["end"]:
+        raise ValueError("抽查时间须在工作段内，使用原片秒数")
+    with av.open(w["path"]) as c:
+        v = stream(c)
+        origin = v.start_time or 0
+        c.seek(origin + int(at / v.time_base), stream=v)
+        best = None
+        for frame in c.decode(v):
+            if frame.pts is None:
+                continue
+            t = float((frame.pts - origin) * v.time_base)
+            if t >= w["end"]:
+                break
+            if t < w["start"]:
+                continue
+            if best is None or abs(t-at) < abs(best[0]-at):
+                best = t, frame
+            if t >= at:
+                break
+        if not best:
+            raise ValueError("工作段内未解出有效帧")
+        t, frame = best
+        path = folder / "cache" / w["key"] / "review" / f"{frame.pts}.jpg"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        frame.to_image().save(path, quality=94)
+        return dict(key=w["key"], actual=t, path=str(path))
 
 
 def lookup(folder, data, action, role, words, fresh=False, need=None):
@@ -358,7 +428,8 @@ def lookup(folder, data, action, role, words, fresh=False, need=None):
                 yield {**w, "prior": parts, "sidecars": f["sidecars"]}
             continue
         for row in parts:
-            content = json.dumps([f["path"], f["id"], f["size"], f["codec"], f["fps"], list(row.values())],
+            content = json.dumps([f["path"], f["id"], f["size"], f["codec"], f["fps"],
+                                  [v for k, v in row.items() if k not in ("uncertain", "missing")]],
                                  ensure_ascii=False).casefold()
             if all(word.casefold() in content for word in words):
                 yield dict(library=folder.name, **w, fps=f["fps"], size=f["size"], segment=row)
@@ -437,9 +508,14 @@ def main():
     check.add_argument("--mode", choices=("visual", "dialogue", "mixed"), default="visual",
                        help="画面优先、原声主导或指定原声段")
     check.add_argument("--sound-key", action="append", default=[], help="mixed 模式需核实原声的工作段 key，可重复")
-    for action in ("scan", "status", "next", "find", "packet", "submit", "dedupe", "prepare", "split", "check", "accept"):
+    for action in ("scan", "status", "next", "find", "packet", "submit", "dedupe", "prepare", "split", "check", "accept", "audit", "frame"):
         sub = commands.add_parser(action)
         sub.add_argument("name", help="库名，find 使用 ALL 可跨库")
+        if action == "audit":
+            sub.add_argument("--limit", type=int, default=5)
+        if action == "frame":
+            sub.add_argument("key")
+            sub.add_argument("at", type=float, help="原片秒数")
         if action == "scan":
             sub.add_argument("root", type=Path)
             sub.add_argument("--reference", action="append", help="相对根目录的参考片目录或文件，可重复")
@@ -504,7 +580,11 @@ def main():
         return batches.accept(vi, folder, data, a.batch, check=a.action == "check")
     if a.action == "status":
         return report(folder, data)
+    if a.action == "audit":
+        return audit(folder, data, a.limit)
     jobs = {w["key"]: w for w in windows(data)}
+    if a.action == "frame":
+        return frame_at(folder, jobs[a.key], a.at)
     if a.action == "packet":
         return packet(folder, jobs[a.key], a.step, audio=a.audio)
     notes = read(a.file)

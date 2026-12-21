@@ -43,9 +43,9 @@ whenToUse: >-
 
 按本次成片对原声的依赖选择 `intake --mode`，用户明确要求优先。建筑展示、航拍、配乐混剪默认 `visual`，只验画面。访谈、口播或对白主导用 `dialogue`，核实有声原片，准备新段加 `--audio`。混合片用 `mixed`，选镜后用可重复的 `--sound-key` 指定保留同期声的段。模式写在任务 brief，不修改共享素材库的事实记录。
 
-从素材目录选镜头前，按仓库根目录《命令.md》的「剪辑开工」运行 `python scripts/video_index.py intake "<素材根目录>"`。完整索引直接用。缺少索引时，把实际返回的 handoff 文字交给用户，默认建议转给其他 Agent（如 DSH），也可在同一工作区新窗口选 Luna 级轻量模型。主剪不自动代读整库。收到回执后复查覆盖情况，检索并回看候选。已定位的局部修改跳过此步。
+从素材目录选镜头前，按仓库根目录《VIDEO-INDEX.md》的「剪辑开工」运行 `python scripts/video_index.py intake "<素材根目录>"`。完整索引直接用。缺少索引时，把实际返回的 handoff 文字交给用户，默认建议转给其他 Agent（如 DSH），也可在同一工作区新窗口选 Luna 级轻量模型。主剪不自动代读整库。收到回执后复查覆盖情况，检索并回看候选。已定位的局部修改跳过此步。
 
-收到素材索引任务时按《命令.md》的「索引执行规范」操作。DSH 主 Agent 首次 scan、dedupe 后执行 prepare <库名> --agents 12，按 dispatch.json 并行派发，一组一名子 Agent，名额不足就分轮。子 Agent 只看本组全部拼图并写本组答案，不再转派，不调用库命令。主 Agent 用 check 验收，仅返工失败组，独自 accept 后继续。声音无法核实留待办，遇 no_fresh_windows 运行 status 并停止。不另写脚本、下载模型或发起新片问答。仅记录视听事实，禁止评价、创意推断及剪辑建议。主剪遇 review 直接检索已有记录。
+收到素材索引任务时按《VIDEO-INDEX.md》的「索引执行规范」操作。DSH 主 Agent 首次 scan、dedupe 后执行 prepare <库名> --agents 12，按 dispatch.json 并行派发，一组一名子 Agent，名额不足就分轮。子 Agent 只看本组全部拼图并写本组答案，不再转派，不调用库命令。主 Agent 用 check 验收，仅返工失败组，独自 accept 后继续。声音无法核实留待办，遇 no_fresh_windows 运行 status 并停止。不另写脚本、下载模型或发起新片问答。仅记录视听事实，禁止评价、创意推断及剪辑建议。主剪遇 review 直接检索已有记录。
 
 ## Agent 原生剪辑
 

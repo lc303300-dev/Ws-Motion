@@ -300,7 +300,10 @@ def split(vi, folder, batch_id, agents):
             vi.save(output, [drafts[key] for key in keys])
         prompt = (
             f"你是画面标注子 Agent {n:02}。只读「{inputs}」和其中的全部 pages，"
-            f"只写「{output}」。保留全部 key 和原片起止秒，仅填写 visual 与 tags。"
+            f"只写「{output}」。保留全部 key 和原片起止秒，填写 visual 与 tags。"
+            "主体动作写 motion，背景相对画框的位移和尺度变化写 camera，不能确定时写无法判断。"
+            "可见模糊、遮挡、泛白写 condition。相邻段同一主体沿用可核实的外观称谓。"
+            "小物件和工具看不清时只写形状，疑点单写 uncertain，不把猜测放入正文和标签。正文时间只写本段范围。"
             "按可见变化细分时保持首尾对齐且连续。只写可复核的画面事实，禁止评价、推断、选段和剪辑建议。"
             "单段无法读取时整项改为只含 key 和 missing 原因。完全不能看图就停止并报告。"
             "不查音频、不执行库命令、不改其他文件、不再派子任务。完成后仅回报组号、段数及异常。")
@@ -329,7 +332,8 @@ def validate_answers(vi, folder, inputs, answers, items, jobs):
             current(Path(w["path"]), items[w["id"]])
             rows = []
             for part in answer["segments"]:
-                if set(part) - {"start", "end", "visual", "tags", "subject", "scene", "motion", "light", "shot"}:
+                if set(part) - {"start", "end", "visual", "tags", "subject", "scene", "motion", "light", "shot",
+                                "camera", "condition", "uncertain"}:
                     raise ValueError("本批次只接受画面事实")
                 vi.factual_text(part.get("visual"))
                 row = dict(**part, picture="reviewed", evidence=["frames"], step=.5, sound="none")
@@ -370,6 +374,9 @@ def accept(vi, folder, data, batch_id, *, check=False):
             errors[i] = dict(file=str(path), reason=str(exc))
     if check:
         return dict(batch=batch_id, valid=not errors, ready=ready, errors=errors,
+                    review=[dict(key=n["key"], start=r["start"], end=r["end"],
+                                 timeRange=vi.invalid_times(r), uncertain=r.get("uncertain"))
+                            for n in notes for r in n["segments"] if vi.invalid_times(r) or r.get("uncertain")],
                     missing=[n["key"] for n in notes if any(r["picture"] == "pending" for r in n["segments"])])
     if errors:
         raise ValueError(f"以下组未通过校验，本批未写库 {errors}")

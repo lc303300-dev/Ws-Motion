@@ -242,7 +242,8 @@ class VideoIndexTest(unittest.TestCase):
         def fill(path):
             answers = vi.read(path)
             for record in answers:
-                record["segments"][0].update(visual="树木", tags=["树木"])
+                record["segments"][0].update(visual="树木", tags=["树木"], camera="背景向右移动",
+                                             condition="局部泛白", uncertain="远处是否有车辆")
             vi.save(path, answers)
         with vb.ThreadPoolExecutor(max_workers=12) as pool:
             list(pool.map(fill, files[:-1]))
@@ -259,8 +260,13 @@ class VideoIndexTest(unittest.TestCase):
             self.cli("accept", "甲", batch)
         self.assertFalse((self.lib / "notes").exists())
         vi.save(files[0], original)
-        self.assertTrue(self.cli("check", "甲", batch)["valid"])
+        check = self.cli("check", "甲", batch)
+        self.assertTrue(check["valid"])
+        self.assertEqual(len(check["review"]), 60)
         self.assertEqual(self.cli("accept", "甲", batch)["stats"]["source"]["fresh"], 0)
+        self.assertFalse(self.cli("find", "甲", "车辆"))
+        self.assertTrue(self.cli("find", "甲", "泛白", "向右"))
+        self.assertEqual(self.cli("audit", "甲")["counts"]["uncertain"], 60)
         self.assertEqual(len(list((self.lib / "notes").glob("*.json"))), 60)
         with self.assertRaises(ValueError):
             self.cli("accept", "甲", batch)
@@ -274,3 +280,8 @@ class VideoIndexTest(unittest.TestCase):
         vi.save(Path(result["answers"]), [])
         with self.assertRaisesRegex(ValueError, "总答案"):
             self.cli("accept", "甲", batch)
+
+    def test_time_flags_are_advisory(self):
+        row = dict(start=47, end=50, visual="46.5–48.5s 举手，49至50秒放下。")
+        self.assertEqual(vi.invalid_times(row), ["46.5–48.5s"])
+        self.assertFalse(vi.invalid_times(dict(row, visual="47.5秒至49秒。")))
