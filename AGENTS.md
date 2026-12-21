@@ -40,6 +40,7 @@
 ## 动态参考与执行路线
 
 - 接收含现成逐镜提示词的制作包也触发即梦审稿。完成只读盘点和制作问答后，在首次审稿、改稿或准备上传和报价前，按 wsmotion-studio 开工检查走导演流程，用 `python -m motionforge dreamina-guides ad` 读取当前总则和实景广告分册。人物戏选 `drama`，补拍加 `pickup`，可组合。直接用即梦 CLI 时同样执行。若输出截断，分段补读原文。只记录实际读完的分册和复核过的镜号。
+- 多段首尾帧视频串联、连续运镜或修复接点跳动和停顿时，先读[首尾帧串联指南](knowledge/guides/首尾帧串联.md)。分别检查构图、运动速度、重复动作和播放时序，按接点前后连续帧验收。
 
 - 确认生成背景音乐时，默认执行 `python -m motionforge music <任务目录> --prompt "配乐风格、乐器、节奏与段落"`，通过 Studio 音频 API 池调用 Atlas Cloud 最新已核实的 Suno Chirp 纯器乐模型。提交前核对 [音频模型目录](https://www.atlascloud.ai/docs/models/audio)，若有更新的兼容正式版，用 `--model` 指定其准确 ID。试听 `02-work/music/` 下的候选，将选中曲复制到 `project/assets/` 并编入时间轴。用户另有指定时按其要求执行，沿用音乐或无配乐时不调用。
 
