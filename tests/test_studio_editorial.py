@@ -41,6 +41,58 @@ class EditorialTests(unittest.TestCase):
         self.assertEqual(rows, source_library.inventory(self.spec.with_name("spec.v-剪辑.json")))
         self.assertEqual(editorial.evidence(ProjectStore(self.spec))["sources"], {})
 
+    def test_source_bin_import_organize_and_reopen(self):
+        import asyncio
+        from fastapi import HTTPException, Request
+        from motionforge.studio.server import create_app
+        app = create_app(self.spec, tasks=self.task)
+        api = {r.path: r.endpoint for r in app.routes if hasattr(r, "endpoint")}
+        def upload(name, folder, data):
+            async def receive():
+                return {"type": "http.request", "body": data, "more_body": False}
+            request = Request(dict(type="http", headers=[(b"content-type", b"application/octet-stream")]), receive)
+            return asyncio.run(api["/api/source-bin/import"](request, name, folder))
+        def edit(**values):
+            return api["/api/source-bin"](values)
+        read = next(r.endpoint for r in app.routes if r.path == "/api/source-bin" and "GET" in r.methods)
+        path = self.task / "访谈.png"
+        Image.new("RGB", (18, 12)).save(path)
+        data = path.read_bytes()
+        for name, folder, body in [("../bad.png","",data),("bad.png","../root",data),
+                                   ("bad.png","",b""),("bad.exe","",data),("CON.png","",data)]:
+            with self.assertRaises(HTTPException):
+                upload(name, folder, body)
+        key = upload(path.name,"花絮/场景",data)["id"]
+        self.assertTrue(upload(path.name,"",data)["duplicate"])
+        Image.new("RGB", (20, 12)).save(path)
+        second = upload(path.name,"",path.read_bytes())["id"]
+        self.assertNotEqual(key, second)
+        self.assertEqual(read()["folders"], ["花絮","花絮/场景"])
+        edit(op="rename",folder="花絮",name="走访")
+        with self.assertRaises(HTTPException):
+            edit(op="delete",folder="走访")
+        edit(op="create",folder="",name="其他")
+        edit(op="move",key=second,folder="其他")
+        edit(op="move",key=second,folder="")
+        edit(op="delete",folder="其他")
+        from motionforge.studio.source_bin import inventory
+        self.assertEqual(read(),inventory(self.spec.with_name("spec.v-副本.json")))
+        self.assertEqual(next(r["folder"] for r in read()["items"] if r["id"]==key),"走访/场景")
+        self.assertEqual(source_library.files(self.spec)[key][0].read_bytes(), data)
+        self.assertEqual(read_spec(self.spec), self.doc)
+        from tests.test_export_perf import _write_mp4
+        from motionforge.studio.cut_edits import compile_edits
+        movie = self.task / "演示.mp4"
+        _write_mp4(movie)
+        video = upload(movie.name,"走访",movie.read_bytes())["id"]
+        row = next(r for r in read()["items"] if r["id"] == video)
+        entry = dict(type="video", src=row["src"], duration=row["duration"], fps=row["fps"])
+        updated, _, _, _ = compile_edits(self.doc, [dict(op="append", asset=video, sourceIn=0, sourceOut=.4)],
+                                         bin_assets={video:entry})
+        self.assertEqual(updated["compositions"]["main"]["layers"][-1]["assetId"], video)
+        self.assertEqual((self.spec.parent / updated["assets"][video]["src"]).read_bytes(),movie.read_bytes())
+        self.assertEqual(read_spec(self.spec), self.doc)
+
     def test_derived_media_cannot_supply_camera_time(self):
         self.doc["assets"] = {"plate": dict(type="video", src="plate.mp4")}
         self.doc["compositions"]["main"]["layers"] = [

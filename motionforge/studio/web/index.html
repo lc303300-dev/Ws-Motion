@@ -5,40 +5,44 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>MotionForge Studio Lite</title>
   <link rel="stylesheet" href="/static/style.css?v=16">
-  <link rel="stylesheet" href="/static/edit.css?v=9">
+  <link rel="stylesheet" href="/static/edit.css?v=10">
   <link rel="stylesheet" href="/static/review.css?v=1">
-  <link rel="stylesheet" href="/static/cut.css?v=8">
+  <link rel="stylesheet" href="/static/cut.css?v=10">
+  <link rel="stylesheet" href="/static/navigation.css?v=1">
+  <script type="module" src="/static/js/navigation.js?v=1"></script>
 </head>
 <body>
   <header class="toolbar">
-    <div class="brand"><span class="brandmark" aria-hidden="true"></span><span>MotionForge</span></div>
-    <a id="library-link" href="/projects" title="返回首页，查看所有项目">
-      <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round">
-        <path d="M3 10 12 2.5 21 10v10a1 1 0 0 1-1 1h-5v-8H9v8H4a1 1 0 0 1-1-1z"/>
-      </svg>
-      返回首页
-    </a>
-    <span class="toolbar-divider" aria-hidden="true"></span>
-    <span id="project-name" class="project-name"></span>
-    <button id="cut-mode" disabled>Agent 剪辑</button>
+    <div class="workspace-left">
+    <a id="library-link" href="/projects" title="打开项目库">项目库</a>
+    <div class="project-cluster">
+      <span id="project-name" class="project-name"></span>
     <button id="versions-link" type="button" aria-controls="versions" aria-haspopup="dialog" disabled>
-      当前版本 <span id="current-version"></span>
+      <span class="version-caption">版本</span><span id="current-version"></span>
     </button>
     <span id="save-status" class="save-status" role="status">正在读取工程</span>
-    <div class="spacer"></div>
+    </div>
+    </div>
+    <div class="workspace-switch" role="group" aria-label="工作区">
+      <button type="button" id="motion-mode" aria-pressed="false" disabled>
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m10 2 8 8-8 8-8-8Z M7 10l3-3 3 3-3 3Z"/></svg>Motion
+      </button>
+      <button type="button" id="cut-mode" aria-pressed="false" disabled>
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h5v10H3zM12 5h5v10h-5zM10 2v16"/></svg>剪辑
+      </button>
+    </div>
+    <div class="workspace-actions">
     <button id="grade-link" type="button" aria-label="调色台" title="打开调色台" style="display:none">
       <span class="grade-wheel" aria-hidden="true"></span>
     </button>
-    <a class="toolbar-link" id="reference-link" href="/references">动态参考</a>
-    <button id="ai-setup">AI 环境</button>
-    <a class="toolbar-link" id="settings-link" href="/settings">设置</a>
     <button id="undo" class="quiet" type="button" title="撤销 Ctrl+Z" disabled>撤销</button>
     <button id="redo" class="quiet" type="button" title="重做 Ctrl+Shift+Z" disabled>重做</button>
     <button id="review-link" type="button" disabled>审阅</button>
     <button id="export-link" type="button" class="primary" disabled>导出</button>
+    </div>
   </header>
   <header class="review-only review-header">
-    <button id="review-back">‹　返回编辑</button>
+    <button id="review-back">返回</button>
     <strong>审阅</strong>
     <span id="review-title"></span>
     <button id="review-copy" disabled>复制给 Agent（0）</button>
@@ -47,8 +51,26 @@
   <main class="workspace">
     <iframe id="grade-plan" hidden title="当前锁剪版本的调色配方"></iframe>
     <section class="cut-only cut-bin">
-      <nav><strong>素材</strong><span id="source-total" class="minor"></span><button id="source-refresh">刷新</button></nav>
+      <nav><strong>素材</strong><span id="source-total" class="minor"></span>
+        <button id="bin-import" title="导入文件">＋ 导入</button>
+        <button id="bin-mkdir" title="新建文件夹" aria-label="新建文件夹"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3 5h7l2 2h9v13H3zM12 10v7m-3.5-3.5h7"/></svg></button>
+        <button id="source-refresh" title="刷新素材" aria-label="刷新素材">↻</button>
+      </nav>
+      <div id="bin-path" aria-label="素材路径"></div>
       <div id="cut-library" class="tiles"></div>
+      <div id="bin-info"><span id="bin-message" role="status">拖入文件或文件夹</span><button id="bin-stop" hidden>取消</button><button id="bin-directory-open">导入文件夹</button></div>
+      <input hidden multiple type="file" id="bin-files" accept="image/*,video/*,audio/*,.mxf,.mts,.mkv">
+      <input hidden multiple type="file" id="bin-directory" webkitdirectory>
+      <dialog id="bin-dialog" class="confirm-dialog">
+        <form method="dialog">
+          <h2 class="confirm-title" id="bin-title"></h2>
+          <input id="bin-name" maxlength="180" aria-label="文件夹名称" autocomplete="off">
+          <div class="bin-commands">
+            <button value="delete" id="bin-delete" class="edit-danger">删除空文件夹</button>
+            <button value="cancel">取消</button><button value="save" class="primary" id="bin-save">确定</button>
+          </div>
+        </form>
+      </dialog>
     </section>
     <section class="cut-only" id="grade-tools" aria-label="调色台">
       <nav><strong id="grade-signal">调色台</strong>
@@ -112,6 +134,7 @@
         <select class="cut-only" id="fx-mode" aria-label="神经增强预览">
           <option value="smart">AI · 自动</option><option value="exact">AI · 精校停帧</option><option value="manual">AI · 手动</option><option value="off">仅调色</option>
         </select>
+        <label class="snap-switch motion-ai"><input type="checkbox" id="motion-ai" disabled>AI 增强</label>
         <label class="snap-switch" title="拖动时吸附画布和元素，按住 Alt 暂停"><input type="checkbox" id="snap" checked>吸附</label>
       </div>
       <div class="review-only review-scrub">
@@ -161,7 +184,7 @@
           <option value="仅改画面，保留对白、字幕和配乐">仅改画面</option>
           <option value="仅改字幕，保留画面和声音">仅改字幕</option>
           <option value="仅调整音频，保留画面和字幕">仅改声音</option>
-        </select><button class="primary" id="cut-copy" disabled>复制给 Agent</button></div>
+        </select><button class="primary" id="cut-copy" hidden disabled>复制给 Agent</button></div>
       </footer>
     </aside>
     <aside class="inspector" aria-label="属性检查器">
@@ -170,7 +193,7 @@
           <span>属性 <span id="layer-type" class="minor"></span></span>
           <button id="media-import" type="button" class="quiet" title="导入至播放头" disabled>导入素材</button>
         </div>
-        <button type="button" id="agent-context" title="复制项目、时间和选中项，粘贴到对话中说明修改" disabled>复制给 Agent</button>
+        <button type="button" id="agent-context" hidden title="复制项目、时间和选中项，粘贴到对话中说明修改" disabled>复制给 Agent</button>
       </header>
       <input id="media-files" type="file" multiple hidden accept="image/*,video/*,audio/*,.mkv,.m4a,.aif,.aiff,.opus">
       <div id="clip-actions" class="clip-actions" role="group" aria-label="选中项操作" hidden>
@@ -265,7 +288,11 @@
   </dialog>
   <dialog id="fx-place" aria-labelledby="place-title">
     <header><strong id="place-title">替换</strong><span id="place-name"></span></header>
-    <video id="place-video" playsinline muted preload="auto"></video>
+    <div class="place-stage">
+      <video id="place-video" playsinline muted preload="auto"></video>
+      <img id="place-still" alt="" hidden>
+      <span id="place-loading" role="status"></span>
+    </div>
     <div id="place-transport">
       <output id="place-span"></output>
       <button id="place-play" aria-label="播放或暂停" title="播放或暂停 · 空格"></button>
@@ -293,7 +320,7 @@
       <button class="primary" value="append">追加到片尾</button></form>
   </dialog>
   <dialog id="source-preview">
-    <header><strong id="source-name"></strong><button id="source-close">返回成片</button></header>
+    <header><button id="source-close" class="studio-return" title="返回成片">返回</button><strong id="source-name"></strong></header>
     <img id="source-frame" alt="原素材预览">
     <video id="source-video" playsinline hidden></video>
     <input id="source-position" type="range" min="0" aria-label="浏览原素材">
@@ -346,7 +373,6 @@
     <textarea readonly rows="12" aria-label="待复制的意见"></textarea>
     <form method="dialog" class="confirm-actions"><button>关闭</button></form>
   </dialog>
-  <script type="module" src="/static/js/neural-setup.js"></script>
-  <script type="module" src="/static/js/app.js?v=56"></script>
+  <script type="module" src="/static/js/app.js?v=58"></script>
 </body>
 </html>

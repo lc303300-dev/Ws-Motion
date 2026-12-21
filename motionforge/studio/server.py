@@ -60,6 +60,7 @@ from motionforge.studio.covers import ProjectCovers
 from motionforge.studio.project_references import VIDEO_TYPES, compatible_video, folder_for, local_references
 from motionforge.studio.media_import import import_name, place_import, probe_import
 from motionforge.studio.movie_cache import fingerprints, movie_key
+from motionforge.studio.export_destination import destination, export_name, next_output, pick_folder
 from motionforge.studio.state import Conflict, ProjectStore
 from motionforge.studio import editorial, review, source_library
 
@@ -127,6 +128,8 @@ class Patch(Revision):
 
 
 class Export(Revision):
+    outputName: str | None = Field(default=None, max_length=160)
+    outputDirectory: str | None = None
     format: Literal["mp4", "mov", "aep", "ae", "jianying"]
     neural: bool | None = None
     resolution: Literal["native", "720", "1080", "1440", "2160"] = "native"
@@ -202,6 +205,14 @@ def list_exports(spec: Path):
             continue
         suffix = file.suffix.lower()
         draft = suffix == ".zip" and file.name.startswith("剪映工程-")
+        if suffix == ".zip" and not draft:
+            import zipfile
+            try:
+                with zipfile.ZipFile(file) as archive:
+                    draft = "relink.ps1" in archive.namelist() and any(
+                        n.endswith("/draft_content.json") for n in archive.namelist())
+            except (OSError, zipfile.BadZipFile):
+                continue
         if suffix not in {".mp4", ".mov"} and not draft:
             continue
         try:
@@ -236,6 +247,14 @@ def list_exports(spec: Path):
                 "mtime": stat.st_mtime,
                 "size": stat.st_size,
             })
+    for folder in deliver.iterdir():
+        if folder.name.startswith(".") or not folder.is_dir() or folder.resolve() != folder:
+            continue
+        file = folder / (folder.name + ".aep")
+        if file.is_file():
+            stat = file.stat()
+            entries.append(dict(relPath=file.relative_to(deliver).as_posix(), path=str(file),
+                                name=file.name, format="aep", mtime=stat.st_mtime, size=stat.st_size))
     entries.sort(key=lambda item: item["mtime"], reverse=True)
     return entries
 
@@ -681,6 +700,7 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
     viewports = {}
     project_lock = RLock()
     jobs = {}
+    selected_folders = set()
     job_lock = Lock()
     worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="motionforge-export")
 
@@ -811,7 +831,9 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                 "spec": doc, "revision": revision, "canUndo": can_undo, "canRedo": can_redo,
                 "fingerprint": review.fingerprint(doc),
                 "fontWarnings": FontRegistry(project, item.root).warnings(), "assets": metadata, "externalError": external_error,
-                "exports": list_exports(store.path),
+                "outputName": export_name(title or project.meta.title),
+                "outputDirectory": str(delivery_for(store.path).resolve()),
+                "exports": export_history(store.path, current),
                 "aeExportSupported": ae_export_supported(),
                 "previewQualities": {mode: {"scale": ratio, "maxEdge": edge}
                                      for mode, (ratio, edge, _) in RAM_QUALITIES.items()}}
@@ -820,7 +842,7 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
         with job_lock:
             jobs[job_id].update(values)
 
-    def export_job(job_id, item, project, kind, engine, bitrate):
+    def export_job(job_id, item, project, kind, engine, bitrate, folder, name):
         phases = EXPORT_PHASES[engine or "video"]
 
         def check_cancel():
@@ -857,17 +879,23 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                 job.update(status="rendering", _started=time.monotonic())
             if kind == "jianying":
                 from motionforge.export.jianying_zip import export_zip
-                result = export_zip(item.store.path, project, report, check_cancel, begin_publish)
+                target = next_output(folder, name, ".zip") if name else None
+                result = export_zip(item.store.path, project, report, check_cancel, begin_publish, target=target)
                 stage(job_id, status="done", progress=1, render=result, verification={"pass": True, "kind": "draft"})
                 return
             if kind == "aep" and (project.adjustments or any(a.sourceKey or a.inputLut for a in project.assets.values())
                                   or any(l.grade for l in project.compositions["main"].layers)):
                 raise ValueError("原片剪辑台的调色和 AI 需先输出逐镜成片，不能直接向 AE 交付代理。")
+            if kind == "aep" and name:
+                folder = next_output(folder, name, "")
+                folder.mkdir(parents=True, exist_ok=False)
             if kind == "aep" and engine == "direct":
                 from motionforge.ae.direct import export_direct
 
                 result = export_direct(project, item.root, progress=report, before_publish=begin_publish,
-                                       delivery=delivery_for(item.store.path))
+                                       delivery=delivery_for(item.store.path), output_dir=folder if name else None)
+                if name:
+                    result["aep"] = str(Path(result["aep"]).rename(folder / (folder.name + ".aep")))
                 stage(job_id, status="done", progress=1, render=result,
                       verification={"pass": True, "kind": "structure"})
                 return
@@ -875,7 +903,10 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                 from motionforge.ae.runner import build_project
 
                 result = build_project(item.store.path, inspect=True, project_override=project,
-                                       progress=report, check_cancel=check_cancel, before_publish=begin_publish)
+                                       progress=report, check_cancel=check_cancel, before_publish=begin_publish,
+                                       output_dir=folder if name else None)
+                if name:
+                    result["aep"] = str(Path(result["aep"]).rename(folder / (folder.name + ".aep")))
                 result["engine"] = "legacy"
                 inspection = result["verification"]
                 warning = None
@@ -884,13 +915,13 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                 stage(job_id, status="done", progress=1, render=result, verification=inspection, warning=warning)
                 return
             else:
-                path = delivery_for(item.store.path) / f"studio.{kind}"
+                path = next_output(folder, name, "." + kind) if name else folder / f"studio.{kind}"
                 path.parent.mkdir(parents=True, exist_ok=True)
                 started = time.monotonic()
                 key = movie_key(project, item.root, bitrate, check_cancel)
                 cached = item.verified_movies.get(kind)
                 files = (path, path.with_suffix(".verify.json"))
-                if (cached and key is not None and cached[0] == key
+                if (cached and key is not None and cached[0] == key and Path(cached[2]["output"]) == path
                         and fingerprints(files, check_cancel) == cached[1]):
                     begin_publish()
                     result = {**cached[2], "reused": True, "seconds": round(time.monotonic() - started, 3)}
@@ -908,6 +939,8 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                     if key is not None and inspection["pass"] and key != movie_key(project, item.root, bitrate, check_cancel):
                         key = None
                     begin_publish()
+                    if name:
+                        path = next_output(folder, name, "." + kind)
                     path, warnings = publish_movie(pending, path, inspection)
                     if kind == "mov":
                         alpha = inspection["alpha"]
@@ -1158,6 +1191,9 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
     from . import cut_api
     cut_api.install(app, workspace, RAM_QUALITIES)
 
+    from . import source_bin
+    source_bin.install(app, workspace)
+
     @app.get("/api/sources")
     def get_sources(project: str | None = None):
         item = workspace(project)
@@ -1167,10 +1203,17 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
             raise HTTPException(422, "素材目录不可用，请检查本机路径") from error
 
     @app.get("/api/sources/{key}")
-    def source_frame(key: str, project: str | None = None, t: float = 0, thumb: bool = False, play: bool = False):
+    def source_frame(key: str, project: str | None = None, t: float = 0, thumb: bool = False, play: bool = False,
+                     raw: bool = False):
         item = workspace(project)
         try:
             path, _, kind = source_library.files(item.store.path)[key]
+            if raw and kind == "video" and key in source_bin.read(item.store.path)["imports"]:
+                if needs_web_proxy(path):
+                    with item.proxy_lock:
+                        cache = item.root / ".cache/proxy"
+                        path = generate_proxy(path, cache) or generate_alpha_web_proxy(path, cache) or path
+                return FileResponse(path)
             if kind == "audio":
                 return FileResponse(path)
             if play and kind == "video":
@@ -1334,6 +1377,19 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
     def redo(body: Revision, project: str | None = None):
         return history(body, False, project)
 
+    @app.post("/api/exports/pick-folder")
+    def select_export_folder(project: str | None = None):
+        base = delivery_for(workspace(project).store.path).resolve()
+        try:
+            chosen = pick_folder(next(p for p in (base, *base.parents) if p.is_dir()))
+        except (ValueError, OSError) as error:
+            raise HTTPException(422, str(error)) from error
+        if not chosen:
+            return {"directory": None}
+        folder = Path(chosen).resolve()
+        selected_folders.add(folder)
+        return {"directory": str(folder)}
+
     @app.post("/api/export")
     def export(body: Export, project: str | None = None):
         project = initial_id if project is None else project
@@ -1345,6 +1401,12 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
         if body.revision is not None and body.revision != revision:
             raise HTTPException(409, "Refresh before exporting an older project revision.")
         kind = "aep" if body.format == "ae" else body.format
+        try:
+            folder = destination(item.store.path, body.outputDirectory, selected_folders, tasks)
+            name = export_name(body.outputName, kind) if body.outputName is not None else (
+                export_name(document.meta.title) if body.outputDirectory else None)
+        except (ValueError, OSError) as error:
+            raise HTTPException(422, str(error)) from error
         if kind == "jianying" and (body.fps is not None or body.resolution != "native"):
             raise HTTPException(422, "剪映工程跟随项目画布和帧率")
         if body.neural is not None and kind != "aep":
@@ -1378,7 +1440,7 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
             finished = [key for key, value in jobs.items() if value["status"] in EXPORT_FINISHED]
             for key in finished[:-40]:
                 jobs.pop(key)
-        worker.submit(export_job, job_id, item, document, kind, engine, body.bitrateMbps)
+        worker.submit(export_job, job_id, item, document, kind, engine, body.bitrateMbps, folder, name)
         return {"jobId": job_id}
 
     @app.get("/api/export/latest")
@@ -1410,9 +1472,33 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                 job.update(status="cancelling", phase="cancelling", measuring=False)
             return export_job_snapshot(job, time.monotonic())
 
+    def export_history(spec, key):
+        entries = list_exports(spec)
+        known = {entry["path"] for entry in entries}
+        with job_lock:
+            recent = list(jobs.values())
+        for job in recent:
+            if job["projectId"] != key:
+                continue
+            render = job.get("render") or {}
+            raw = render.get("aep") or render.get("output")
+            if not raw or raw in known:
+                continue
+            file = Path(raw)
+            try:
+                if not file.is_file() or file.resolve() != file:
+                    continue
+                stat = file.stat()
+            except OSError:
+                continue
+            known.add(raw)
+            entries.append(dict(relPath="@job/" + job["jobId"], path=raw, name=file.name,
+                                format=job["format"], external=True, mtime=stat.st_mtime, size=stat.st_size))
+        return sorted(entries, key=lambda e: e["mtime"], reverse=True)
+
     @app.get("/api/exports")
     def exports_list(project: str | None = None):
-        return {"exports": list_exports(workspace(project).store.path)}
+        return {"exports": export_history(workspace(project).store.path, initial_id if project is None else project)}
 
     @app.post("/api/exports/delete")
     def delete_export(body: DeleteExport, project: str | None = None):
@@ -1444,13 +1530,18 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                 render = job.get("render") or {}
                 if job["projectId"] == project_key and str(target) in (render.get("aep"), render.get("output")):
                     jobs.pop(job_id)
-        return {"exports": list_exports(spec), "trashPath": str(destination)}
+        return {"exports": export_history(spec, project_key), "trashPath": str(destination)}
 
     @app.post("/api/exports/open")
     def open_export_item(body: OpenExport, project: str | None = None):
         deliver = delivery_for(workspace(project).store.path).resolve()
         target = (deliver / body.relPath).resolve()
-        if not target.is_relative_to(deliver):
+        if body.relPath.startswith("@job/"):
+            entry = next((e for e in exports_list(project)["exports"] if e["relPath"] == body.relPath), None)
+            if not entry:
+                raise HTTPException(404, "导出记录不存在")
+            target = Path(entry["path"])
+        elif not target.is_relative_to(deliver):
             raise HTTPException(403, "Invalid export path")
         try:
             opened_path = open_local_target(target, body.action)

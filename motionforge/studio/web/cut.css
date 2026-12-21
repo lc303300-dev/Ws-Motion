@@ -1,6 +1,5 @@
 body:not(.cutting) .cut-only, .reviewing .cut-only,
 .cutting :is(.inspector, #gizmo, .snap-switch, .timeline-tabs, #layer-search, #row-count) { display:none }
-#cut-mode { color:var(--accent); border-color:#37635f }
 .cutting { --panel:#1e1e22; --well:#101012; --border:#35353b; --accent:#58e0cf; background:#101012 }
 .cutting:not(.reviewing) .workspace {
   grid-template-columns:clamp(235px,22vw,410px) minmax(0,1fr) clamp(300px,23vw,410px);
@@ -54,7 +53,6 @@ body:not(.cutting) .cut-only, .reviewing .cut-only,
 #grade-tools #grade-shots .current { border-color:var(--accent); color:var(--accent) }
 #grade-shots button.finished::after { content:""; position:absolute; top:3px; right:3px; background:#cf97ff; width:6px; height:6px; border-radius:50% }
 .cutting .toolbar { gap:8px }
-.cutting .toolbar :is(#reference-link,#settings-link) { display:none }
 .cutting #ram-status { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 .cut-panel,.cut-bin { display:grid; min-height:0; grid-template-rows:40px minmax(0,1fr) auto; font-size:12px }
 .cut-panel { grid-area:inspector; grid-template-rows:38px 36px minmax(0,1fr) auto }
@@ -119,6 +117,9 @@ body:not(.cutting) .cut-only, .reviewing .cut-only,
 #fx-place header,#fx-place footer,#fx-place label,#place-transport>div { display:flex; align-items:center; gap:10px }
 #fx-place header { height:24px; margin-bottom:8px }
 #place-name { margin-left:auto; font-size:12px; color:#acadb3; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.place-stage { position:relative; background:#101012 }
+#place-still { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; pointer-events:none }
+#place-loading:not(:empty) { position:absolute; bottom:8px; left:50%; transform:translateX(-50%); background:#151518df; color:#eee; padding:5px 10px; border-radius:5px; font-size:12px; pointer-events:none; white-space:nowrap }
 #place-video { display:block; width:100%; height:clamp(135px,calc(96vh - 284px),486px); object-fit:contain; cursor:pointer }
 #place-transport { height:45px; display:grid; align-items:center; grid-template-columns:1fr auto 1fr }
 #place-transport>div { justify-content:flex-end; gap:6px }
@@ -129,7 +130,7 @@ body:not(.cutting) .cut-only, .reviewing .cut-only,
 #place-span { font-size:12px; color:#bcbcc3; font-variant-numeric:tabular-nums }
 #place-strip { position:relative; background:#111113; height:58px; overflow:hidden; border-radius:5px; touch-action:none; user-select:none; cursor:pointer }
 #place-art,#place-art .strip-art { width:100%; height:100%; display:flex; pointer-events:none }
-#place-art>div { position:absolute; height:100%; top:0; overflow:hidden }
+#place-art>div { position:absolute; display:flex; height:100%; top:0; overflow:hidden }
 #place-art img { flex:1; min-width:0; height:100%; object-fit:cover }
 #place-window { position:absolute; top:0; bottom:0; min-width:3px; border:2px solid #fff;
   border-radius:5px; box-shadow:0 0 0 2000px #0009; cursor:grab }
@@ -190,12 +191,33 @@ body:not(.cutting) .cut-only, .reviewing .cut-only,
 :is(.fx-lane,.picture) .cut-block::after { right:0 }
 .cutting .transport { gap:7px; padding-inline:8px }
 @media(max-width:1200px) { .cutting #ram-status,.cutting #duration { display:none } }
-.cut-bin { grid-area:bin }
+.cut-bin { grid-area:bin; grid-template-rows:40px auto minmax(0,1fr) auto }
 .cut-bin nav,.cut-panel header,.cut-panel footer div,.gain { display:flex; align-items:center; gap:6px }
 .cut-panel header,.cut-bin nav { padding:0 10px; border-bottom:1px solid var(--border) }
 .cut-panel header strong { margin-right:auto }
 .cut-bin nav button,.cut-panel button { padding:5px 8px; background:#2c2c31 }
-.cut-bin nav button { margin-left:auto; background:none; border:0; color:var(--accent) }
+.cut-bin nav button,#bin-path button,#bin-info button { padding:4px 6px; background:none; border:0; color:#bbc4ce; font-size:12px }
+.cut-bin nav button:hover,#bin-path button:hover,#bin-info button:hover { background:#34343a; color:var(--accent) }
+#bin-import { margin-left:auto; color:var(--accent); background:#23403f }
+#bin-mkdir { display:grid; place-items:center }
+#source-refresh { font-size:18px }
+#bin-path,#bin-info,.bin-commands { display:flex; gap:4px; align-items:center; padding:5px 9px; color:#999da6 }
+#bin-path { overflow-x:auto; scrollbar-width:thin }
+#bin-path button { flex:none; max-width:145px; text-overflow:ellipsis; overflow:hidden; white-space:nowrap }
+#bin-path button:last-child { color:var(--accent) }
+#bin-info { border-top:1px solid var(--border); min-height:32px; overflow-wrap:anywhere }
+#bin-info button { margin-left:auto; white-space:nowrap }
+#bin-message { max-height:60px; overflow:auto }
+#bin-message.error { color:#ffaf92 }
+.bin-folder { position:relative; min-width:0 }
+.bin-folder .bin-item { width:100% }
+.bin-folder .bin-art { color:#e2bc72; background:#232427 }
+.bin-folder .folder-more { position:absolute; top:7px; right:7px; padding:0 5px; background:#19191cbf; border:0 }
+.cut-bin .bin-over { outline:2px solid var(--accent); outline-offset:-2px; background:#58e0cf12 }
+.bin-empty { grid-column:1/-1; height:105px; border:1px dashed #485456; background:transparent; color:#a5b5b9 }
+#bin-name { width:100%; padding:8px }
+.bin-commands { justify-content:flex-end; margin-top:12px; padding:0 }
+#bin-delete { margin-right:auto }
 .bin-art > img { width:100%; height:100%; position:absolute; inset:0 }
 .tiles .bin-item { padding:4px }
 .tiles .bin-item small { margin:0 }

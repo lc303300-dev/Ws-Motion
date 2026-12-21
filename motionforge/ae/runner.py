@@ -87,10 +87,10 @@ def delivery_directory(spec: Path):
 
 
 def build_project(spec: Path, *, inspect=False, compile_only=False, support_files=None, progress=None,
-                  project_override=None, check_cancel=None, before_publish=None):
+                  project_override=None, check_cancel=None, before_publish=None, output_dir=None):
     ensure_ae_supported()
     spec = spec.resolve(strict=True)
-    output = delivery_directory(spec)
+    output = output_dir or delivery_directory(spec)
     project = project_override or load_project(spec)
     compiler = Compiler(project, spec.parent, output)
     if compile_only:

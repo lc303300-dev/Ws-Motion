@@ -1,5 +1,5 @@
 import { releaseStrip, stripArt } from "./strip.js?v=3";
-import { cutting, cutRows } from "./cut.js?v=7";
+import { cutting, cutRows } from "./cut.js?v=8";
 
 const $ = id => document.getElementById(id);
 const typeLabels = { video: "视频", image: "图片", text: "文字", shape: "形状", precomp: "合成", solid: "色块", null: "控制" };
@@ -38,7 +38,7 @@ export class Timeline {
     this.callbacks = callbacks;
     this.playhead = div("playhead");
     this.cache = div("ram-cache");
-    if (cutting) this.neuralCache = div("neural-cache");
+    this.neuralCache = div("neural-cache");
     this.cache.setAttribute("aria-hidden", "true");
     this.drag = null;
     this.duration = 1;
@@ -249,7 +249,7 @@ export class Timeline {
     header.append(div("timeline-label", cutting ? "时间线" : this.audioOnly ? "声音" : this.query ? "全片搜索" : this.cut ? "当前画面" : "全部图层"));
     this.ruler = div("timeline-track");
     this.ruler.append(this.cache);
-    if (cutting) this.ruler.append(this.neuralCache);
+    this.ruler.append(this.neuralCache);
     const target = this.duration / (this.zoom * Math.max(3, (this.node.clientWidth - 218) / 90));
     const unit = [1 / this.project.meta.fps, .05, .1, .2, .5, 1, 2, 5, 10, 15, 30, 60, 120].find(v => v >= target) ?? Math.ceil(target);
     for (let t = 0; t < this.duration; t += unit) {

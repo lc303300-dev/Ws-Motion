@@ -9,9 +9,6 @@ let state = { pool: [], selected: {} };
 let current = null;
 let removeId = null;
 
-const project = new URLSearchParams(location.search).get("project");
-if (project) $("studio-back").href = `/?${new URLSearchParams({ project })}`;
-
 async function request(data) {
   const options = data ? {
     method: "POST",

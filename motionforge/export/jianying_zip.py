@@ -122,21 +122,21 @@ def _pack(folder, target, table, cancel):
             archive.writestr(f"{name}/draft_{kind}.json", json.dumps(obj, ensure_ascii=False, indent=2))
 
 
-def export_zip(path, project, report, cancel, publish):
+def export_zip(path, project, report, cancel, publish, *, target=None):
     root = path.parent.resolve()
-    delivery = delivery_for(path)
+    delivery = target.parent if target else delivery_for(path)
     delivery.mkdir(parents=True, exist_ok=True)
     cache = root / ".cache"
     cache.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=cache) as temp:
+    with tempfile.TemporaryDirectory(dir=cache) as temp, tempfile.TemporaryDirectory(dir=delivery, prefix=".studio-") as staging:
         work = Path(temp)
         snapshot = project.model_copy(deep=True)
         table, enhanced = _plates(snapshot, root, work, report, cancel)
         report("finalizing")
         draft = create_draft(path, snapshot=snapshot, delivery=work)
         folder = Path(draft["folder"])
-        target = delivery / f"剪映工程-{folder.parent.name}.zip"
-        pending = work / "draft.zip"
+        target = target or delivery / f"剪映工程-{folder.parent.name}.zip"
+        pending = Path(staging) / "draft.zip"
         _pack(folder, pending, table, cancel)
         report("verifying")
         with zipfile.ZipFile(pending) as archive:
@@ -146,6 +146,8 @@ def export_zip(path, project, report, cancel, publish):
                     while stream.read(1024**2):
                         cancel()
         publish()
+        if target.exists():
+            raise FileExistsError("打包期间出现同名文件，请更换名称")
         pending.rename(target)
         return dict(output=str(target), shots=draft["shots"], subtitles=draft["subtitles"],
                     tracks=draft["tracks"], neuralShots=enhanced)

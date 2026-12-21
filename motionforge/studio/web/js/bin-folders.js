@@ -1,0 +1,216 @@
+import {projectId} from "./ws.js?v=9";
+
+const $ = id => document.getElementById(id);
+const binType = "application/x-motion-bin";
+const originals = new Map();
+export const binAsset = key => originals.get(key);
+
+function button(text, click) {
+  const el = document.createElement("button");
+  el.type = "button";
+  el.textContent = text;
+  el.onclick = click;
+  return el;
+}
+
+// Capture drag handles synchronously. Chromium exposes directory entries in batches.
+async function collect(entries, prefix="", files=[]) {
+  for (const entry of entries) {
+    if (entry.isFile) {
+      files.push([await new Promise((ok, fail) => entry.file(ok, fail)), prefix]);
+    } else if (entry.isDirectory) {
+      const reader = entry.createReader();
+      for (;;) {
+        const batch = await new Promise((ok,fail) => reader.readEntries(ok,fail));
+        if (!batch.length) break;
+        await collect(batch, prefix + entry.name + "/", files);
+      }
+    }
+  }
+  return files;
+}
+
+export function binFolders(api, library, url, draw) {
+  const panel = library.closest(".cut-bin"), path = $("bin-path"), message = $("bin-message");
+  const dialog = $("bin-dialog"), name = $("bin-name"), stop = $("bin-stop");
+  let folders = [], rows = [], folder = "", busy = false, request, cancelled = false, highlight;
+  function info(text, error=false) {
+    message.classList.toggle("error",error);
+    message.textContent = text;
+  }
+  function clear() {
+    highlight?.classList.remove("bin-over");
+    highlight = null;
+  }
+  function render(next) {
+    folder = next;
+    const prefix = folder ? folder+"/" : "";
+    const visible = rows.filter(x => x.folder === folder);
+    const children = folders.filter(f => f.startsWith(prefix) && !f.slice(prefix.length).includes("/"));
+    $("source-total").textContent = visible.length + " 项";
+    path.replaceChildren();
+    function crumb(label, target) {
+      const el = button(label,() => render(target));
+      el.dataset.folder = target;
+      el.title = target || "素材根目录";
+      path.append(el);
+    }
+    crumb("全部素材","");
+    let current = "";
+    for (const piece of folder ? folder.split("/") : []) {
+      current = current ? current+"/"+piece : piece;
+      path.append("›");
+      crumb(piece,current);
+    }
+    path.scrollLeft = path.scrollWidth;
+    library.replaceChildren();
+    library.scrollTop = 0;
+    for (const child of children) {
+      const tile = document.createElement("div");
+      tile.className = "bin-folder";
+      tile.dataset.folder = child;
+      const open = button("",() => render(child));
+      open.className = "bin-item";
+      open.title = child;
+      open.innerHTML = '<div class="bin-art"><svg width="42%" viewBox="0 0 52 40" fill="currentColor"><path opacity=".68" d="M2 34V7Q2 3 6 3H21L26 8H46Q50 8 50 12V34Z"/><rect x="2" y="12" width="48" height="25" rx="4"/></svg></div><span></span><small></small>';
+      open.querySelector("span").textContent = child.slice(prefix.length);
+      open.querySelector("small").textContent = rows.filter(x => x.folder===child || x.folder.startsWith(child+"/")).length+" 项";
+      const more = button("···", () => edit(child));
+      more.title = "重命名或删除空文件夹";
+      more.className = "folder-more";
+      tile.oncontextmenu = e => { e.preventDefault(); edit(child); };
+      tile.append(open,more);
+      library.append(tile);
+    }
+    draw(visible);
+    if (!library.childElementCount) {
+      const empty = button("＋ 拖入素材或点击导入", () => $("bin-files").click());
+      empty.className = "bin-empty";
+      library.append(empty);
+    }
+  }
+  async function refresh(next=folder) {
+    $("source-refresh").disabled = true;
+    try {
+      const data = await api("source-bin");
+      ({folders, items: rows} = data);
+      originals.clear();
+      for (const row of rows) if (row.src && row.kind==="video" && !row.unavailable) {
+        originals.set(row.id,{id:row.id,type:"video",src:row.src,fps:row.fps,duration:row.duration,url:url(row,{raw:true})});
+      }
+      render(folders.includes(next) ? next : "");
+    } catch (e) { info(e.message,true); }
+    finally { $("source-refresh").disabled = false; }
+  }
+  async function change(command) {
+    if (busy) return;
+    try {
+      await api("source-bin",command);
+      info("已更新素材库");
+      await refresh();
+    } catch(e) { info(e.message,true); }
+  }
+  function edit(child) {
+    if (busy || dialog.open) return;
+    const parent = folder;
+    $("bin-title").textContent = child ? "管理文件夹" : "新建文件夹";
+    $("bin-delete").hidden = !child;
+    name.value = child ? child.split("/").at(-1) : "新建文件夹";
+    dialog.returnValue = "cancel";
+    dialog.onclose = () => {
+      if (dialog.returnValue==="delete") void change({op:"delete",folder:child});
+      if (dialog.returnValue==="save") void change({op:child?"rename":"create",folder:child||parent,name:name.value.trim()});
+    };
+    dialog.showModal();
+    name.select();
+  }
+  name.onkeydown = e => {
+    if (e.key==="Enter" && !e.isComposing) { e.preventDefault();dialog.close("save"); }
+  };
+  function upload(file, target, label) {
+    return new Promise((resolve,reject) => {
+      const query = new URLSearchParams({filename:file.name,folder:target});
+      if (projectId !== null) query.set("project",projectId);
+      const xhr = request = new XMLHttpRequest();
+      xhr.open("POST","/api/source-bin/import?"+query);
+      xhr.setRequestHeader("Content-Type","application/octet-stream");
+      xhr.responseType = "json";
+      xhr.upload.onprogress = e => info(label+" · "+Math.floor(e.loaded/Math.max(1,file.size)*100)+"%");
+      xhr.onload = () => xhr.status===200 ? resolve(xhr.response) : reject(Error(xhr.response?.detail || "导入失败"));
+      xhr.onabort = xhr.onerror = () => reject(Error("上传中断"));
+      xhr.send(file);
+    });
+  }
+  async function importBatch(input, target) {
+    if (busy) return;
+    busy = true;
+    cancelled = false;
+    stop.hidden = false;
+    $("bin-import").disabled = $("bin-mkdir").disabled = $("bin-directory-open").disabled = true;
+    let added=0, duplicate=0;
+    const errors=[];
+    info("正在读取素材…");
+    try {
+      const files = await input;
+      if (!files.length) throw Error("没有找到文件");
+      for (const [i,[file,sub]] of files.entries()) {
+        if (cancelled) break;
+        const label = (i+1)+"/"+files.length+" "+file.name;
+        const dest = [target,sub.replace(/\/$/,"")].filter(Boolean).join("/");
+        try {
+          if (!/\.(mp4|mov|m4v|webm|mkv|avi|mxf|mts|wav|mp3|m4a|aac|flac|ogg|opus|aiff?|png|jpe?g|webp|bmp|gif|tiff)$/i.test(file.name)) throw Error("不支持此格式");
+          info(label);
+          const result = await upload(file,dest,label);
+          if (result.duplicate) duplicate++; else added++;
+        } catch(e) { if (!cancelled) errors.push(file.name+" · "+e.message); }
+      }
+    } catch(e) { errors.push(e.message); }
+    finally {
+      stop.hidden = true;
+      request = null;
+      message.title = errors.join("\n");
+      info([cancelled?"已取消":"", "导入 "+added+" 项",duplicate?"重复 "+duplicate+" 项":"",
+        errors.length?"跳过 "+errors.length+" 项 · "+errors[0]:""].filter(Boolean).join(" · "),!!errors.length);
+      await refresh();
+      busy = false;
+      $("bin-import").disabled = $("bin-mkdir").disabled = $("bin-directory-open").disabled = false;
+    }
+  }
+  stop.onclick = () => { cancelled=true;request?.abort(); };
+  $("bin-import").onclick = () => $("bin-files").click();
+  $("bin-directory-open").onclick = () => $("bin-directory").click();
+  $("bin-mkdir").onclick = () => edit();
+  $("source-refresh").onclick = () => refresh();
+  for (const input of [$("bin-files"),$("bin-directory")]) input.onchange = () => {
+    const files = Array.from(input.files, f => [f,f.webkitRelativePath?.split("/").slice(0,-1).join("/") || ""]);
+    input.value = "";
+    if (files.length) void importBatch(files,folder);
+  };
+  panel.addEventListener("dragover", e => {
+    const external = e.dataTransfer.types.includes("Files");
+    if (!external && !e.dataTransfer.types.includes(binType)) return;
+    e.preventDefault();
+    clear();
+    if (busy) return;
+    highlight = e.target.closest("[data-folder]") || (external ? library : null);
+    highlight?.classList.add("bin-over");
+    e.dataTransfer.dropEffect = highlight ? external?"copy":"move" : "none";
+  });
+  panel.addEventListener("dragleave", e => {if (!panel.contains(e.relatedTarget)) clear();});
+  document.addEventListener("dragend",clear);
+  panel.addEventListener("drop", e => {
+    clear();
+    e.preventDefault();
+    if (busy) return;
+    const target = e.target.closest("[data-folder]")?.dataset.folder;
+    const dt = e.dataTransfer;
+    if (dt.types.includes("Files")) {
+      const entries = Array.from(dt.items, item=>item.webkitGetAsEntry?.()).filter(Boolean);
+      void importBatch(entries.length ? collect(entries) : Array.from(dt.files,f=>[f,""]),target ?? folder);
+    } else if (target !== undefined && target !== folder && dt.types.includes(binType)) {
+      void change({op:"move",key:dt.getData(binType),folder:target});
+    }
+  });
+  void refresh();
+  return {file:id=>rows.find(row=>row.id===id)?.name};
+}

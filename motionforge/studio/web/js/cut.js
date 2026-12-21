@@ -5,7 +5,7 @@ export const cutting = new URLSearchParams(location.search).get("mode") === "cut
 document.body.classList.toggle("cutting", cutting);
 // Motion uses the same timeline module but needs no bin or live enhancement pipeline.
 const [binModule, effects] = cutting ? await Promise.all([
-  import("./source-bin.js?v=3"), import("./cut-effects.js?v=7")
+  import("./source-bin.js?v=4"), import("./cut-effects.js?v=8")
 ]) : [];
 const $ = id => document.getElementById(id);
 const sec = t => t.toFixed(2);
@@ -32,7 +32,7 @@ function index(spec) {
   const video = layers.filter(x => ["video","precomp"].includes(x.layer.type));
   const images = layers.filter(x => x.layer.type === "image");
   // A caption shade or title plate must never fill an empty section of the video lane.
-  const plates = video.length||Object.values(spec.assets).some(a=>a.sourceKey)?
+  const plates = video.length||Object.values(spec.assets||{}).some(a=>a.sourceKey)?
     [...video.filter(x=>x.layer.enabled!==false),...video.filter(x=>x.layer.enabled===false)]:images;
   const cuts = [...new Set([0, duration, ...plates.flatMap(x => [x.start, x.end])])].sort((a,b) => a-b);
   const shots = [];
@@ -106,6 +106,14 @@ export function cutRows(timeline, fragment) {
 export function cutDesk(api, jump, commit, pause, redraw, skim) {
   let project, data, fps, t = 0, current, evidence, matches = [], lastKey;
   const detail = $("cut-detail"), bin = binModule.sourceBin(api, pause);
+  function updateCopy() {
+    $("cut-copy").hidden = !$("cut-selection").textContent && $("source-selection").hidden &&
+      !$("cut-note").value.trim();
+  }
+  const watch = new MutationObserver(updateCopy);
+  watch.observe($("cut-selection"), {childList:true});
+  watch.observe($("source-selection"), {attributes:true,attributeFilter:["hidden"]});
+  $("cut-note").addEventListener("input", updateCopy);
   const fx = effects.effectDesk(api,commit,pause,redraw,jump,skim);
   const tc = s => {
     const n = Math.round(s * fps), rate = Math.round(fps);
@@ -114,8 +122,13 @@ export function cutDesk(api, jump, commit, pause, redraw, skim) {
   const go = s => jump(atFrame(s,fps));
   const source = x => {
     const keys=x.layer.timeRemap?.k;
-    if(keys?.length)return {file:bin.file(project.spec.assets[x.layer.assetId]?.sourceKey)||x.layer.assetId,
+    if(keys?.length)return {file:bin.file(project.spec.assets[x.layer.assetId]?.sourceKey||x.layer.assetId)||x.layer.assetId,
       sourceIn:keys[0].v,sourceOut:keys.at(-1).v,speed:"曲线"};
+    const local = bin.file(x.layer.assetId);
+    if (local && !x.layer.loop) {
+      const sourceIn=x.layer.mediaStart??0, speed=x.layer.playbackRate??1;
+      return {file:local,sourceIn,speed,sourceOut:sourceIn+(x.end-x.start)*speed};
+    }
     return evidence.sources[x.layer.id];
   };
   const camera = x => {
@@ -205,8 +218,10 @@ export function cutDesk(api, jump, commit, pause, redraw, skim) {
     url.searchParams.set("project",project.projectId);
     url.searchParams.set("t",sec(t));
     const items = entries => relevant(entries).map(x => x.layer.id + " " + label(x) + " (" + span(x) + ")").join("；") || "无";
+    const selected = [...document.querySelectorAll(".cut-selected[data-entry]")].map(b => b.dataset.entry);
     const text = [project.projectTitle + " · " + project.projectId + " · " + project.versionName, $("cut-scope").value, $("cut-note").value.trim(), bin.selection(),
-      current.layer.id + " " + label(current) + " · " + span(current) + " · " + tc(t) + " F" + Math.round(t*fps) + " @" + fps,
+      selected.length ? "选中片段 " + selected.join("、") : "",
+      "播放头 " + current.layer.id + " " + label(current) + " · " + span(current) + " · " + tc(t) + " F" + Math.round(t*fps) + " @" + fps,
       camera(current) + " " + sourceTime(current),
       cues().length ? "脚本 " + cues().map(c => c.phrase).join("、") : "",
       ...relevant(evidence.clips).map(x => "对白 " + x.id + " " + sec(x.at) + "–" + sec(x.to) + " s"),

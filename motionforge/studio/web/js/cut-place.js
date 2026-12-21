@@ -1,4 +1,5 @@
 import {stripArt,releaseStrip} from "./strip.js?v=3";
+import {binAsset} from "./bin-folders.js";
 import {speedPoints,average,timedLayer} from "./cut-retime.js";
 
 const $=id=>document.getElementById(id);
@@ -23,6 +24,50 @@ function replaceClip({asset,source,layer,length,save}){
   const ramps=speedPoints(layer);
   let {start:min,end:max}=source;
   let start=min,span,rate,view,origin,drag,raf,failed=false;
+  const status=$("place-loading"),still=$("place-still");
+  let ready=false,posterTimer,stripTimer;
+  // Keep a decoder free for the frame under the playhead.
+  let thumbQueue=Promise.resolve();
+  still.onload=()=>{if(!ready)still.hidden=false;};
+  function clearStill(){
+    thumbQueue=null;
+    clearTimeout(posterTimer);
+    clearTimeout(stripTimer);
+    still.onload=null;
+    still.hidden=true;
+    still.removeAttribute("src");
+  }
+  function frameUrl(t,thumb=false){
+    const url=new URL(asset.originalUrl,location.href);
+    url.searchParams.delete("raw");
+    url.searchParams.set("t",Math.min(t,Math.max(0,asset.duration-1/fps)).toFixed(6));
+    if(thumb)url.searchParams.set("thumb","true");
+    return url.href;
+  }
+  function poster(t){
+    if(ready||!asset.originalUrl)return;
+    clearTimeout(posterTimer);
+    posterTimer=setTimeout(()=>{still.src=frameUrl(t);},65);
+  }
+  function paintTile(el){
+    if(el.childElementCount)return;
+    if(ready){
+      stripArt(el,asset,{type:"video",mediaStart:el.from},el.span);
+    }else if(asset.originalUrl){
+      const count=Math.max(1,Math.round(5*el.span/el.size));
+      for(let i=0;i<count;i++){
+        const img=new Image();
+        img.alt="";
+        img.fetchPriority="low";
+        el.append(img);
+        thumbQueue=thumbQueue.then(()=>{
+          if(!thumbQueue||!img.isConnected)return;
+          img.src=frameUrl(el.from+el.span*(i+.5)/count,true);
+          return img.decode().catch(()=>{});
+        });
+      }
+    }
+  }
   const end=()=>Math.min(max,start+span);
   const offset=x=>clamp((x-origin)/view,0,1)*100+"%";
   const snap=t=>min+clamp(Math.round((t-min)*fps),0,Number(position.max))/fps;
@@ -67,10 +112,15 @@ function replaceClip({asset,source,layer,length,save}){
       el.from=from;
       el.style.width=width/view*100+"%";
       art.append(el);
-      stripArt(el,asset,{type:"video",mediaStart:from},width);
+      el.span=width;
+      if(ready)paintTile(el);
       tiles.set(i,el);
     }
     for(const el of tiles.values())el.style.left=(el.from-origin)/view*100+"%";
+    if(!ready&&asset.originalUrl){
+      clearTimeout(stripTimer);
+      stripTimer=setTimeout(()=>tiles.forEach(paintTile),180);
+    }
   }
   function refresh(center=false){
     const width=Math.min(span,max-min);
@@ -96,6 +146,7 @@ function replaceClip({asset,source,layer,length,save}){
   function seek(t){
     video.pause();
     requested=t;
+    poster(t);
     clock(t);
     if(!seekFrame)seekFrame=requestAnimationFrame(flushSeek);
   }
@@ -205,7 +256,18 @@ function replaceClip({asset,source,layer,length,save}){
     tick();
   };
   video.onpause=video.onended=()=>{play.textContent="▶";};
-  video.onerror=()=>{failed=true;confirm.disabled=true;note.textContent="素材预览加载失败，请检查视频代理。";};
+  status.textContent=asset.originalUrl?"正在准备播放代理，可拖动选段预览原片":"正在加载预览…";
+  video.onloadeddata=()=>{
+    ready=true;
+    clearStill();
+    status.textContent="";
+    for(const el of tiles.values()){
+      if(el.childElementCount&&[...el.children].every(img=>img.naturalWidth))continue;
+      el.replaceChildren();
+      paintTile(el);
+    }
+  };
+  video.onerror=()=>{status.textContent="";failed=true;confirm.disabled=true;note.textContent="素材预览加载失败，请检查视频代理。";};
   dialog.onkeydown=e=>{
     if(e.code==="Space")toggle();
     else if(["ArrowLeft","ArrowRight"].includes(e.code)&&e.target!==zoom)
@@ -221,10 +283,11 @@ function replaceClip({asset,source,layer,length,save}){
     cancelAnimationFrame(raf);
     cancelAnimationFrame(scrollFrame);
     cancelAnimationFrame(seekFrame);
+    clearStill();
     drag=null;
     releaseStrip(art);
     art.replaceChildren();
-    video.onerror=video.onplaying=video.onpause=video.onended=null;
+    video.onloadeddata=video.onerror=video.onplaying=video.onpause=video.onended=null;
     video.pause();
     video.removeAttribute("src");
     video.load();
@@ -271,14 +334,21 @@ export function sourcePlacement({timeline,project,pause,commit,jump,message}){
     const p=project(),{revision,spec}=p,{duration,fps}=spec.meta;
     let source;
     try{source=JSON.parse(e.dataTransfer.getData(sourceType));}catch{return;}
-    const id=Object.keys(spec.assets).find(k=>spec.assets[k].sourceKey===source?.key&&spec.assets[k].type==="video");
+    const local=binAsset(source?.key);
+    const id=Object.keys(spec.assets||{}).find(k=>spec.assets[k].type==="video" &&
+      (spec.assets[k].sourceKey===source?.key || local && spec.assets[k].src===local.src)) ?? local?.id;
     if(!source?.key||!id)return message("请先在本版本登记原片与代理");
-    const asset={...p.assets[id],id};
+    const asset={...(p.assets[id]||local),id,originalUrl:local?.url};
     const {start,end}=source;
     if(!(Number.isFinite(start)&&Number.isFinite(end)&&0<=start&&start<end&&end<=asset.duration+1e-7))return;
     const index=spec.compositions.main.layers.findIndex(l=>l.id===target.dataset.id&&l.type==="video");
     function save(ops,t){
       if(revision!==project().revision)return message("工程已更新，请重新选择素材");
+      if(local && !spec.assets?.[id]){
+        const {type,src,fps,duration}=local;
+        const entry={type,src,fps,duration};
+        ops.unshift(spec.assets ? add("/assets/"+id,entry) : add("/assets",{[id]:entry}));
+      }
       commit(ops,revision).then(()=>jump(t));
     }
     if(index>=0){
@@ -296,6 +366,7 @@ export function sourcePlacement({timeline,project,pause,commit,jump,message}){
       const out=round(duration+span);
       save([add("/meta/duration",out),add("/compositions/main/duration",out),
         add(layersPath+"-",{id:crypto.randomUUID(),type:"video",group:"新增镜头",assetId:id,name:source.name,
+          width:spec.compositions.main.width,height:spec.compositions.main.height,
           mediaStart:start,in:duration,out,fit:"cover"})],duration);
     };
     dialog.showModal();

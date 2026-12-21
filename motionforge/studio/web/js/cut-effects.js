@@ -4,7 +4,7 @@ import { compareDivider } from "./compare-divider.js";
 import { liveFeed } from "./cut-live.js";
 import { playbackSurface } from "./cut-playback.js";
 import { cutTools } from "./cut-tools.js?v=2";
-import { sourcePlacement } from "./cut-place.js?v=3";
+import { sourcePlacement } from "./cut-place.js?v=5";
 import { speedPanel } from "./cut-speed.js?v=2";
 import { speedPoints } from "./cut-retime.js";
 import { view, choice } from "./cut-view.js";

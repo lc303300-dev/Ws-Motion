@@ -1,4 +1,5 @@
 import { projectId } from "./ws.js?v=9";
+import { binFolders } from "./bin-folders.js";
 
 const $ = id => document.getElementById(id);
 const fixed = t => t.toFixed(3);
@@ -13,7 +14,7 @@ export function sourceBin(api, pause) {
   const library = $("cut-library"), dialog = $("source-preview"), video = $("source-video");
   const image = $("source-frame"), slider = $("source-position"), use = $("source-use");
   const marks = new Map(), chip = $("source-selection");
-  let rows = [], source, mark, base = 0, timer, request = 0, selection = "";
+  let source, mark, base = 0, timer, request = 0, selection = "";
   const rate = () => source.fps || 100;
   const seconds = () => mark.frame / rate();
   const range = () => fixed(mark.start/rate()) + " – " + fixed(Math.min(source.duration,mark.end/rate())) + " s";
@@ -115,21 +116,17 @@ export function sourceBin(api, pause) {
     dialog.close();
   };
   chip.onclick = () => { selection = ""; chip.hidden = true; };
-  async function refresh() {
-    $("source-refresh").disabled = true;
-    try {
-      rows = await api("sources");
-      library.replaceChildren();
-      $("source-total").textContent = rows.length + " 项";
-      if (!rows.length) library.textContent = "本项目尚未配置源素材，或目录为空";
+  const folders = binFolders(api,library,url,rows => {
       for (const row of rows) {
         const b = document.createElement("button"), art = document.createElement("div");
         b.className = "bin-item";
         b.title = row.relative;
-        b.draggable = row.kind==="video" && !row.unavailable;
+        b.draggable = !row.unavailable;
         b.ondragstart = e => {
           const mark = marks.get(row.id);
-          e.dataTransfer.effectAllowed = "copy";
+          e.dataTransfer.effectAllowed = "copyMove";
+          e.dataTransfer.setData("application/x-motion-bin",row.id);
+          if (row.kind !== "video") return;
           e.dataTransfer.setData("application/x-motion-source",JSON.stringify({key:row.id,name:row.name,
             start:mark ? mark.start/row.fps : 0, end:mark ? Math.min(row.duration,mark.end/row.fps) : row.duration}));
         };
@@ -156,13 +153,6 @@ export function sourceBin(api, pause) {
         b.onclick = () => open(row);
         library.append(b);
       }
-    } catch (error) {
-      rows = [];
-      library.textContent = error.message;
-      $("source-total").textContent = "";
-    } finally { $("source-refresh").disabled = false; }
-  }
-  $("source-refresh").onclick = refresh;
-  void refresh();
-  return {selection: () => selection,file:id=>rows.find(row=>row.id===id)?.name};
+  });
+  return {selection: () => selection,file:folders.file};
 }

@@ -15,6 +15,7 @@ from .cut_retime import PRESETS, number, snap
 ACTIONS = {
     "inspect": "target full", "document": "", "sources": "", "source": "source at", "evidence": "", "luts": "file",
     "import": "revision fingerprint file start",
+    "bin": "", "binImport": "file folder", "binEdit": "op folder name key",
     "edit": "edits dryRun revision fingerprint", "undo": "revision fingerprint", "redo": "revision fingerprint",
     "preview": "at quality mode layer count", "listen": "at seconds solo", "view": "view",
     "export": "revision fingerprint options", "exports": "", "exportStatus": "job", "cancelExport": "job",
@@ -211,6 +212,16 @@ class Studio:
             return {**base, "meta": doc["meta"], "rows": result, "qualities": s["previewQualities"]}
         if action == "view":
             return base
+        if action == "bin":
+            return {**base, **self.call("source-bin")}
+        if action == "binEdit":
+            command = {k: request[k] for k in ("op", "folder", "name", "key") if k in request}
+            return {**base, **self.call("source-bin", command)}
+        if action == "binImport":
+            file = Path(request["file"]).resolve(strict=True)
+            with file.open("rb") as stream:
+                return {**base, **self.call("source-bin/import", stream, filename=file.name,
+                                            folder=request.get("folder", ""))}
         if action in ("sources", "exports", "evidence"):
             route = "editorial" if action == "evidence" else action
             result = self.call(route)
@@ -218,7 +229,7 @@ class Studio:
                 return {**base, **result}
             if action == "sources":
                 for x in result:
-                    x["assets"] = [k for k, a in doc["assets"].items() if a.get("sourceKey") == x["id"]]
+                    x["assets"] = [k for k, a in doc["assets"].items() if a.get("sourceKey") == x["id"] or k == x["id"]]
             return {**base, action: result}
         if action == "source":
             key = request["source"]
@@ -267,7 +278,14 @@ class Studio:
             from motionforge.core.font_registry import FontRegistry
             from motionforge.schema.project import resolve_asset
             from .review import fingerprint
-            updated, ops, changed, deleted = compile_edits(doc, request["edits"])
+            edits = request["edits"]
+            available = {}
+            if isinstance(edits, list) and any(isinstance(e, dict) and e.get("op") in ("append","replace","insert")
+                                               and e.get("asset") not in doc.get("assets", {}) for e in edits):
+                available = {r["id"]: dict(type="video", src=r["src"], fps=r["fps"], duration=r["duration"])
+                             for r in self.call("source-bin")["items"]
+                             if r.get("src") and r["kind"] == "video" and not r.get("unavailable")}
+            updated, ops, changed, deleted = compile_edits(doc, edits, bin_assets=available)
             checked = Project.model_validate(updated)
             for key, asset in checked.assets.items():
                 if updated["assets"][key] != doc.get("assets", {}).get(key):

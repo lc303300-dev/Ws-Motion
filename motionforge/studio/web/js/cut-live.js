@@ -1,5 +1,5 @@
 // Read complete JPEG packets as they arrive. A new seek supersedes the stream.
-export function liveFeed(cached,remember,paintCache) {
+export function liveFeed(cached,remember,paintCache,exact=false) {
   let job, retryAfter=0, repaint=0;
   function stop(){
     job?.abort();
@@ -23,11 +23,11 @@ export function liveFeed(cached,remember,paintCache) {
       if(start-index>runway)return;
     }
     if(start>=end)return;
-    const count=Math.min(150,end-start,Math.ceil(fps*4));
+    const count=exact?1:Math.min(150,end-start,Math.ceil(fps*4));
     const query=new URLSearchParams({project:p.projectId,revision:p.revision,frame:start,count,size});
     const request=job=new AbortController();
     try{
-      const r=await fetch("/api/cut/live?"+query,{signal:request.signal});
+      const r=await fetch((exact?"/api/cut/preview?":"/api/cut/live?")+query,{signal:request.signal});
       if(!r.ok)throw Error("DLSS 预览暂不可用");
       const reader=r.body.getReader();
       let packet=new Uint8Array(0), received=0;

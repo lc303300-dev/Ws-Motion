@@ -1,6 +1,23 @@
 # 实拍访谈剪辑、调色与剪映交接
 
+## 剪辑素材库
+
+把原片或文件夹拖到剪辑左侧素材区，或点击「导入」「导入文件夹」。导入按有效素材保留目录层级，跳过空目录。点击文件夹加号新建分组，右键文件夹可改名或删除空文件夹。把素材拖到文件夹或上方路径可移动分组。
+
+同一任务的各版本共享素材库。手动导入的文件复制到 `project/assets/bin/`，同名且内容相同的手动导入只保留一份。分组写入 `02-work/source-bin.json`，整理时保留磁盘原路径。导入不会自动上时间轴。
+
+Agent 通过 `motionforge cut` 的请求或对应 MCP 工具执行以下操作。根目录用空字符串表示，子目录用斜线分隔。
+
+- 列出素材和文件夹用 `{"action":"bin"}`。
+- 新建用 `{"action":"binEdit","op":"create","folder":"","name":"补拍"}`。
+- 导入用 `{"action":"binImport","file":"D:/素材/镜头.mp4","folder":"补拍/外景"}`，缺少的目录会自动建立。
+- 移动用 `{"action":"binEdit","op":"move","key":"素材的 id","folder":"补拍"}`。
+- 改名用 `{"action":"binEdit","op":"rename","folder":"补拍/外景","name":"街景"}`。
+- 删除空目录用 `{"action":"binEdit","op":"delete","folder":"补拍/街景"}`。
+
 ## Agent 调用 Studio 导出
+
+导出页默认使用项目返回的 `outputName` 与 `outputDirectory`。Agent 在导出请求中可传同名字段，名称无需扩展名，同名自动编号。目录可用当前版本默认交付目录、tasks 内已有目录，或本次服务中用户通过 `POST /api/exports/pick-folder` 选定的目录。自选目录的记录仅在近期任务中保留。旧调用两项都省略时继续使用原命名规则。
 
 先以版本 ID 调用 `GET /api/project?project=<URL 编码的版本 ID>`，读取 revision。以下请求均带相同的 project 查询参数。
 

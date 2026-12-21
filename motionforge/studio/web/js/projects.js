@@ -2,7 +2,16 @@ import { api, projectId } from "./ws.js?v=8";
 import { confirmDelete } from "./confirm.js";
 
 const $ = id => document.getElementById(id);
-const editorURL = id => "/?" + new URLSearchParams({ project: id });
+const editorURL = id => {
+  const target = new URLSearchParams({ project: id });
+  const current = new URLSearchParams(location.search);
+  if (id === projectId) {
+    for (const key of ["mode","t","view","zoom"]) {
+      if (current.has(key)) target.set(key,current.get(key));
+    }
+  }
+  return "/?" + target;
+};
 let projects = [], active = projectId, archived = false;
 
 function element(tag, text, style) {
@@ -117,7 +126,8 @@ async function load() {
     if (current) {
       $("back").href = editorURL(active);
       $("back").onclick = event => {
-        if (active === projectId && document.referrer && new URL(document.referrer).origin === location.origin &&
+        if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey &&
+            active === projectId && document.referrer && new URL(document.referrer).origin === location.origin &&
             new URL(document.referrer).pathname === "/" && history.length > 1) {
           event.preventDefault();
           history.back();

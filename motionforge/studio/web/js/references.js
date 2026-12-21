@@ -1,8 +1,6 @@
 const $ = id => document.getElementById(id);
 const params = new URLSearchParams(location.search);
 const project = params.get("project");
-if (project !== null) $("studio-back").href = `/?${new URLSearchParams({ project })}`;
-
 const movie = $("case-movie"), frame = $("case-demo"), seek = $("demo-seek"), play = $("demo-play");
 let pending, current, mode, time = 0, playing = false, demoReady = false, animation, readyTimer;
 

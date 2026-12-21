@@ -121,6 +121,36 @@ class ExportPerfTests(unittest.TestCase):
                         rgba = np.frombuffer(reference.rgba(t), np.uint8).reshape(-1, 4)
                         self.assertTrue(raw == rgba[:, [2, 1, 0, 3]].tobytes(), (fit, t))
 
+    def test_named_export_location_and_collision(self):
+        from fastapi import HTTPException
+        spec = self._fixture()
+        app = create_app(spec, tasks=self.root)
+        api = {r.path: r.endpoint for r in app.routes if hasattr(r, "endpoint")}
+        initial = api["/api/project"]()
+        self.assertEqual(initial["outputName"], "Export")
+        self.assertEqual(Path(initial["outputDirectory"]), self.root / "04-deliver")
+        folder = self.root / "交付 副本"
+        folder.mkdir()
+        with patch("motionforge.studio.server.pick_folder", return_value=str(folder)):
+            selected = api["/api/exports/pick-folder"]()["directory"]
+        for name in ("../clip", "NUL", " ", "x:y"):
+            with self.assertRaises(HTTPException):
+                api["/api/export"](Export(format="mp4", outputName=name))
+        old = folder / "中文成片.mp4"
+        old.write_bytes(b"keep")
+        job = api["/api/export"](Export(format="mp4", outputName=old.name, outputDirectory=selected))
+        for _ in range(500):
+            state = api["/api/export/{job_id}"](job["jobId"])
+            if state["status"] in ("done", "failed"):
+                break
+            time.sleep(.05)
+        self.assertEqual(state["status"], "done", state)
+        self.assertEqual(old.read_bytes(), b"keep")
+        result = folder / "中文成片(1).mp4"
+        self.assertEqual(Path(state["render"]["output"]), result)
+        self.assertEqual(api["/api/exports"]()["exports"][0]["path"], str(result))
+        self.assertTrue(result.with_suffix(".verify.json").is_file())
+
     def test_portable_draft_uses_snapshot_and_relative_media(self):
         import importlib.util
         import zipfile
@@ -137,7 +167,7 @@ class ExportPerfTests(unittest.TestCase):
         })
         app = create_app(spec, tasks=self.root)
         api = {r.path: r.endpoint for r in app.routes if hasattr(r, "endpoint")}
-        job = api["/api/export"](Export(format="jianying", neural=False))
+        job = api["/api/export"](Export(format="jianying", neural=False, outputName="交接包"))
         for _ in range(300):
             state = api["/api/export/{job_id}"](job["jobId"])
             if state["status"] in ("done", "failed"):
@@ -145,6 +175,7 @@ class ExportPerfTests(unittest.TestCase):
             time.sleep(.05)
         self.assertEqual(state["status"], "done", state)
         self.assertEqual(state["render"]["neuralShots"], 0)
+        self.assertEqual(Path(state["render"]["output"]).name, "交接包.zip")
         self.assertTrue(load_project(spec).adjustments[0].enabled)
         self.assertTrue(any(e["format"] == "jianying" for e in api["/api/exports"]()["exports"]))
         with zipfile.ZipFile(state["render"]["output"]) as z:

@@ -251,12 +251,16 @@ def change(doc, e):
     return doc
 
 
-def compile_edits(original, edits):
+def compile_edits(original, edits, *, bin_assets=None):
     if not isinstance(edits, list) or not 1 <= len(edits) <= 128:
         raise ValueError("需要 1–128 个剪辑操作")
     doc = deepcopy(original)
     for n, edit in enumerate(edits):
         try:
+            if bin_assets and edit.get("op") in ("replace", "append", "insert"):
+                key = edit.get("asset")
+                if key in bin_assets and key not in doc.get("assets", {}):
+                    doc.setdefault("assets", {})[key] = bin_assets[key]
             doc = change(doc, edit)
         except (ValueError, TypeError, KeyError, IndexError, AttributeError, ArithmeticError) as err:
             raise ValueError(f"第 {n+1} 项剪辑失败 {err}") from err

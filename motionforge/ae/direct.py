@@ -390,8 +390,8 @@ def write_aep(manifest, compiled, output, progress, before_publish=None):
     return path, len(comps) + len(shots), len(media)
 
 
-def export_direct(project, root: Path, *, progress, before_publish=None, delivery=None):
-    output = (delivery or project_delivery_directory(root)) / "after-effects" / "direct"
+def export_direct(project, root: Path, *, progress, before_publish=None, delivery=None, output_dir=None):
+    output = output_dir or (delivery or project_delivery_directory(root)) / "after-effects" / "direct"
     cache = root / ".cache"
     cache.mkdir(exist_ok=True)
     with TemporaryDirectory(prefix="aep-", dir=cache) as temporary:

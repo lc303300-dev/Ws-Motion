@@ -2,8 +2,9 @@ import { ViewportSocket, api, projectId } from "./ws.js?v=9";
 import { reviewMode } from "./review.js?v=1";
 import { Gizmo, inverseVector } from "./gizmo.js?v=2";
 import { alignDelta, canMove, canvasBox, references } from "./alignment.js";
-import { Timeline } from "./timeline.js?v=16";
-import { cutDesk, cutting } from "./cut.js?v=7";
+import { Timeline } from "./timeline.js?v=18";
+import { motionNeural } from "./motion-neural.js";
+import { cutDesk, cutting } from "./cut.js?v=8";
 import { editedValue, inspector, transformAt, transformPatch } from "./inspector.js?v=6";
 import { RAMPlayer } from "./ram_player.js?v=4";
 import { GPUPlayer, precisionReason } from "./gpu_player.js?v=13";
@@ -187,7 +188,8 @@ function setTime(seconds, scrubbing=false) {
   if (next !== time) comparisonTime = null;
   time = next;
   $("time").textContent = timecode(time);
-  if (review.active) { review.position(time); return; }
+  if (review.active) { motionAI?.hide(); review.position(time); return; }
+  motionAI?.update(project, time, activeQuality(), !!(gpu.session || ram.session), scrubbing);
   desk?.position(time,scrubbing);
   timeline.setTime(time);
 }
@@ -404,6 +406,7 @@ $("alignment").onclick = event => {
 };
 $("agent-context").onclick = async () => {
   const { clip, audio } = selectedClip();
+  if (!clip) return;
   const context = [project.projectId || projectId, timecode(time), clip && (audio ? "音轨" : "图层"),
     clip?.group, clip?.name || clip?.comment, clip?.id, clip?.assetId ?? clip?.sourceInk?.assetId].filter(Boolean).join(" · ");
   try {
@@ -437,6 +440,7 @@ const gizmo = new Gizmo($("gizmo"), {
   preview: (id, change) => {
     stopPrecache();
     if (ram.session || gpu.session) stop();
+    motionAI?.hide();
     if (isGpu()) {
       gpu.setOverride(id, change);
       gpu.renderFrame(time, { playing: false });
@@ -480,7 +484,8 @@ const desk = cutting ? cutDesk(api, (t,keepView=false) => {
   if(isGpu())gpu.seek(pos, false);
   else latest=socket.send({cmd:"seek",t:pos,scale:.5,maxEdge:viewportEdge(),revision:project.revision});
 }) : null;
-$("cut-mode").onclick = async () => {
+$("motion-mode").onclick = $("cut-mode").onclick = async event => {
+  if ((event.currentTarget.id === "cut-mode") === cutting || !ready) return;
   await prepareNavigation();
   const url = new URL(location.href);
   if (cutting) url.searchParams.delete("mode");
@@ -510,6 +515,9 @@ const ram = new RAMPlayer((bitmap, metadata) => draw(bitmap, metadata, true), no
   seek(t);
   if (error) status(error, true);
 });
+
+const motionAI = cutting ? null : motionNeural($("motion-ai"), timeline.neuralCache);
+if (motionAI) $("motion-ai").onchange = () => setTime(time);
 
 function stop() {
   ram.stop();
@@ -567,6 +575,7 @@ function selectedClip() {
 const clipActions = $("clip-actions");
 const clipToggle = clipActions.querySelector('[data-action="toggle"]');
 function updateClipActions({ clip, audio }) {
+  $("agent-context").hidden = !clip;
   clipActions.hidden = !clip;
   if (!clip) return;
   const off = clip.enabled === false;
@@ -686,8 +695,10 @@ function hydrate(data, message) {
     timeline.setCachedFrames([]);
   }
   project = data;
-  $("cut-mode").disabled = false;
-  $("cut-mode").textContent = cutting ? "返回 Motion" : "Agent 剪辑";
+  for (const id of ["motion-mode","cut-mode"]) {
+    $(id).disabled = false;
+    $(id).setAttribute("aria-pressed", String((id === "cut-mode") === cutting));
+  }
   previewQuality.disabled = !data.previewQualities;
   const reason = data.precisionReason || precisionReason(data.spec);
   const gpuOption = previewEngine.querySelector('option[value="gpu"]');
@@ -699,9 +710,10 @@ function hydrate(data, message) {
   socket ??= connectViewport();
   $("grade-link").style.display = cutting || data.gradeProject ? "" : "none";
   if(!cutting)$("grade-link").title = "打开调色配方";
-  $("grade-link").onclick = e => {
+  $("grade-link").onclick = async e => {
     e.preventDefault();
     if(cutting)return desk.toggleGrade();
+    await prepareNavigation();
     location.assign("/grade?" + new URLSearchParams({project: data.gradeProject, t: time.toFixed(2)}));
   };
   $("reference-link").href = `/references?${new URLSearchParams({ project: data.projectId ?? projectId ?? "." })}`;
@@ -842,6 +854,7 @@ previewEngine.addEventListener("change", () => {
 });
 previewQuality.addEventListener("change", () => {
   localStorage.setItem(qualityPreference, previewQuality.value);
+  if (project && motionAI) setTime(time);
   if (isGpu()) {
     gpu.setQuality(activeQuality());
     return;
@@ -888,14 +901,20 @@ const review = reviewMode({
 $("export-link").onclick = async () => {
   if (!ready) return;
   await prepareNavigation();
-  if (!project.externalError) location.assign("/export?" + new URLSearchParams({ project: project.projectId }));
+  if (!project.externalError) location.assign(workspaceURL("/export"));
 };
 
-$("library-link").onclick = async event => {
+function workspaceURL(path) {
+  const state = editorState();
+  return path + "?" + new URLSearchParams({project:project.projectId, t:state.time,
+    view:state.view, zoom:state.zoom, ...(cutting ? {mode:"cut"} : {})});
+}
+for (const id of ["library-link","reference-link","settings-link"]) $(id).onclick = async event => {
   if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  if (!ready) return;
   event.preventDefault();
   await prepareNavigation();
-  location.assign($("library-link").href);
+  location.assign(workspaceURL($(id).pathname));
 };
 
 function finishNudge() {

@@ -1,4 +1,4 @@
-import { api, projectId } from "./ws.js?v=8";
+import { api } from "./ws.js?v=8";
 import { confirmDelete } from "./confirm.js";
 
 const $ = id => document.getElementById(id);
@@ -7,6 +7,22 @@ const exportFormat = $("format"), exportOptions = $("export-options");
 const exportButton = $("export"), exportStatus = $("export-status"), exportMessage = $("export-message");
 const exportEta = $("export-eta"), exportProgress = $("export-progress");
 const cancelExport = $("cancel-export");
+const outputName = $("output-name"), directory = $("output-directory"), picker = $("pick-folder");
+function setDirectory(path) {
+  directory.textContent = directory.title = path;
+  $("reset-folder").hidden = path === project.outputDirectory;
+}
+$("reset-folder").onclick = () => setDirectory(project.outputDirectory);
+picker.onclick = directory.onclick = async () => {
+  if (!project) return;
+  picker.disabled = directory.disabled = true;
+  try {
+    const result = await api("exports/pick-folder", {});
+    if (result.directory) setDirectory(result.directory);
+    status("");
+  } catch (e) { status(e.message, true); }
+  finally { picker.disabled = directory.disabled = false; }
+};
 let activeExportJobId, cancelRequest;
 let displayedExportPath;
 const exportPreference = "motionforge.exportOptions";
@@ -167,7 +183,8 @@ function renderExportList(items) {
       },
       () => void api("exports").then(result => renderExportList(result.exports)).catch(() => {}),
     ));
-    actions.append(openFile, openFolder, remove);
+    actions.append(openFile, openFolder);
+    if (!item.external) actions.append(remove);
     row.append(badge, caption, actions);
     return row;
   });
@@ -292,7 +309,7 @@ cancelExport.addEventListener("click", async () => {
 
 $("export-options-form").addEventListener("submit", async event => {
   event.preventDefault();
-  if (!project || exportButton.disabled) return;
+  if (!project || exportButton.disabled || picker.disabled) return;
   remember();
   exportButton.disabled = true;
   showExportStatus("正在提交导出…");
@@ -303,7 +320,8 @@ $("export-options-form").addEventListener("submit", async event => {
         neuralLayers().some(layer => (layer.enabled !== false) !== neural.checked)) {
       options.neural = neural.checked;
     }
-    const { jobId } = await api("export", { format, revision: project.revision, ...options });
+    const { jobId } = await api("export", { format, revision: project.revision, ...options,
+      outputName: outputName.value.trim(), outputDirectory: directory.title });
     activeExportJobId = jobId;
     clearTimeout(exportTimer);
     void followExport(jobId);
@@ -313,16 +331,11 @@ $("export-options-form").addEventListener("submit", async event => {
   }
 });
 
-const back = $("back");
-back.href = projectId == null ? "/" : "/?" + new URLSearchParams({project:projectId});
-if (document.referrer && new URL(document.referrer).origin === location.origin &&
-    new URL(document.referrer).pathname === "/" && history.length > 1) {
-  back.onclick = event => { event.preventDefault(); history.back(); };
-}
-
 async function init() {
   try {
     project = await api("project");
+    outputName.value = project.outputName;
+    setDirectory(project.outputDirectory);
     const meta = project.spec.meta, { width, height } = meta.renderCanvas;
     legacyExportAvailable = project.aeExportSupported !== false;
     $("project-name").textContent = (project.projectTitle || meta.title || "未命名工程") + " · " + project.versionName;

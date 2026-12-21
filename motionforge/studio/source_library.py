@@ -20,6 +20,17 @@ _decoders = BoundedSemaphore(2)
 
 
 def files(spec):
+    from .source_bin import imported, read
+    local = imported(spec, read(spec))
+    try:
+        return {**original_files(spec), **local}
+    except FileNotFoundError:
+        if not local:
+            raise
+        return local
+
+
+def original_files(spec):
     config = spec.parent.parent / "02-work" / "source-library.json"
     if not config.is_file():
         return {}

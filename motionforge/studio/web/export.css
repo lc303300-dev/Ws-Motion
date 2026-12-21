@@ -10,6 +10,14 @@ form { display: grid; gap: 8px; }
 form input, form select { min-width: 0; width: 100%; padding: 9px; font-size: 14px; }
 form label, form p { margin: 6px 0 0; color: #b3bec8; }
 form p { line-height: 1.65; }
+.destination { display:grid; grid-template-columns:58px minmax(0,1fr); align-items:center; gap:12px 10px; padding-bottom:16px; border-bottom:1px solid var(--border); }
+.destination label { margin:0; }
+.directory-row { display:flex; gap:6px; min-width:0; }
+#output-name, .directory-row button { height:34px; border-radius:5px; }
+#output-name { background:#151b22; color:inherit; border:1px solid var(--border); }
+#output-directory { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; text-align:left; font-size:13px; padding:0 9px; }
+#pick-folder { flex:none; width:34px; display:grid; place-items:center; padding:0; }
+#reset-folder { grid-column:2; justify-self:end; color:var(--accent); font-size:12px; padding:0; }
 #export { margin-top: 14px; padding: 10px; }
 #neural-options { margin-top: 6px; padding: 12px; border-radius: 8px; background: #a97cff12; }
 #neural-options label { display:flex; align-items:center; justify-content:space-between; margin:0; cursor:pointer; color:inherit; }
