@@ -36,7 +36,7 @@ Git 默认忽略制作任务、本机台账和归档。仓库跟踪引擎源码�
 
 ## 启动
 
-新 Windows 机器需要部署三维渲染、DLSS 5 和视频图层增强时，按[完整部署与 GPU 验收](WINDOWS-DEPLOYMENT.md)执行。下方是基础安装。
+**更新已有工作区后**，重启 Studio，在项目库或编辑器顶部点击「配置 AI 增强」「AI 待验收」或「AI 环境」。旧版即使能三维渲染，也可能缺剪辑实时预览组件。按提示完成[部署与 GPU 验收](WINDOWS-DEPLOYMENT.md)，再从原片版本进入 [Agent 剪辑 → AI 增强](NEURAL-RENDERING.md)。普通剪辑可跳过。下方是基础安装。
 
 在仓库根目录运行 PowerShell。先用 Python Launcher 创建 Python 3.11 虚拟环境，再用版本库中的空白模板验收安装。
 

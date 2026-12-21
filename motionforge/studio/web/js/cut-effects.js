@@ -392,6 +392,7 @@ export function effectDesk(api,commit,pause,redraw,jump,skim) {
     input.click();
   }
   function effectPanel() {
+    if(tab==="neural") actions(button("检查 AI 环境与安装指南",()=>$("ai-setup").click()));
     const fx=currentFx();
     if(!fx) {
       panel.append(el("p","从播放头添加效果，延伸到下一条同类效果或片尾。"));

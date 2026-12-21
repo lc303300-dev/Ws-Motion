@@ -6,12 +6,14 @@ import subprocess
 import sys
 import tempfile
 from threading import Event
+from types import SimpleNamespace
 
 import numpy as np
 
 from motionforge.export import dlss5, neural
 from motionforge.schema.project import Asset, Layer, NeuralSettings
 from motionforge.studio.neural import RequestNR
+from motionforge.studio import cut_live, neural_setup
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -31,6 +33,16 @@ def verify(work):
             changed.append(int(np.count_nonzero(out != pixels)))
     if not all(changed):
         raise RuntimeError("Style 0 returned unmodified pixels")
+
+    fx = SimpleNamespace(settings=NeuralSettings(), amount=1)
+    try:
+        for index in range(2):
+            pixels = np.roll(src, index, axis=1)
+            preview = cut_live.render(pixels, fx, "verify", index)
+            if np.array_equal(preview[..., :3], pixels[..., :3]):
+                raise RuntimeError("Studio preview returned unmodified RGB")
+    finally:
+        cut_live.close()
 
     stop = Event()
     assets = work / "assets"
@@ -54,15 +66,23 @@ def verify(work):
     data, comparison = neural.process(work, "src", asset, layer, req, stop, print)
     if data["cached"] or data["frames"] != 6 or not comparison.is_file():
         raise RuntimeError("Expected a new six-frame VE result")
-    return dict(style=plan["dlss5Status"], alpha=True, changedChannels=changed,
+    return dict(style=plan["dlss5Status"], alpha=True, changedChannels=changed, previewFrames=2,
                 cinemaFrames=6, threeFrames=6, veFrames=data["frames"],
                 veSha256=neural.digest(neural.executable()))
 
 
 if __name__ == "__main__":
+    neural_setup.REPORT.unlink(missing_ok=True)
+    missing, key = neural_setup.inventory()
+    if missing:
+        raise SystemExit("请先检查：" + "、".join(missing))
     cache = ROOT / "tasks/_cache"
     cache.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory(dir=cache, ignore_cleanup_errors=True) as tmp:
         os.environ.update(TEMP=tmp, TMP=tmp)
         report = verify(Path(tmp))
+        if neural_setup.inventory() != ([], key):
+            raise RuntimeError("运行环境已变化，请重新验收")
+        report["fingerprint"] = key
+        neural_setup.REPORT.write_text(json.dumps(report, ensure_ascii=False), encoding="utf-8")
         print(json.dumps(report, ensure_ascii=False, indent=2))

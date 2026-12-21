@@ -40,6 +40,9 @@ def still_image(path, layer=None, time=0):
 
 
 def install_neural(app, workspace):
+    from motionforge.studio.neural_setup import status
+    app.get("/api/neural/setup")(status)
+
     lock = Lock()
     jobs = {}
 

@@ -30,6 +30,10 @@ $py = './.venv/Scripts/python.exe'
 
 ## 3. 安装并验证社区增强组件
 
+**从旧版更新**时先重启 Studio，在项目库或编辑器顶部检查 AI 环境，也可访问 `/api/neural/setup`。缺少 `preview.exe` 时先保存工作、退出 Studio，按本节完整安装。组件齐全但没有匹配的验收记录时直接运行下方复测命令。安装和复测都在仓库根目录执行。执行后重启 Studio，重新检查。
+
+复测会调用剪辑面板使用的共享内存预览进程，连续检查两帧 RGB 确有变化。全部通过后在 `.motionforge/dlss5/verified.json` 记录结果。状态查询只检查环境和记录，不启动推理或下载。更换 Style 0、预览进程、NGX 驱动核心或 VE 可执行文件后记录会失配。仅更换显卡或 VE 其他依赖时请手动复测。
+
 若要处理现有 Cycles 深度和运动向量，见 [Blender 离线数据工具](BLENDER.md#离线数据工具)。完整构建同时安装 `style0.exe` 和 `style0-passes.exe`。已有运行库时可单独构建多通道组件，用数值测试验证。
 
 三维增强采用 [Magpie 实验版 v0.6.14](https://github.com/SAOG0721/Magpie/releases/tag/v0.6.14-experimental) 的社区修改版 310.9.16 DLL。视频图层使用 [Visual Enhancer v28.0](https://github.com/Merserk/dlss5-visual-enhancer/releases/tag/v28.0)。这是第三方兼容方案，测试结果仅适用于实际验收的软硬件组合。确认接受两者来源和许可后再执行。仓库只保存代码、下载地址与摘要。

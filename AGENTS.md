@@ -6,6 +6,14 @@
 - `OpenMotionWork` 与 `OpenMotion` 是只读来源。按 [README](README.md) 配置本机素材库路径。所有新代码、缓存、迁移副本和产物写入本工作区。执行旧脚本前先迁移所需代码并检查其输出目录。
 - PowerShell 中多行 Python 写入 `.py` 后执行。文本文件与文本子进程 I/O 显式使用 UTF-8，禁止用 PowerShell 管道改写中文文件。二进制媒体使用原始字节读写。
 
+## 更新后的 AI 神经增强
+
+用户安装、拉取更新或迁移工作区后，主动按 [Windows 部署与 GPU 验收](WINDOWS-DEPLOYMENT.md) 检查 AI 神经增强。重启新版 Studio 后读取 `/api/neural/setup`，或在仓库根目录用 `.venv/Scripts/python.exe -X utf8 -c "from motionforge.studio.neural_setup import status; print(status())"`。普通剪辑不依赖此项。
+
+- `missing` 按清单补环境。旧版可能仅缺 `preview.exe`。向用户说明社区 DLL、VE 来源、许可和下载量，已有明确授权可沿用，未授权时先确认再运行社区安装。不要覆盖自定义 VE 或正在使用的组件。
+- `verify` 运行 `.venv/Scripts/python.exe -X utf8 scripts/dlss5/verify.py`。失败时按实际报错排查，不能将文件存在或三维可用当作完整验收。
+- `verified` 表示本机已有匹配的验收记录。更换显卡后主动复测。交接时说明实际通过的路径和未解决项，引导用户在原片版本的「Agent 剪辑 → AI 增强」试用。
+
 ## Agent 优先
 
 - 所有剪辑功能优先提供 Agent 原生调用、修改和回读能力。新增剪辑操作时同步维护 `python -m motionforge cut`、`wsmotion_cut`、参数说明和无浏览器回归。网页服务于预览和手调，常规剪辑不依赖模拟点击。
