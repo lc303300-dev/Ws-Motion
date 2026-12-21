@@ -1,6 +1,7 @@
 ---
 name: wsmotion-studio
 description: >-
+  Start video editing and source indexing (剪辑开工、素材预读、索引交接).
   Prepare new videos from scripts, storyboards or production packs, including
   即梦视频、动态底图、逐镜提示词编写与审稿. Load the current directing standards first.
   Agent-first MotionForge workflow through the wsmotion MCP tools or the
@@ -37,6 +38,12 @@ whenToUse: >-
 从 Ws-Motion 仓库根目录读取 `knowledge/guides/复刻指导-全模态输入规范.md`，配合参考视频和 PDF 使用。逐画板核对静态版式，按时间码记录运动、遮挡与转场，再对齐两类证据。区分实测值和推断值，按指南第 7 章输出复刻指导中的 JSON，转成工程后再校验。
 
 仅分析资料时保留原工程。进入新片制作时，按仓库 `AGENTS.md` 完成制作前问答，收到用户确认后再创建任务或生成素材。
+
+## 剪辑开工
+
+从素材目录选镜头前，按仓库根目录《命令.md》的「剪辑开工」运行 `python scripts/video_index.py intake "<素材根目录>"`。完整索引直接用。缺少索引时，把实际返回的 handoff 文字交给用户，默认建议转给其他 Agent（如 DSH），也可在同一工作区新窗口选 Luna 级轻量模型。主剪不自动代读整库。收到回执后复查覆盖情况，检索并回看候选。已定位的局部修改跳过此步。
+
+若当前指令是执行素材索引，直接按《命令.md》的「索引执行规范」编目，不发起新片问答、不再转派。仅记录有时间和证据来源的视听事实，禁止创意推断、评价及剪辑建议。
 
 ## Agent 原生剪辑
 

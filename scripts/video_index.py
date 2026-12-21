@@ -1,0 +1,440 @@
+"""Reusable source-time video catalogue. No Studio project or model required."""
+import argparse
+import hashlib
+import json
+import math
+import os
+import re
+import sys
+from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import av
+
+BASE = Path(__file__).resolve().parents[1] / "tasks" / "_video-index"
+VIDEO = set(".mp4 .mov .m4v .mxf .mkv .webm .avi .mts .m2ts .mpg .mpeg .wmv .ts .flv .3gp .r3d .braw .insv .lrf".split())
+SIDE = {".srt", ".vtt", ".xml", ".cpf"}
+
+
+def read(path):
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def save(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(f".{os.getpid()}.tmp")
+    tmp.write_text(value if isinstance(value, str) else json.dumps(
+        value, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+def library(name):
+    if not re.fullmatch(r"[\w-]+", name):
+        raise ValueError("库名仅用汉字、字母、数字、下划线或连字符")
+    return BASE / name
+
+
+def stream(container):
+    return next(s for s in container.streams.video if not s.disposition & 1024)
+
+
+def probe(path):
+    try:
+        with av.open(str(path)) as c:
+            v = stream(c)
+            length = float(v.duration * v.time_base) if v.duration else (c.duration or 0) / av.time_base
+            if length <= 0:
+                raise ValueError("无有效时长")
+            return dict(duration=round(length, 6), fps=str(v.average_rate), frames=v.frames,
+                        size=[v.width, v.height], codec=v.codec_context.name,
+                        audioTracks=len(c.streams.audio), startPTS=v.start_time, timeBase=str(v.time_base))
+    except Exception as exc:
+        return {"error": repr(exc)}
+
+
+def inventory(folder, root, refs):
+    root = root.resolve(strict=True)
+    if not root.is_dir():
+        raise ValueError("需要素材文件夹")
+    output = folder / "manifest.json"
+    old = read(output) if output.exists() else {}
+    if old and Path(old["root"]) != root:
+        raise ValueError("库名已绑定其他目录，请换库名")
+    if refs is None:
+        refs = old.get("references", ["参考视频"])
+    previous = {f["id"]: f for f in old.get("files", [])}
+    paths = defaultdict(list)
+    counts = Counter()
+    def fail(error):
+        raise error
+    for parent, _, names in os.walk(root, onerror=fail):
+        for name in names:
+            path = Path(parent) / name
+            ext = path.suffix.lower()
+            counts[ext] += 1
+            if ext in VIDEO | SIDE:
+                paths[path.with_suffix("")].append(path)
+    files, jobs = [], []
+    for _, group in sorted(paths.items()):
+        originals = [p for p in group if p.suffix.lower() in VIDEO - {".lrf"}]
+        for path in sorted(originals or [p for p in group if p.suffix.lower() == ".lrf"]):
+            rel = path.relative_to(root).as_posix()
+            uid = hashlib.sha256(rel.encode()).hexdigest()[:16]
+            role = "reference" if any(Path(r) in Path(rel).parents or Path(r) == Path(rel)
+                                      for r in refs) else "source"
+            if path.suffix.lower() == ".lrf":
+                role = "proxy"
+            sidecars = sorted(p for p in group if p != path and p not in originals)
+            stats = []
+            for p in [path, *sidecars]:
+                s = p.stat()
+                stats.append([p.relative_to(root).as_posix(), s.st_size, s.st_mtime_ns])
+            version = hashlib.sha256(json.dumps(stats).encode()).hexdigest()[:20]
+            item = dict(id=uid, path=rel, role=role, version=version, bytes=stats[0][1],
+                        mtimeNs=stats[0][2], sidecars=[s[0] for s in stats[1:]])
+            prior = previous.get(uid, {})
+            if prior.get("version") == version and "duration" in prior:
+                item = {**prior, **item}
+            else:
+                jobs.append((item, path))
+            files.append(item)
+    if len({f["id"] for f in files}) != len(files):
+        raise ValueError("素材 ID 冲突")
+    data = dict(schema=1, root=str(root), references=refs, counts=counts, files=files)
+    return data, jobs, previous
+
+
+def scan(folder, root, refs):
+    data, jobs, _ = inventory(folder, root, refs)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for (item, _), metadata in zip(jobs, pool.map(probe, [p for _, p in jobs])):
+            item.update(metadata)
+    save(folder / "manifest.json", data)
+    return data
+
+
+def intake(root, name=None):
+    """Read directory metadata and current notes without decoding or persisting anything."""
+    resolved = root.resolve(strict=True)
+    if not name:
+        matches = sorted(p.parent.name for p in BASE.glob("*/manifest.json")
+                         if Path(read(p)["root"]) == resolved)
+        if len(matches) > 1:
+            raise ValueError(f"多个库对应同一目录，用 --name 指定其中一个 {matches}")
+        name = matches[0] if matches else re.sub(r"[^\w-]+", "-", resolved.name).strip("-") or "视频素材"
+        if not matches and (library(name).exists() or name.upper() == "ALL"):
+            name += "-" + hashlib.sha256(str(resolved).encode()).hexdigest()[:8]
+    if name.upper() == "ALL":
+        raise ValueError("ALL 保留给跨库检索")
+    folder = library(name)
+    data, jobs, previous = inventory(folder, resolved, None)
+    known = [f for f in data["files"] if "duration" in f]
+    added = sum(f["id"] not in previous for f, _ in jobs)
+    removed = len(previous.keys() - {f["id"] for f in data["files"]})
+    unfinished = total = 0
+    for w in windows({**data, "files": known}):
+        total += 1
+        unfinished += any(pending(row) for row in rows(folder, w))
+    state = "ready"
+    if not data["files"]:
+        state = "empty"
+    elif jobs or removed or unfinished:
+        state = "index"
+    result = dict(state=state, library=name, root=str(root.absolute()), files=len(data["files"]),
+                  newFiles=added, changedOrFailedFiles=len(jobs)-added, removedFiles=removed,
+                  currentWindows=total, pendingWindows=unfinished)
+    if state == "index":
+        result["handoff"] = (
+            f"请在「{Path(__file__).resolve().parents[1]}」打开《命令.md》，直接按“索引执行规范”执行。"
+            f"素材目录「{root.absolute()}」，库名「{name}」，参考片相对路径为 {json.dumps(data['references'], ensure_ascii=False)}。"
+            "你是索引执行 Agent，不再转派。先 scan，保留有效记录，连续分批补齐所有未读时段。"
+            "实际看画面并核对声音，只写可按原片时间和来源复核的事实。禁止评价、打分、选段、创意推断和剪辑建议。"
+            "无法核实的部分标 pending 并写明原因。只读原素材，只写本库，不建工程、不剪辑、不导出。"
+            "完成后运行 status，回报库名、索引路径、覆盖情况、未核实项及读取错误。")
+    return result
+
+
+def windows(data):
+    for f in data["files"]:
+        if "error" in f:
+            continue
+        for start in range(0, math.ceil(f["duration"]), 20):
+            yield dict(key=f"{f['id']}-{f['version']}-{start}", id=f["id"], role=f["role"],
+                       path=str(Path(data["root"]) / f["path"]), start=start,
+                       end=min(start + 20, f["duration"]), audioTracks=f["audioTracks"])
+
+
+def note_path(folder, w):
+    return folder / "notes" / (w["key"] + ".json")
+
+
+TEXT_FIELDS = {"visual", "subject", "scene", "shot", "motion", "light", "audio", "missing"}
+FIELDS = TEXT_FIELDS | {"start", "end", "picture", "sound", "tags", "speech", "evidence", "step"}
+# Screen editorial language in annotations only. Verbatim speech may itself contain opinions.
+EDITORIAL = re.compile(
+    r"建议|推荐|适合|适用作|可用于|可作为|可用片段|最佳|首选|优先选|必选|必用|值得|"
+    r"废片|精彩|震撼|绝美|漂亮|好看|高级感|电影感|氛围感|有质感|构图好|画面美|"
+    r"剪辑用途|开场镜头|转场镜头|结尾镜头|评分|打分|审美|叙事功能|"
+    r"\b(recommend(?:ed)?|best shot|beautiful|cinematic|ideal for|use as)\b", re.I)
+
+
+def factual_text(value):
+    if not isinstance(value, str) or not value.strip() or EDITORIAL.search(value):
+        raise ValueError("标注只允许可核实的视听事实，原话请逐句写入 speech")
+
+
+def validate_observation(row):
+    extra = set(row) - FIELDS
+    if extra:
+        raise ValueError(f"索引不接受这些字段 {sorted(extra)}")
+    for field in TEXT_FIELDS.intersection(row):
+        factual_text(row[field])
+    if not isinstance(row.get("tags"), list):
+        raise ValueError("tags 应为字符串数组")
+    for tag in row["tags"]:
+        factual_text(tag)
+    sources = row.get("evidence")
+    if not isinstance(sources, list) or any(s not in ("frames", "video", "audio", "transcript") for s in sources):
+        raise ValueError("evidence 只能记录实际核对过的来源")
+    if row["picture"] == "reviewed" and (not row.get("visual") or not {"frames", "video"}.intersection(sources)):
+        raise ValueError("已核对画面需要画面描述和来源")
+    if "frames" in sources:
+        if type(row.get("step")) not in (float, int) or not 0 < row["step"] <= 1:
+            raise ValueError("抽帧证据需要记录实际采样间隔 step（秒）")
+    elif "step" in row:
+        raise ValueError("仅抽帧时记录 step")
+    if row["sound"] == "reviewed" and (not row.get("audio") or not {"audio", "transcript"}.intersection(sources)):
+        raise ValueError("已核对声音需要声音描述和来源")
+    if pending(row) and not row.get("missing"):
+        raise ValueError("未核实项需要写明缺失原因 missing")
+    if row["sound"] == "none" and (row.get("audio") or row.get("speech") or {"audio", "transcript"}.intersection(sources)):
+        raise ValueError("无音轨时不能标注声音或对白")
+    if not isinstance(row.get("speech", []), list):
+        raise ValueError("speech 应为逐句原话数组")
+    for line in row.get("speech", []):
+        if (not isinstance(line, dict) or set(line) != {"start", "end", "speaker", "text"}
+                or not {"audio", "transcript"}.intersection(sources)
+                or not row["start"] <= line["start"] < line["end"] <= row["end"]
+                or not isinstance(line["text"], str) or not line["text"].strip()):
+            raise ValueError("对白需有来源、段内起止时间、说话人和原话")
+        factual_text(line["speaker"])
+
+
+def validate(w, note):
+    if set(note) - {"key", "segments", "author"}:
+        raise ValueError("工作段只接受 key、segments 和可选的 author")
+    if "author" in note:
+        factual_text(note["author"])
+    if note["key"] != w["key"] or not note["segments"]:
+        raise ValueError("工作段不匹配或为空")
+    cursor = w["start"]
+    for row in note["segments"]:
+        if row["start"] != cursor or not cursor < row["end"] <= w["end"]:
+            raise ValueError(f"原片时间必须连续，当前应从 {cursor} 开始")
+        cursor = row["end"]
+        if row["picture"] not in ("reviewed", "pending") or row["sound"] not in (
+                ("reviewed", "pending") if w["audioTracks"] else ("none",)):
+            raise ValueError("请分别核对画面和音轨状态")
+        validate_observation(row)
+    if cursor != w["end"]:
+        raise ValueError("未覆盖本段末尾")
+
+
+def rows(folder, w):
+    path = note_path(folder, w)
+    if path.exists():
+        note = read(path)
+        validate(w, note)
+        return note["segments"]
+    return [dict(start=w["start"], end=w["end"], picture="pending",
+                 sound="pending" if w["audioTracks"] else "none", visual="", tags=[])]
+
+
+def pending(row):
+    return "pending" in (row["picture"], row["sound"])
+
+
+def report(folder, data):
+    files = data["files"]
+    dup = Counter((Path(f["path"]).name, f["bytes"]) for f in files)
+    stats = defaultdict(Counter)
+    groups = defaultdict(list)
+    for f in files:
+        s = stats[f["role"]]
+        s["files"] += 1
+        s["seconds"] += f.get("duration", 0)
+        s["errors"] += int("error" in f)
+        groups[Path(f["path"]).parent.as_posix()].append(f)
+    missing = []
+    for w in windows(data):
+        s = stats[w["role"]]
+        s["windows"] += 1
+        segments = rows(folder, w)
+        if any(pending(r) for r in segments):
+            missing.append(w["key"])
+            s["pending"] += 1
+        for r in segments:
+            for field in ("picture", "sound"):
+                if r[field] == "reviewed":
+                    s[field + "Seconds"] += r["end"] - r["start"]
+    result = dict(library=folder.name, root=data["root"], stats=stats,
+                  possibleDuplicateGroups=sum(n > 1 for n in dup.values()),
+                  pending=len(missing), errors=[f["path"] for f in files if "error" in f])
+    lines = [f"# {folder.name} · 视频索引", "", data["root"], "",
+             "索引只记录视听事实。覆盖秒数按已标注的原片区间统计，抽帧间隔及声音来源见每段记录。", "",
+             "| 分类 | 文件 | 小时 | 工作段 | 待核对段 | 画面标注覆盖（秒） | 声音标注覆盖（秒） | 读取失败 |",
+             "|---|---:|---:|---:|---:|---:|---:|---:|"]
+    for role, s in sorted(stats.items()):
+        lines.append(f"| {role} | {s['files']} | {s['seconds']/3600:.3f} | {s['windows']} | "
+                     f"{s['pending']} | {s['pictureSeconds']:.1f} | {s['soundSeconds']:.1f} | {s['errors']} |")
+    lines += ["", f"同名同大小候选共 {result['possibleDuplicateGroups']} 组，未自动合并。",
+              "source 为原片，reference 为参考片，proxy 为缺少同名原片的代理。", "",
+              "| 子目录 | 文件数 | 分钟 |", "|---|---:|---:|"]
+    for group, items in sorted(groups.items()):
+        lines.append(f"| {group} | {len(items)} | {sum(i.get('duration',0) for i in items)/60:.2f} |")
+    lines += ["", "从工作区根目录检索，默认只查原片。", "", "\x60\x60\x60powershell",
+              f".\\.venv\\Scripts\\python.exe -X utf8 scripts/video_index.py find {folder.name} --limit 5",
+              "\x60\x60\x60", "", "详见 [执行命令](../../../命令.md)。"]
+    save(folder / "索引.md", "\n".join(lines) + "\n")
+    save(folder / "progress.json", dict(result, pendingKeys=missing))
+    return result
+
+
+def lookup(folder, data, action, role, words, fresh=False):
+    by_id = {f["id"]: f for f in data["files"]}
+    for w in windows(data):
+        if role != "all" and w["role"] != role:
+            continue
+        if fresh and note_path(folder, w).exists():
+            continue
+        f = by_id[w["id"]]
+        parts = rows(folder, w)
+        if action == "next":
+            if any(pending(r) for r in parts):
+                yield {**w, "prior": parts, "sidecars": f["sidecars"]}
+            continue
+        for row in parts:
+            content = json.dumps([f["path"], f["id"], f["size"], f["codec"], f["fps"], list(row.values())],
+                                 ensure_ascii=False).casefold()
+            if all(word.casefold() in content for word in words):
+                yield dict(library=folder.name, **w, fps=f["fps"], size=f["size"], segment=row)
+
+
+def packet(folder, w, step):
+    """Decode a complete window and retain timed previews and abrupt changes."""
+    import subprocess
+    import numpy as np
+    from PIL import Image, ImageDraw
+    if not math.isfinite(step) or not 0.04 <= step <= 1:
+        raise ValueError("预览间隔范围为 0.04–1 秒")
+    out = folder / "cache" / w["key"] / str(step)
+    out.mkdir(exist_ok=True, parents=True)
+    frames, pages, tracks = [], [], []
+    start, end = w["start"], w["end"]
+    with av.open(w["path"]) as c:
+        v = stream(c)
+        v.thread_type = "AUTO"
+        origin = v.start_time or 0
+        if start:
+            c.seek(origin + int(start / v.time_base), stream=v)
+        prev = None
+        last = None
+        for frame in c.decode(v):
+            t = float((frame.pts - origin) * v.time_base)
+            if t >= end:
+                break
+            if t < start:
+                continue
+            small = frame.reformat(width=48, height=27, format="gray").to_ndarray().astype("int16")
+            if not frames or t - frames[-1][0] >= step - 0.0001 or np.abs(small - prev).mean() > 26:
+                frames.append((t, frame.to_image(width=288, height=max(2, round(288*v.height/v.width)))))
+            prev, last = small, (t, frame)
+        if last is None:
+            raise ValueError("未解出画面，需核对源时间戳")
+        if last[0] != frames[-1][0]:
+            frames.append((last[0], last[1].to_image(width=288, height=max(2, round(288*v.height/v.width)))))
+    for offset in range(0, len(frames), 20):
+        page = frames[offset:offset+20]
+        height = page[0][1].height + 20
+        sheet = Image.new("RGB", (288 * min(4, len(page)), math.ceil(len(page)/4)*height))
+        draw = ImageDraw.Draw(sheet)
+        for n, (t, image) in enumerate(page):
+            x, y = n % 4 * 288, n // 4 * height
+            sheet.paste(image, (x, y))
+            draw.text((x+4, y+height-18), f"{t:.3f}s", fill="white")
+        path = out / f"page-{offset//20:03}.jpg"
+        sheet.save(path, quality=88)
+        pages.append(str(path))
+    for i in range(w["audioTracks"]):
+        path = out / f"audio-{i}.wav"
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-ss", str(start),
+                        "-i", w["path"], "-t", str(end-start), "-map", f"0:a:{i}",
+                        "-ac", "1", "-ar", "16000", str(path)], check=True)
+        if path.stat().st_size < 100:
+            raise ValueError("音轨为空，需检查时间范围")
+        tracks.append(str(path))
+    return {**w, "pages": pages, "audio": tracks, "timestamps": [round(t, 6) for t, _ in frames]}
+
+
+def main():
+    from itertools import islice
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="action", required=True)
+    check = commands.add_parser("intake", help="剪辑开工时只读检查索引，按需生成转发文字")
+    check.add_argument("root", type=Path)
+    check.add_argument("--name", help="指定已有库名或新库名，默认按素材目录匹配")
+    for action in ("scan", "status", "next", "find", "packet", "submit"):
+        sub = commands.add_parser(action)
+        sub.add_argument("name", help="库名，find 使用 ALL 可跨库")
+        if action == "scan":
+            sub.add_argument("root", type=Path)
+            sub.add_argument("--reference", action="append", help="相对根目录的参考片目录或文件，可重复")
+        if action in {"find", "next"}:
+            sub.add_argument("--limit", type=int, default=10)
+            sub.add_argument("--role", choices=("source", "reference", "proxy", "all"),
+                             default="source" if action == "find" else "all")
+        if action == "find":
+            sub.add_argument("terms", nargs="*")
+        if action == "next":
+            sub.add_argument("--fresh", action="store_true", help="跳过已有部分记录的段")
+        if action == "packet":
+            sub.add_argument("key")
+            sub.add_argument("--step", type=float, default=0.5)
+        if action == "submit":
+            sub.add_argument("file", type=Path)
+    a = parser.parse_args()
+    if a.action == "intake":
+        return intake(a.root, a.name)
+    folder = library(a.name)
+    if a.action == "scan":
+        if a.name == "ALL":
+            parser.error("ALL 保留给跨库检索")
+        return report(folder, scan(folder, a.root, a.reference))
+    if a.action in {"find", "next"}:
+        folders = sorted(p.parent for p in BASE.glob("*/manifest.json")) if (
+            a.action == "find" and a.name == "ALL") else [folder]
+        return list(islice((match for p in folders for match in lookup(
+            p, read(p / "manifest.json"), a.action, a.role, getattr(a, "terms", []),
+            getattr(a, "fresh", False))), a.limit))
+    data = read(folder / "manifest.json")
+    if a.action == "status":
+        return report(folder, data)
+    jobs = {w["key"]: w for w in windows(data)}
+    if a.action == "packet":
+        return packet(folder, jobs[a.key], a.step)
+    notes = read(a.file)
+    if not isinstance(notes, list):
+        notes = [notes]
+    if len({note["key"] for note in notes}) != len(notes):
+        raise ValueError("批次中工作段重复")
+    for note in notes:
+        validate(jobs[note["key"]], note)
+    for note in notes:
+        save(note_path(folder, jobs[note["key"]]), note)
+    return report(folder, data)
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
+    print(json.dumps(main(), ensure_ascii=False, indent=2))
