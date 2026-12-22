@@ -44,15 +44,15 @@ $id = '20261220-2211-zhonghuan-talk/versions/原片剪辑台'
 
 | 用途 | 原生调用 |
 | --- | --- |
-| 发现与回读 | `{"action":"describe"}` 列出动作、命令字段、曲线预设和视图参数。inspect 可带 full=true 取得完整片段。document 返回工程原文与路径。evidence 读取脚本、对白、原片与核对警告。 |
-| 选择 | target 支持 `"layer:story17"`、`"audio:voice1"`、`"fx:details"`、键数组，或 `{"track":"video","at":80.44}`。用 before、after、search 按结束、开始时间和文字筛选。轨道为 video、caption、graphic、music、sound、lut、neural。 |
+| 发现与回读 | `{"action":"describe"}` 列出动作、命令字段、曲线预设和视图参数。`inspect` 默认精简字段，支持 `summary:true` 输出分组与轨道大纲、`fields:[...]` 按需选键、`limit/offset` 分页及 `full:true` 全量；未筛选且超过 80 条时自动截断并附分组大纲。离线查询（无需启动 Studio）可用 `python -m motionforge spec <工程> --summary/--group/--track/--type/--range/--fields/--assets`；离线校验写入可用 `python -m motionforge edit <工程> --dry-run --request/--file`；接力摘要可用 `python -m motionforge handoff <项目> --compact`。`document` 返回工程原文与路径，`evidence` 读取脚本、对白、原片与核对警告。 |
+| 选择 | target 支持 `"layer:story17"`、`"audio:voice1"`、`"fx:details"`、键数组，或 `{"track":"video","at":80.44}`。选择器支持 `before`、`after`、`search`、`group`（空串匹配未分组）、`type`（图层类型、`audio` 或 `fx` kind）和 `range:[start,end]`（半开区间重叠）。轨道为 video、caption、graphic、music、sound、lut、neural。 |
 | 素材与替换 | sources 列出原片和可用 asset ID。source 指定 source 和 at 抽原片帧。import 指定 file 和 revision 登记本机媒体，可加 start。replace 使用 target、asset、sourceIn，默认继承，inherit=false 重置。insert、append 使用 asset、sourceIn、sourceOut，前者另传 start。 |
-| 时间轴 | split、left、right 使用 target 和 at，对应分割、删左、删右。delete 删除。trim 用 start/end，move 用 start，roll 给前镜头和新剪点 at，reorder 给 target 和 to。pack 明确收拢主画面空隙。可为新片段传 id，方便同批后续命令引用。 |
+| 时间轴 | split、left、right 使用 target 和 at，对应分割、删左、删右。delete 删除。trim 用 start/end，move 用 start，shift 用 target 和 delta 批量相对平移（含内部关键帧），clone 用 target 复制图层/音轨/效果（支持 id/delta/values/index），addLayer/addAudio 直接新增图层或音轨，setMeta 合并 meta（含同步 main.duration），roll 给前镜头和新剪点 at，reorder 给 target 和 to。pack 明确收拢主画面空隙。可为新片段传 id，方便同批后续命令引用。 |
 | 速度 | speed 传 rate、duration、preset、points 其一。points 为一组 [归一化时间, 倍率]，横坐标从 0 到 1，纵坐标 0.1–10。lock 决定是否固定片长。前端和原生调用共用 cut-presets.json。 |
 | 属性与效果 | set 递归合并 values，可写 text、transform、grade、finishMix、gainDb、enabled、amount、settings 等。copyGrade 用 from 和 target。effect 指定 kind、start，按需传 end、amount、settings 或 lut。luts 枚举 LUT，传 file 导入。patch 的 operations 使用与 Studio 相同的 JSON Patch。 |
-| 预览与试听 | preview 传 at、quality、mode。main 读主合成，grade、auto、exact 返回对比帧及示波器，live、render 按 count 取得最多 120 帧自动或精校缓存。listen 传 at、seconds、solo，solo 用音轨键数组或轨道选择器，返回 WAV。媒体文件写入当前工程 .cache/agent-cut。 |
+| 预览与试听 | preview 传 at、quality、mode。main 读主合成，grade、auto、exact 返回对比帧及示波器，live、render 按 count 取得最多 120 帧自动或精校缓存。工程局部验帧用 `contact-sheet --start/--end --max-edge 1536`（MCP 同名 `start`/`end`/`maxEdge`）；任意参考片抽帧拼图用 `python -m motionforge frames <视频> --start/--end --count 8 --max-edge 1536`。listen 传 at、seconds、solo，solo 用音轨键数组或轨道选择器，返回 WAV。媒体文件写入当前工程 .cache/agent-cut。 |
 | 视图 | `{"action":"view","view":{"at":80.44,"zoom":4,"grade":true,"quality":"half","wipe":25,"solo":["music"],"marks":[80.44]}}` 生成带监看状态的直达链接。可指定工具、选区、磁吸、自动吸附、预览轴、左右对照与预览引擎。打开链接时生效，独立于已打开页面和导出参数。 |
-| 历史及输出 | undo、redo 使用最新 revision。仅在用户明确授权输出时调用 export，传 revision 和 options。exports 查历史，exportStatus、cancelExport 传 job。 |
+| 历史及输出 | undo、redo 使用最新 revision。`edit` 试算（`dryRun:true`）默认只回精简字段及本批 `set` 改动的键，传 `full:true` 可看完整对象。仅在用户明确授权输出时调用 export，传 revision 和 options。exports 查历史，exportStatus、cancelExport 传 job。 |
 
 原生编辑测试用 `python -m unittest tests.test_cut_agent tests.test_cut_fx`，浏览器交互回归用 `python -m unittest scripts.test_studio_animation`。新增功能同步补原生命令、回读和回归。
 

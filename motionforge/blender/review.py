@@ -17,17 +17,22 @@ def tile(path):
     return background.convert("RGB")
 
 
-def sheet(entries, path, columns=3):
+def sheet(entries, path, columns=3, max_edge=1536):
     columns = min(len(entries), columns)
     w, h = 400, 250
     rows = (len(entries)+columns-1)//columns
+    if max_edge and max_edge > 0 and max(columns*w, rows*h) > max_edge:
+        ratio = min(max_edge/(columns*w), max_edge/(rows*h))
+        w = max(80, int(w*ratio))
+        h = max(60, int(h*ratio))
+    label_h = min(24, max(16, h//6))
     sheet = Image.new("RGB", (columns*w, rows*h), "#10161d")
     draw = ImageDraw.Draw(sheet)
     for index, (label, filename) in enumerate(entries):
-        image = ImageOps.contain(tile(filename), (w-10, h-30))
+        image = ImageOps.contain(tile(filename), (w-10, max(16, h-label_h-6)))
         x, y = index%columns*w, index//columns*h
-        sheet.paste(image, (x+(w-image.width)//2, y+(h-24-image.height)//2))
-        draw.text((x+9, y+h-21), label, fill="#d0eee5")
+        sheet.paste(image, (x+(w-image.width)//2, y+(h-label_h-image.height)//2))
+        draw.text((x+9, y+h-label_h+3), label, fill="#d0eee5")
     sheet.save(path)
 
 

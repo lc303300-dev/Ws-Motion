@@ -8,10 +8,12 @@ from .state import apply_patch
 
 COMMANDS = {
     "set": "target values", "copyGrade": "target from", "split": "target at id", "left": "target at", "right": "target at",
-    "delete": "target", "trim": "target start end", "move": "target start",
+    "delete": "target", "trim": "target start end", "move": "target start", "shift": "target delta",
     "roll": "target at", "reorder": "target to", "pack": "",
     "speed": "target rate duration preset points lock", "replace": "target asset sourceIn inherit",
     "append": "asset sourceIn sourceOut id", "insert": "asset sourceIn sourceOut start id",
+    "addLayer": "layer index", "clone": "target id delta values index",
+    "addAudio": "track index", "setMeta": "values",
     "effect": "kind start end amount lut settings id enabled", "patch": "operations",
 }
 TRACKS = ("video", "caption", "graphic", "music", "sound", "lut", "neural")
@@ -47,7 +49,7 @@ def select(doc, target=None):
     if target is None:
         return available
     if isinstance(target, dict):
-        unknown = target.keys()-{"track", "at", "before", "after", "search"}
+        unknown = target.keys()-{"track", "at", "before", "after", "search", "group", "type", "range"}
         if unknown or not target:
             raise ValueError(f"选择器无效 {target}")
         if "track" in target:
@@ -57,6 +59,29 @@ def select(doc, target=None):
                 t = number(target[key])
                 available = [r for r in available if (r["start"] <= t < r["end"] if key == "at" else
                              r["end"] <= t if key == "before" else r["start"] >= t)]
+        if "range" in target:
+            span = target["range"]
+            if not isinstance(span, (list, tuple)) or len(span) != 2:
+                raise ValueError("range 需要 [start, end] 两个数字")
+            start, end = number(span[0]), number(span[1])
+            if end <= start:
+                raise ValueError("range 结束时间必须大于开始时间")
+            available = [r for r in available if r["end"] > start and r["start"] < end]
+        if "group" in target:
+            wanted = str(target["group"])
+            if wanted == "":
+                available = [r for r in available if not (r["item"].get("group") or "").strip()]
+            else:
+                needle = wanted.casefold()
+                available = [r for r in available if needle in str(r["item"].get("group") or "").casefold()]
+        if "type" in target:
+            wanted_type = str(target["type"])
+            available = [
+                r for r in available
+                if (("audio" if r["key"].startswith("audio:")
+                     else r["item"].get("kind") if r["key"].startswith("fx:")
+                     else r["item"].get("type")) == wanted_type)
+            ]
         if "search" in target:
             term = target["search"].casefold()
             available = [r for r in available if any(term in str(r["item"].get(k, "")).casefold()
@@ -67,6 +92,52 @@ def select(doc, target=None):
     if len(found) != len(keys):
         raise ValueError("未找到目标，或存在重复 ID。请使用 layer:、audio: 或 fx: 前缀")
     return found
+
+
+def summarize(doc, selected=None):
+    items = list(rows(doc)) if selected is None else list(selected)
+    tracks = {}
+    groups = {}
+    for r in items:
+        tname = r["track"]
+        t = tracks.setdefault(tname, {"count": 0, "start": r["start"], "end": r["end"]})
+        t["count"] += 1
+        t["start"] = min(t["start"], r["start"])
+        t["end"] = max(t["end"], r["end"])
+        gname = (r["item"].get("group") or "(ungrouped)").split("/", 1)[0]
+        g = groups.setdefault(gname, {
+            "group": gname,
+            "_tracks": set(),
+            "count": 0,
+            "start": r["start"],
+            "end": r["end"],
+            "sampleKeys": [],
+        })
+        g["_tracks"].add(tname)
+        g["count"] += 1
+        g["start"] = min(g["start"], r["start"])
+        g["end"] = max(g["end"], r["end"])
+        if len(g["sampleKeys"]) < 3:
+            g["sampleKeys"].append(r["key"])
+    ordered_groups = [
+        {
+            "group": g["group"],
+            "tracks": sorted(g["_tracks"]),
+            "count": g["count"],
+            "start": g["start"],
+            "end": g["end"],
+            "sampleKeys": g["sampleKeys"],
+        }
+        for g in sorted(groups.values(), key=lambda entry: (entry["start"], entry["group"]))
+    ]
+    return {
+        "meta": doc["meta"],
+        "totalRows": len(items),
+        "assetCount": len(doc.get("assets", {})),
+        "fontCount": len(doc.get("fonts", {})),
+        "tracks": tracks,
+        "groups": ordered_groups,
+    }
 
 
 def merge(item, values):
@@ -184,10 +255,50 @@ def change(doc, e):
         item["end"] = snap(item["end"], fps) if "end" in item else next_start
         existing.append(item)
         return doc
+    if op == "setMeta":
+        if not isinstance(e.get("values"), dict) or not e["values"]:
+            raise ValueError("setMeta 需要非空 values 对象")
+        merge(meta, e["values"])
+        if "duration" in e["values"]:
+            main["duration"] = meta["duration"]
+        return doc
+    if op == "addLayer":
+        if not isinstance(e.get("layer"), dict):
+            raise ValueError("addLayer 需要 layer 对象")
+        layer = deepcopy(e["layer"])
+        layer.setdefault("id", uuid4().hex)
+        if not isinstance(layer["id"], str) or not layer["id"].strip():
+            raise ValueError("layer.id 需要非空字符串")
+        if any(item.get("id") == layer["id"] for item in layers):
+            raise ValueError(f"重复的图层 ID: {layer['id']}")
+        if "index" in e:
+            if type(e["index"]) is not int:
+                raise ValueError("index 需要整数")
+            layers.insert(max(0, min(len(layers), e["index"])), layer)
+        else:
+            layers.append(layer)
+        return doc
+    if op == "addAudio":
+        if not isinstance(e.get("track"), dict):
+            raise ValueError("addAudio 需要 track 对象")
+        tr = deepcopy(e["track"])
+        tr.setdefault("id", uuid4().hex)
+        if not isinstance(tr["id"], str) or not tr["id"].strip():
+            raise ValueError("track.id 需要非空字符串")
+        tracks = doc.setdefault("audio", {}).setdefault("tracks", [])
+        if any(item.get("id") == tr["id"] for item in tracks):
+            raise ValueError(f"重复的音轨 ID: {tr['id']}")
+        if "index" in e:
+            if type(e["index"]) is not int:
+                raise ValueError("index 需要整数")
+            tracks.insert(max(0, min(len(tracks), e["index"])), tr)
+        else:
+            tracks.append(tr)
+        return doc
     if e["target"] is None:
         raise ValueError("编辑需要明确指定 target")
     selected = select(doc, e["target"])
-    if not selected or (len(selected) > 1 and op not in ("set", "copyGrade", "delete", "left", "right", "split")):
+    if not selected or (len(selected) > 1 and op not in ("set", "copyGrade", "delete", "left", "right", "split", "shift")):
         raise ValueError("请选择有效目标，位移、变速、替换等操作每次指定一个片段")
     if len(selected) > 1 and "id" in e:
         raise ValueError("多选分割时请让系统分配新 ID")
@@ -227,6 +338,37 @@ def change(doc, e):
             bounds(row, snap(e.get("start", a), fps), snap(e.get("end", b), fps))
         elif op == "move":
             start = snap(e["start"], fps)
+            bounds(row, start, round(start+b-a, 9), move=True)
+        elif op == "clone":
+            copy_item = deepcopy(x)
+            new_id = e.get("id") or (("caption-" if row["track"] == "caption" else "") + uuid4().hex)
+            if not isinstance(new_id, str) or not new_id.strip():
+                raise ValueError("clone.id 需要非空字符串")
+            if any(item.get("id") == new_id for item in items):
+                raise ValueError(f"重复的时间轴 ID: {new_id}")
+            copy_item["id"] = new_id
+            if "delta" in e:
+                delta = number(e["delta"])
+                new_start = snap(a + delta, fps)
+                new_end = round(new_start + (b - a), 9)
+                bounds({**row, "item": copy_item}, new_start, new_end, move=True)
+            if "values" in e:
+                if not isinstance(e["values"], dict):
+                    raise ValueError("clone.values 需要对象")
+                if "id" in e["values"]:
+                    raise ValueError("请通过 clone.id 指定新 ID")
+                merge(copy_item, e["values"])
+            if "index" in e:
+                if type(e["index"]) is not int:
+                    raise ValueError("index 需要整数")
+                items.insert(max(0, min(len(items), e["index"])), copy_item)
+            else:
+                items.insert(i + 1, copy_item)
+        elif op == "shift":
+            if "delta" not in e:
+                raise ValueError("请提供偏移秒数 delta")
+            delta = number(e["delta"])
+            start = snap(a+delta, fps)
             bounds(row, start, round(start+b-a, 9), move=True)
         elif op == "roll":
             other = next((v for v in video_rows(doc) if v["start"] == b), None)
@@ -288,7 +430,7 @@ def compile_edits(original, edits, *, bin_assets=None):
                 end = max(k["v"] for k in x["timeRemap"]["k"])
             if limit is not None and end > limit+1e-7:
                 raise ValueError(f"{key} 原片余量不足")
-    if any(e["op"] in ("speed", "trim", "move", "roll", "insert", "reorder", "pack") for e in edits):
+    if any(e["op"] in ("speed", "trim", "move", "roll", "insert", "reorder", "pack", "shift", "addLayer", "clone") for e in edits):
         videos = video_rows(doc)
         for a, b in zip(videos, videos[1:]):
             if a["end"] > b["start"]+1e-7 and (a["key"] in touched or b["key"] in touched):

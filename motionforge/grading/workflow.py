@@ -117,7 +117,7 @@ def read_frames(path, layers=None, times=None, detector=None):
     return list(samples.values())
 
 
-def contact(rows, dest):
+def contact(rows, dest, max_edge=1536):
     sheet = Image.new("RGB", (1200, len(rows) * 256), "#111719")
     draw = ImageDraw.Draw(sheet)
     for i, row in enumerate(rows):
@@ -127,6 +127,12 @@ def contact(rows, dest):
             x, y = 400 * j, 256 * i
             sheet.paste(img, (x + (400 - img.width) // 2, y + 25 + (222 - img.height) // 2))
             draw.text((x + 8, y + 5), label, fill="#e6eee8")
+    if max_edge and max_edge > 0 and max(sheet.width, sheet.height) > max_edge:
+        ratio = max_edge / max(sheet.width, sheet.height)
+        sheet = sheet.resize(
+            (max(1, int(sheet.width * ratio)), max(1, int(sheet.height * ratio))),
+            Image.Resampling.LANCZOS,
+        )
     sheet.save(dest, quality=94)
 
 

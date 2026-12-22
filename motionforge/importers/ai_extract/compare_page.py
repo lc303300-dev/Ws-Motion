@@ -101,7 +101,11 @@ def main(argv=None):
         result["diffVis"] = str(save_diff_vis(args.page_dir, shot, args.diff))
     if args.json:
         atomic_json(args.json, result)
-    print(json.dumps(result, ensure_ascii=False, indent=2))
+    import os
+    if os.environ.get("MOTIONFORGE_PRETTY") == "1":
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
     return int(result["whole_meanDiff"] > 8 or not result.get("pass", True))
 
 

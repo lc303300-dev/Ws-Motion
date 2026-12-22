@@ -23,11 +23,14 @@ def spec_path(location: Path):
 
 
 def report(value, destination=None):
-    rendered = json.dumps(value, ensure_ascii=False, indent=2)
     if destination:
+        rendered = json.dumps(value, ensure_ascii=False, indent=2)
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text(rendered + "\n", encoding="utf-8")
-    print(rendered)
+    if os.environ.get("MOTIONFORGE_PRETTY") == "1":
+        print(json.dumps(value, ensure_ascii=False, indent=2))
+    else:
+        print(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
 
 
 def render_three_command(args):
@@ -89,6 +92,9 @@ def render_contact_sheet(
     count: int = 8,
     columns: int = 4,
     scale: float = 0.35,
+    start: float | None = None,
+    end: float | None = None,
+    max_edge: int | None = 1536,
     output: Path | None = None,
 ):
     from PIL import Image, ImageDraw
@@ -96,6 +102,12 @@ def render_contact_sheet(
     path = spec_path(location)
     if _schema_changed():
         args = ["contact-sheet", str(path), "--count", str(count), "--columns", str(columns), "--scale", str(scale)]
+        if start is not None:
+            args.extend(["--start", str(start)])
+        if end is not None:
+            args.extend(["--end", str(end)])
+        if max_edge is not None:
+            args.extend(["--max-edge", str(max_edge)])
         if output is not None:
             args.extend(["-o", str(output.resolve())])
         if times:
@@ -116,11 +128,20 @@ def render_contact_sheet(
                 raise ValueError(f"contact-sheet time {t} must lie in [0, {duration})")
             sampled.append(min(last, round(t * fps) / fps))
     else:
+        win_start = 0.0 if start is None else float(start)
+        if not 0 <= win_start < duration:
+            raise ValueError(f"contact-sheet start {win_start} must lie in [0, {duration})")
+        if end is not None and float(end) > duration + 1e-6:
+            raise ValueError(f"contact-sheet end {end} exceeds project duration {duration}")
+        win_end = last if end is None else min(last, float(end))
+        if win_end < win_start:
+            raise ValueError(f"contact-sheet end {win_end} must be >= start {win_start}")
         n = max(1, min(24, int(count)))
-        if n == 1 or last == 0:
-            sampled = [0.0]
+        if n == 1 or win_end == win_start:
+            sampled = [min(last, round(win_start * fps) / fps)]
         else:
-            sampled = sorted({min(last, round((last * i / (n - 1)) * fps) / fps) for i in range(n)})
+            span = win_end - win_start
+            sampled = sorted({min(last, round((win_start + span * i / (n - 1)) * fps) / fps) for i in range(n)})
 
     cols = max(1, min(len(sampled), int(columns)))
     rows = (len(sampled) + cols - 1) // cols
@@ -128,13 +149,27 @@ def render_contact_sheet(
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     with Renderer(project, path.parent) as renderer:
-        tw, th = renderer.size(scale)
         pad, label_h = 8, 22
+        effective_scale = scale
+        tw, th = renderer.size(effective_scale)
+        cap = int(max_edge) if max_edge is not None else 0
+        if cap > 0:
+            sheet_w = cols * (tw + pad) + pad
+            sheet_h = rows * (th + pad + label_h) + pad
+            if max(sheet_w, sheet_h) > cap:
+                avail_w = max(16, (cap - pad) // cols - pad)
+                avail_h = max(16, (cap - pad) // rows - pad - label_h)
+                ratio = min(avail_w / max(1, tw), avail_h / max(1, th))
+                effective_scale = max(0.05, scale * ratio)
+                tw, th = renderer.size(effective_scale)
+                while max(cols * (tw + pad) + pad, rows * (th + pad + label_h) + pad) > cap and effective_scale > 0.05:
+                    effective_scale = max(0.05, effective_scale * 0.98)
+                    tw, th = renderer.size(effective_scale)
         cell_w, cell_h = tw + pad, th + pad + label_h
         sheet = Image.new("RGB", (cols * cell_w + pad, rows * cell_h + pad), "#181A1F")
         draw = ImageDraw.Draw(sheet)
         for idx, t in enumerate(sampled):
-            pixels = renderer.rgba(t, scale=scale)
+            pixels = renderer.rgba(t, scale=effective_scale)
             tile = Image.frombytes("RGBA", (tw, th), pixels).convert("RGB")
             x = pad + (idx % cols) * cell_w
             y = pad + (idx // cols) * cell_h
@@ -151,6 +186,7 @@ def render_contact_sheet(
         "duration": duration,
         "fps": fps,
         "tileSize": {"width": tw, "height": th},
+        "sheetSize": {"width": sheet.width, "height": sheet.height},
         "times": sampled,
     }
 
@@ -163,6 +199,298 @@ def contact_sheet_command(args):
             count=args.count,
             columns=args.columns,
             scale=args.scale,
+            start=args.start,
+            end=args.end,
+            max_edge=args.max_edge,
+            output=args.output,
+        )
+    )
+    return 0
+
+
+def spec_command(args):
+    """Offline token-efficient spec.json inspector (no Studio server required)."""
+    from motionforge.schema.project import read_spec
+    from motionforge.studio.cut_agent import DEFAULT_INSPECT_CAP, _project_row
+    from motionforge.studio.cut_edits import select, summarize
+
+    candidate = Path(args.project)
+    if candidate.exists():
+        path = spec_path(candidate)
+    else:
+        path, _, _ = resolve_studio_target(args.project, for_test=True)
+    doc = read_spec(path)
+
+    filters = {}
+    if args.group is not None:
+        filters["group"] = args.group
+    if args.track is not None:
+        filters["track"] = args.track
+    if args.type is not None:
+        filters["type"] = args.type
+    if args.search is not None:
+        filters["search"] = args.search
+    if args.at is not None:
+        filters["at"] = args.at
+    if args.range is not None:
+        filters["range"] = list(args.range)
+
+    if args.key and filters:
+        raise ValueError("--key cannot be combined with --group/--track/--type/--search/--at/--range")
+    target = args.key if args.key else (filters or None)
+
+    selected = select(doc, target)
+    if args.summary or (target is None and not args.full and args.limit is None and not args.assets):
+        out = {"project": str(path), **summarize(doc, selected)}
+        if args.assets:
+            out["assets"] = doc.get("assets", {})
+            out["fonts"] = doc.get("fonts", {})
+        report(out)
+        return 0
+
+    total = len(selected)
+    offset = int(args.offset or 0)
+    if offset < 0:
+        raise ValueError("--offset must be >= 0")
+    limit = args.limit
+    if limit is not None and limit <= 0:
+        raise ValueError("--limit must be > 0")
+    auto_capped = False
+    if target is None and not args.full and limit is None and total > DEFAULT_INSPECT_CAP:
+        limit = DEFAULT_INSPECT_CAP
+        auto_capped = True
+    page = selected[offset:offset + limit] if limit is not None else selected[offset:]
+    fields = [f.strip() for f in args.fields.split(",") if f.strip()] if args.fields is not None else None
+    projected = [_project_row(r, full=bool(args.full), fields=fields) for r in page]
+    out = {
+        "project": str(path),
+        "meta": doc["meta"],
+        "rows": projected,
+        "totalRows": total,
+        "omittedRows": max(0, total - len(projected)),
+    }
+    if auto_capped:
+        out["groups"] = summarize(doc, selected)["groups"]
+        out["hint"] = "Use --summary, --group/--track/--type/--range/--at/--search, --fields, or --limit/--offset"
+    if args.assets:
+        out["assets"] = doc.get("assets", {})
+        out["fonts"] = doc.get("fonts", {})
+    report(out)
+    return 0
+
+
+def edit_command(args):
+    """Offline validated spec.json editor (no Studio server required)."""
+    from motionforge.core.cut_color import cube_path, read_cube
+    from motionforge.core.font_registry import FontRegistry
+    from motionforge.io import atomic_json
+    from motionforge.schema.project import Project, read_spec, resolve_asset
+    from motionforge.studio.cut_agent import COMPACT_ITEM_FIELDS, _project_row
+    from motionforge.studio.cut_edits import compile_edits, select
+
+    candidate = Path(args.project)
+    if candidate.exists():
+        path = spec_path(candidate)
+    else:
+        path, _, _ = resolve_studio_target(args.project, for_test=True)
+    doc = read_spec(path)
+
+    raw = args.request
+    if args.file:
+        raw = sys.stdin.read() if args.file == "-" else Path(args.file).read_text(encoding="utf-8-sig")
+    payload = json.loads(raw)
+    payload_dry_run = False
+    payload_full = False
+    if isinstance(payload, list):
+        edits = payload
+    elif isinstance(payload, dict) and isinstance(payload.get("edits"), list):
+        edits = payload["edits"]
+        payload_dry_run = bool(payload.get("dryRun"))
+        payload_full = bool(payload.get("full"))
+    else:
+        raise ValueError("需要编辑操作数组，或包含 edits 数组的对象")
+
+    dry_run = bool(args.dry_run or payload_dry_run)
+    full = bool(args.full or payload_full)
+    updated, ops, changed, deleted = compile_edits(doc, edits)
+    checked = Project.model_validate(updated)
+    for key, asset in checked.assets.items():
+        if updated["assets"][key] != doc.get("assets", {}).get(key):
+            resolve_asset(path.parent, asset.src)
+            if asset.inputLut:
+                read_cube(*cube_path(path.parent, asset.inputLut))
+    for item in updated.get("adjustments", []):
+        if item.get("lut"):
+            read_cube(*cube_path(path.parent, item["lut"]))
+
+    result = {
+        "project": str(path),
+        "dryRun": dry_run,
+        "changed": changed,
+        "deleted": deleted,
+        "sections": [op["path"] for op in ops],
+    }
+    if updated.get("fonts") != doc.get("fonts") or any(
+            r["item"].get("type") == "text" for r in select(updated, changed)):
+        result["fontWarnings"] = FontRegistry(checked, path.parent).warnings()
+
+    if dry_run:
+        extra_fields = {
+            k for e in edits
+            if isinstance(e, dict) and e.get("op") in ("set", "clone") and isinstance(e.get("values"), dict)
+            for k in e["values"]
+        }
+        if full:
+            result["proposed"] = select(updated, changed)
+        else:
+            keep = list(set(COMPACT_ITEM_FIELDS) | extra_fields)
+            result["proposed"] = [_project_row(r, fields=keep) for r in select(updated, changed)]
+    elif ops:
+        atomic_json(path, updated)
+    report(result)
+    return 0
+
+
+def render_video_frames(
+    video: Path,
+    *,
+    times=None,
+    start: float | None = None,
+    end: float | None = None,
+    count: int = 8,
+    columns: int = 4,
+    max_edge: int | None = 1536,
+    output: Path | None = None,
+):
+    """Build a labeled multi-frame contact sheet directly from a video file."""
+    import av
+    from PIL import Image, ImageDraw
+
+    video_path = Path(video).resolve(strict=True)
+    if not video_path.is_file():
+        raise ValueError(f"video file not found: {video_path}")
+    cap = int(max_edge) if max_edge is not None else 0
+    if cap < 0:
+        raise ValueError("max-edge must be >= 0")
+
+    with av.open(str(video_path)) as container:
+        if not container.streams.video:
+            raise ValueError(f"no video stream: {video_path}")
+        stream = container.streams.video[0]
+        stream.thread_type = "AUTO"
+        vw, vh = stream.width, stream.height
+        fps = float(stream.average_rate or stream.guessed_rate or 0)
+        if fps <= 0:
+            fps = float(DEFAULT_FPS)
+        if stream.duration is not None and stream.time_base is not None:
+            duration = float(stream.duration * stream.time_base)
+        elif container.duration is not None:
+            duration = float(container.duration / av.time_base)
+        else:
+            raise ValueError(f"cannot determine video duration: {video_path}")
+        if duration <= 0:
+            raise ValueError(f"invalid video duration: {duration}")
+
+        last = max(0.0, duration - 1.0 / fps)
+        if times:
+            targets = []
+            for raw_t in times:
+                t = float(raw_t)
+                if not 0 <= t < duration:
+                    raise ValueError(f"frames time {t} must lie in [0, {duration})")
+                targets.append(t)
+        else:
+            win_start = 0.0 if start is None else float(start)
+            if not 0 <= win_start < duration:
+                raise ValueError(f"frames start {win_start} must lie in [0, {duration})")
+            if end is not None and float(end) > duration + 1e-6:
+                raise ValueError(f"frames end {end} exceeds video duration {duration}")
+            win_end = last if end is None else min(last, float(end))
+            if win_end < win_start:
+                raise ValueError(f"frames end {win_end} must be >= start {win_start}")
+            n = max(1, min(24, int(count)))
+            if n == 1 or win_end == win_start:
+                targets = [win_start]
+            else:
+                span = win_end - win_start
+                targets = [win_start + span * i / (n - 1) for i in range(n)]
+
+        cols = max(1, min(len(targets), int(columns)))
+        rows = (len(targets) + cols - 1) // cols
+        pad, label_h = 8, 22
+        if cap > 0:
+            avail_w = max(16, (cap - pad) // cols - pad)
+            avail_h = max(16, (cap - pad) // rows - pad - label_h)
+            ratio = min(avail_w / max(1, vw), avail_h / max(1, vh), 1.0)
+        else:
+            ratio = min(480.0 / max(1, vw), 1.0)
+        tw = max(16, int(vw * ratio))
+        th = max(16, int(vh * ratio))
+        if cap > 0:
+            while max(cols * (tw + pad) + pad, rows * (th + pad + label_h) + pad) > cap and tw > 16 and th > 16:
+                ratio *= 0.98
+                tw = max(16, int(vw * ratio))
+                th = max(16, int(vh * ratio))
+
+        origin = stream.start_time or 0
+        tb = float(stream.time_base)
+        tiles = []
+        actual_times = []
+        for target_t in targets:
+            tick = origin + round(target_t / tb)
+            container.seek(tick, stream=stream)
+            frame = None
+            for f in container.decode(stream):
+                if f.pts is None:
+                    continue
+                if f.pts > tick and frame is not None:
+                    break
+                frame = f
+                if f.pts >= tick:
+                    break
+            if frame is None:
+                raise ValueError(f"cannot decode frame at {target_t:.3f}s from {video_path}")
+            actual = float((frame.pts - origin) * tb)
+            actual_times.append(round(actual, 4))
+            rgb = frame.reformat(width=tw, height=th, format="rgb24").to_ndarray()
+            tiles.append(Image.fromarray(rgb))
+
+    out_path = (output if output is not None else video_path.parent / f"{video_path.stem}-frames.jpg").resolve()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    cell_w, cell_h = tw + pad, th + pad + label_h
+    sheet = Image.new("RGB", (cols * cell_w + pad, rows * cell_h + pad), "#181A1F")
+    draw = ImageDraw.Draw(sheet)
+    for idx, (tile, actual) in enumerate(zip(tiles, actual_times)):
+        x = pad + (idx % cols) * cell_w
+        y = pad + (idx // cols) * cell_h
+        sheet.paste(tile, (x, y))
+        draw.text((x + 4, y + th + 4), f"{actual:.2f}s  f{round(actual * fps)}", fill="#E6E8EE")
+    if out_path.suffix.lower() == ".png":
+        sheet.save(out_path)
+    else:
+        sheet.save(out_path, quality=90)
+    return {
+        "output": str(out_path),
+        "source": str(video_path),
+        "duration": round(duration, 4),
+        "fps": round(fps, 4),
+        "sourceSize": {"width": vw, "height": vh},
+        "tileSize": {"width": tw, "height": th},
+        "sheetSize": {"width": sheet.width, "height": sheet.height},
+        "times": actual_times,
+    }
+
+
+def frames_command(args):
+    report(
+        render_video_frames(
+            args.video,
+            times=args.times,
+            start=args.start,
+            end=args.end,
+            count=args.count,
+            columns=args.columns,
+            max_edge=args.max_edge,
             output=args.output,
         )
     )
@@ -628,9 +956,12 @@ def batch_command(args):
 
 
 def inspire_command(args):
-    from motionforge.knowledge import search
+    from motionforge.knowledge import lookup, search
 
-    report({"query": args.query, "matches": search(args.query, args.top, dynamic=args.dynamic)}, args.json)
+    if args.id:
+        report({"id": args.id, "match": lookup(args.id)}, args.json)
+    else:
+        report({"query": args.query, "matches": search(args.query, args.top, dynamic=args.dynamic, brief=args.brief)}, args.json)
     return 0
 
 
@@ -754,7 +1085,7 @@ def version_command(args):
 def handoff_command(args):
     from motionforge.handoff import handoff
 
-    result = handoff(args.project)
+    result = handoff(args.project, brief_limit=args.brief_limit, compact=args.compact)
     report(result)
     return {"found": 0, "not_found": 1, "ambiguous": 2}[result["result"]]
 
@@ -887,6 +1218,8 @@ def parser():
 
     resume = commands.add_parser("handoff", help="Find a task by project name and read its handoff context")
     resume.add_argument("project", help="Project name, alias, or task ID")
+    resume.add_argument("--compact", action="store_true", help="Return only current status, relative paths, and latest exports")
+    resume.add_argument("--brief-limit", type=int, help="Override brief character cap")
     resume.set_defaults(handler=handoff_command)
     render = commands.add_parser("render", help="Render MP4, ProRes 4444 MOV, or VP9 Alpha WebM")
     render.add_argument("project", type=Path)
@@ -897,6 +1230,40 @@ def parser():
     validate = commands.add_parser("validate", help="Validate the schema and font coverage")
     validate.add_argument("project", type=Path)
     validate.set_defaults(handler=validate_command)
+    spec_cli = commands.add_parser("spec", help="Inspect spec.json offline with summaries, filters, and field projection")
+    spec_cli.add_argument("project", help="Task ID, version ID, project dir, or spec.json path")
+    spec_cli.add_argument("--summary", action="store_true", help="Output track/group outline only")
+    spec_cli.add_argument("--group", help="Filter by group substring (pass empty string for ungrouped)")
+    spec_cli.add_argument("--track", help="Filter by track name")
+    spec_cli.add_argument("--type", help="Filter by layer type, audio, or fx kind")
+    spec_cli.add_argument("--search", help="Case-insensitive substring match across name/group/text/id/assetId")
+    spec_cli.add_argument("--at", type=float, help="Filter items covering this timestamp (seconds)")
+    spec_cli.add_argument("--range", type=float, nargs=2, metavar=("START", "END"), help="Filter items overlapping [START, END)")
+    spec_cli.add_argument("--key", action="append", help="Exact key(s), e.g. layer:id, audio:id, fx:id")
+    spec_cli.add_argument("--fields", help="Comma-separated item keys to return")
+    spec_cli.add_argument("--full", action="store_true", help="Return full item dicts")
+    spec_cli.add_argument("--limit", type=int, help="Max rows to return")
+    spec_cli.add_argument("--offset", type=int, default=0, help="Row offset for paging")
+    spec_cli.add_argument("--assets", action="store_true", help="Include assets and fonts maps")
+    spec_cli.set_defaults(handler=spec_command)
+    edit_cli = commands.add_parser("edit", help="Apply validated incremental spec.json edits offline without Studio")
+    edit_cli.add_argument("project", help="Task ID, version ID, project dir, or spec.json path")
+    edit_cli.add_argument("--dry-run", action="store_true", help="Validate and preview changes without saving")
+    edit_cli.add_argument("--full", action="store_true", help="Return full proposed items during dry-run")
+    edit_payload = edit_cli.add_mutually_exclusive_group(required=True)
+    edit_payload.add_argument("--file", help="UTF-8 JSON file with edit list or {edits,dryRun,full} (or - for stdin)")
+    edit_payload.add_argument("--request", help="Inline JSON edit list or {edits,dryRun,full}")
+    edit_cli.set_defaults(handler=edit_command)
+    frames_cli = commands.add_parser("frames", help="Extract a labeled multi-frame contact sheet from any video file")
+    frames_cli.add_argument("video", type=Path, help="Input video path")
+    frames_cli.add_argument("-o", "--output", type=Path)
+    frames_cli.add_argument("--times", type=float, nargs="+")
+    frames_cli.add_argument("--start", type=float, help="Optional window start in seconds")
+    frames_cli.add_argument("--end", type=float, help="Optional window end in seconds")
+    frames_cli.add_argument("--count", type=int, default=8)
+    frames_cli.add_argument("--columns", type=int, default=4)
+    frames_cli.add_argument("--max-edge", type=int, default=1536, help="Cap sheet longest edge in px; 0 disables")
+    frames_cli.set_defaults(handler=frames_command)
     cut = commands.add_parser("cut", help="Agent timeline inspection, edits, monitoring and undo without a browser")
     cut.add_argument("project", help="Task, explicit version ID or spec path")
     cut.add_argument("--port", type=int, default=8765)
@@ -933,9 +1300,12 @@ def parser():
     sheet.add_argument("project", type=Path)
     sheet.add_argument("-o", "--output", type=Path)
     sheet.add_argument("--times", type=float, nargs="+")
+    sheet.add_argument("--start", type=float, help="Optional window start in seconds")
+    sheet.add_argument("--end", type=float, help="Optional window end in seconds")
     sheet.add_argument("--count", type=int, default=8)
     sheet.add_argument("--columns", type=int, default=4)
     sheet.add_argument("--scale", type=float, default=0.35)
+    sheet.add_argument("--max-edge", type=int, default=1536, help="Cap sheet longest edge in px; 0 disables")
     sheet.set_defaults(handler=contact_sheet_command)
     inspect = commands.add_parser("verify", help="Decode and check an exported video")
     inspect.add_argument("video", type=Path)
@@ -987,9 +1357,12 @@ def parser():
     batch_parser.add_argument("--bitrate", type=float, default=25)
     batch_parser.set_defaults(handler=batch_command)
     inspire = commands.add_parser("inspire", help="Search local style recipes and reference storyboards")
-    inspire.add_argument("--query", required=True)
+    inspire_pick = inspire.add_mutually_exclusive_group(required=True)
+    inspire_pick.add_argument("--query", help="Search keywords")
+    inspire_pick.add_argument("--id", help="Lookup a single recipe or storyboard record by exact ID")
     inspire.add_argument("--top", type=int, default=5)
     inspire.add_argument("--dynamic", action="store_true", help="Only return cases with a playable OpenMotion demo")
+    inspire.add_argument("--brief", action="store_true", help="Return compact shortlist cards without full timing tables")
     inspire.add_argument("--json", type=Path, help="Save the shortlist to a task's working directory")
     inspire.set_defaults(handler=inspire_command)
 

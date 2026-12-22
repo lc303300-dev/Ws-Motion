@@ -9,14 +9,20 @@ from urllib.parse import urlencode, quote
 from uuid import uuid4
 
 from motionforge.schema import Project
-from .cut_edits import COMMANDS, TRACKS, compile_edits, select
+from .cut_edits import COMMANDS, TRACKS, compile_edits, select, summarize
 from .cut_retime import PRESETS, number, snap
 
+COMPACT_ITEM_FIELDS = (
+    "type", "group", "name", "text", "assetId", "enabled", "comment",
+    "mediaStart", "playbackRate", "amount",
+)
+DEFAULT_INSPECT_CAP = 80
+
 ACTIONS = {
-    "inspect": "target full", "document": "", "sources": "", "source": "source at", "evidence": "", "luts": "file",
+    "inspect": "target full summary fields limit offset", "document": "", "sources": "", "source": "source at", "evidence": "", "luts": "file",
     "import": "revision fingerprint file start",
     "bin": "", "binImport": "file folder", "binEdit": "op folder name key",
-    "edit": "edits dryRun revision fingerprint", "undo": "revision fingerprint", "redo": "revision fingerprint",
+    "edit": "edits dryRun revision fingerprint full", "undo": "revision fingerprint", "redo": "revision fingerprint",
     "preview": "at quality mode layer count", "listen": "at seconds solo", "view": "view",
     "export": "revision fingerprint options", "exports": "", "exportStatus": "job", "cancelExport": "job",
     "describe": "",
@@ -31,9 +37,21 @@ VIEW = {
 }
 
 
+def _project_row(row, *, full=False, fields=None):
+    if fields is not None:
+        if not isinstance(fields, list) or not all(isinstance(f, str) for f in fields):
+            raise ValueError("fields 需要字符串数组")
+        allowed = set(fields)
+        return {**row, "item": {k: v for k, v in row["item"].items() if k in allowed}}
+    if full:
+        return row
+    return {**row, "item": {k: v for k, v in row["item"].items() if k in COMPACT_ITEM_FIELDS}}
+
+
 def describe():
     return {"actions": ACTIONS, "commands": COMMANDS, "tracks": TRACKS, "presets": PRESETS, "view": VIEW,
-            "target": "layer:id, audio:id, fx:id, list of keys, or {track,at,before,after,search}. Times in seconds.",
+            "target": "layer:id, audio:id, fx:id, list of keys, or {track,at,before,after,search,group,type,range:[start,end]}. Times in seconds.",
+            "inspect": "Use summary:true for group/track outline, fields:[...] for selective keys, limit/offset for paging; bare inspect auto-caps at 80 rows.",
             "preview": "mode main, grade, auto, exact, live or render. live/render accept count up to 120.",
             "set": "Recursive values object, e.g. grade, finishMix, transform, gainDb, text, enabled, settings, amount.",
             "example": {"action": "edit", "revision": 0, "dryRun": True,
@@ -204,12 +222,30 @@ class Studio:
         if action == "document":
             return {**base, "spec": doc, "path": s["path"], "fontWarnings": s["fontWarnings"]}
         if action == "inspect":
-            result = select(doc, request.get("target"))
-            if not request.get("full"):
-                result = [{**r, "item": {k: v for k, v in r["item"].items() if k in
-                          ("name", "text", "assetId", "enabled", "comment", "mediaStart", "playbackRate", "amount")}}
-                          for r in result]
-            return {**base, "meta": doc["meta"], "rows": result, "qualities": s["previewQualities"]}
+            selected = select(doc, request.get("target"))
+            if request.get("summary"):
+                return {**base, **summarize(doc, selected)}
+            total = len(selected)
+            offset = request.get("offset", 0)
+            limit = request.get("limit")
+            if type(offset) is not int or offset < 0:
+                raise ValueError("offset 需要非负整数")
+            if limit is not None and (type(limit) is not int or limit <= 0):
+                raise ValueError("limit 需要正整数")
+            auto_capped = False
+            if request.get("target") is None and not request.get("full") and limit is None and total > DEFAULT_INSPECT_CAP:
+                limit = DEFAULT_INSPECT_CAP
+                auto_capped = True
+            page = selected[offset:offset + limit] if limit is not None else selected[offset:]
+            projected = [_project_row(r, full=bool(request.get("full")), fields=request.get("fields")) for r in page]
+            out = {**base, "meta": doc["meta"], "rows": projected, "qualities": s["previewQualities"]}
+            if offset > 0 or len(projected) < total:
+                out["totalRows"] = total
+                out["omittedRows"] = max(0, total - len(projected))
+            if auto_capped:
+                out["groups"] = summarize(doc, selected)["groups"]
+                out["hint"] = "Use summary:true, target:{group,track,type,range,at,search}, fields:[...], or limit/offset"
+            return out
         if action == "view":
             return base
         if action == "bin":
@@ -300,7 +336,17 @@ class Studio:
                     read_cube(*cube_path(self.path.parent, item["lut"]))
             base.update(changed=changed, deleted=deleted, sections=[op["path"] for op in ops])
             if request.get("dryRun"):
-                return {**base, "dryRun": True, "proposed": select(updated, changed)}
+                extra_fields = {
+                    k for e in edits
+                    if isinstance(e, dict) and e.get("op") == "set" and isinstance(e.get("values"), dict)
+                    for k in e["values"]
+                }
+                if request.get("full"):
+                    proposed = select(updated, changed)
+                else:
+                    keep = list(set(COMPACT_ITEM_FIELDS) | extra_fields)
+                    proposed = [_project_row(r, fields=keep) for r in select(updated, changed)]
+                return {**base, "dryRun": True, "proposed": proposed}
             if not ops:
                 return base
             result = self.call("spec/patch", {**payload, "operations": ops})

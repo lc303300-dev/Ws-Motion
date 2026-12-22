@@ -32,10 +32,10 @@ TOOLS = [
     {
         "name": "wsmotion_cut",
         "description": (
-            "Agent-native Studio timeline. Supply an explicit version. Call request={action:'describe'} for commands, "
-            "inspect for IDs and revision. Use edit with revision, edits and optional dryRun for atomic changes. "
-            "Supports sources, replacement, trimming, speed curves, LUT, AI, captions, audio, preview and undo. "
-            "Export only on explicit user request. No browser required."
+            "Agent-native Studio timeline for an explicit version. Start with {action:'inspect',summary:true} "
+            "to get group/track outline before reading details via target:{group,track,type,range,at,search}, "
+            "fields:[...], or limit/offset. Use edit with revision, edits (incl. shift), and optional dryRun "
+            "for atomic undoable changes. Export only on explicit user request. No browser required."
         ),
         "inputSchema": {
             "type": "object", "required": ["project"], "additionalProperties": False,
@@ -44,6 +44,12 @@ TOOLS = [
                 "port": {"type": "integer", "default": 8765},
                 "request": {"type": "object", "properties": {
                     "action": {"type": "string", "default": "inspect"},
+                    "target": {},
+                    "summary": {"type": "boolean"},
+                    "full": {"type": "boolean"},
+                    "fields": {"type": "array", "items": {"type": "string"}},
+                    "limit": {"type": "integer"},
+                    "offset": {"type": "integer"},
                     "revision": {"type": "integer"}, "dryRun": {"type": "boolean"},
                     "edits": {"type": "array", "items": {"type": "object"}}
                 }}
@@ -114,9 +120,12 @@ TOOLS = [
                     "items": {"type": "number"},
                     "description": "Optional explicit timestamps in seconds.",
                 },
+                "start": {"type": "number", "description": "Optional window start in seconds when times omitted."},
+                "end": {"type": "number", "description": "Optional window end in seconds when times omitted."},
                 "count": {"type": "integer", "default": 8},
                 "columns": {"type": "integer", "default": 4},
                 "scale": {"type": "number", "default": 0.35},
+                "maxEdge": {"type": "integer", "default": 1536, "description": "Cap sheet longest edge in px; 0 disables."},
             },
         },
     },
@@ -152,11 +161,12 @@ TOOLS = [
     },
     {
         "name": "wsmotion_studio_status",
-        "description": "Check Studio Lite server health, signature, and available task projects without opening a browser.",
+        "description": "Check Studio Lite server health, signature, and recent task projects without opening a browser.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "port": {"type": "integer", "default": 8765},
+                "limit": {"type": "integer", "default": 20, "description": "Max project IDs to return; 0 returns all."},
             },
         },
     },
@@ -197,6 +207,9 @@ def _call_tool(name: str, args: dict):
             count=int(args.get("count") or 8),
             columns=int(args.get("columns") or 4),
             scale=float(args.get("scale") or 0.35),
+            start=args.get("start"),
+            end=args.get("end"),
+            max_edge=1536 if args.get("maxEdge") is None else int(args.get("maxEdge")),
         )
         return {"projectId": project_id, **result}
     if name in {"wsmotion_studio_start", "wsmotion_studio_restart"}:
@@ -224,13 +237,18 @@ def _call_tool(name: str, args: dict):
                     health = info
             except OSError:
                 pass
+        all_projects = sorted(studio_server.task_projects(studio_server.TASKS).keys(), reverse=True)
+        limit = 20 if args.get("limit") is None else int(args.get("limit"))
+        projects = all_projects if limit <= 0 else all_projects[:limit]
         return {
             "running": running,
             "port": port,
             "health": health,
             "currentSignature": studio_server.studio_signature(),
             "mcpIsolatedDesktop": studio_server.is_isolated_desktop(),
-            "projects": sorted(studio_server.task_projects(studio_server.TASKS).keys(), reverse=True),
+            "projectCount": len(all_projects),
+            "projects": projects,
+            "omittedProjects": 0 if limit <= 0 else max(0, len(all_projects) - len(projects)),
         }
     if name == "wsmotion_studio_stop":
         if not mf_main._port_open(port):
@@ -289,7 +307,7 @@ def main():
                         "jsonrpc": "2.0",
                         "id": msg_id,
                         "result": {
-                            "content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False, indent=2)}],
+                            "content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False, separators=(",", ":"))}],
                             "isError": False,
                         },
                     })

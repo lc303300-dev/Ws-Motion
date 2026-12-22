@@ -415,4 +415,7 @@ if __name__ == "__main__":
     text = sys.argv[3] if len(sys.argv) > 3 else "ABC中文0123"
     out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_vfont_probe.ttf")
     info = subset_once(src, want, text, out)
-    print(json.dumps(info, ensure_ascii=False, indent=1))
+    if os.environ.get("MOTIONFORGE_PRETTY") == "1":
+        print(json.dumps(info, ensure_ascii=False, indent=1))
+    else:
+        print(json.dumps(info, ensure_ascii=False, separators=(",", ":")))

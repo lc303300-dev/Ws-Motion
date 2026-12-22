@@ -213,7 +213,12 @@ def command(args):
         if doc.get("libraries") != list(map(str,root)):
             doc = index(root)
         return search(doc,args.query,args.limit)
-    matches = [e for e in index(root)["entries"] if e["key"] == args.query]
+    doc = json.loads(cached.read_text(encoding="utf-8")) if cached.is_file() else {}
+    if doc.get("libraries") != list(map(str, root)):
+        doc = index(root)
+    matches = [e for e in doc["entries"] if e["key"] == args.query]
+    if not matches:
+        matches = [e for e in index(root)["entries"] if e["key"] == args.query]
     if len(matches) != 1:
         raise ValueError("请从 search 结果中选择唯一且已下载的完整 key")
     if args.output and any(args.output.resolve().is_relative_to(r) for r in root):

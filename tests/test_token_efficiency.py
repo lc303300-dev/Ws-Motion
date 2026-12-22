@@ -1,0 +1,518 @@
+"""Regression tests for token-efficiency upgrades. No browser or GPU required."""
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+from motionforge import __main__ as cli
+from motionforge.io import atomic_json
+from motionforge.schema import read_spec
+from motionforge.studio import cut_agent, mcp_server, server
+from motionforge.studio.cut_edits import compile_edits, select, summarize
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class TokenEfficiencyTests(unittest.TestCase):
+    def setUp(self):
+        cache = ROOT / "tasks/_cache"
+        cache.mkdir(parents=True, exist_ok=True)
+        tmp = tempfile.TemporaryDirectory(prefix="tok-", dir=cache)
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+        doc = read_spec(server.TASKS / "_template/project/spec.json")
+        doc["meta"].update(fps=25, duration=20.0)
+        doc["meta"]["renderCanvas"] = {"width": 1920, "height": 1080}
+        doc["meta"]["designCanvas"] = {"width": 1920, "height": 1080}
+        doc["compositions"]["main"].update(width=1920, height=1080, duration=20.0)
+        doc["assets"] = {
+            "v1": {"type": "video", "src": "a.mp4", "duration": 30},
+            "bgm": {"type": "audio", "src": "m.wav"},
+        }
+        doc["fonts"] = {"f1": {"family": "Microsoft YaHei"}}
+        layers = [
+            {
+                "id": "intro_bg", "type": "solid", "group": "01_开场/背景",
+                "fill": "#112233", "width": 1920, "height": 1080, "in": 0, "out": 4,
+            },
+            {
+                "id": "intro_title", "type": "text", "group": "01_开场/文字",
+                "fontId": "f1", "text": "欢迎", "in": 0.5, "out": 4,
+                "transform": {"x": 100, "y": 200, "opacity": {"k": [{"t": 0.5, "v": 0}, {"t": 1.0, "v": 100}]}},
+            },
+            {
+                "id": "ungrouped_card", "type": "solid",
+                "fill": "#334455", "width": 200, "height": 100, "in": 2, "out": 6,
+            },
+            {
+                "id": "main_vid", "type": "video", "group": "02_主体",
+                "assetId": "v1", "in": 4, "out": 10, "mediaStart": 1,
+                "grade": {"exposure": 0.2},
+            },
+        ]
+        doc["compositions"]["main"]["layers"] = layers
+        doc["audio"] = {"tracks": [{"id": "bg", "assetId": "bgm", "start": 0, "dur": 20, "group": "BGM"}]}
+        doc["adjustments"] = [{"id": "look1", "kind": "lut", "start": 4, "end": 10, "lut": "a.cube"}]
+        self.doc = doc
+        self.spec = self.root / "project/spec.json"
+        atomic_json(self.spec, self.doc)
+
+    def _large_doc(self, count=100):
+        doc = json.loads(json.dumps(self.doc))
+        doc["meta"]["duration"] = 120.0
+        doc["compositions"]["main"]["duration"] = 120.0
+        doc["compositions"]["main"]["layers"] = [
+            {
+                "id": f"l{i:03d}", "type": "solid", "group": f"G{i // 25:02d}/sub",
+                "fill": "#223344", "width": 100, "height": 100,
+                "in": float(i), "out": float(i + 1),
+            }
+            for i in range(count)
+        ]
+        return doc
+
+    def test_selectors_summary_and_shift(self):
+        # group substring + empty ungrouped
+        self.assertEqual([r["key"] for r in select(self.doc, {"group": "01_开场"})],
+                         ["layer:intro_bg", "layer:intro_title"])
+        self.assertEqual([r["key"] for r in select(self.doc, {"group": ""})],
+                         ["layer:ungrouped_card", "fx:look1"])
+        # type across layer / audio / fx
+        self.assertEqual([r["key"] for r in select(self.doc, {"type": "text"})], ["layer:intro_title"])
+        self.assertEqual([r["key"] for r in select(self.doc, {"type": "audio"})], ["audio:bg"])
+        self.assertEqual([r["key"] for r in select(self.doc, {"type": "lut"})], ["fx:look1"])
+        # range overlap + invalid range
+        self.assertEqual([r["key"] for r in select(self.doc, {"range": [4, 5]})],
+                         ["layer:ungrouped_card", "layer:main_vid", "audio:bg", "fx:look1"])
+        for bad in ([5, 4], [1], [1, 2, 3], [float("nan"), 2]):
+            with self.assertRaises(ValueError):
+                select(self.doc, {"range": bad})
+
+        # summary accuracy
+        s = summarize(self.doc)
+        self.assertEqual(s["totalRows"], 6)
+        self.assertEqual(s["assetCount"], 2)
+        self.assertEqual(s["tracks"]["lut"]["count"], 1)
+        self.assertEqual([g["group"] for g in s["groups"]], ["01_开场", "BGM", "(ungrouped)", "02_主体"])
+        self.assertEqual(s["groups"][0]["count"], 2)
+        self.assertIn("layer:intro_bg", s["groups"][0]["sampleKeys"])
+
+        # shift moves multiple layers and internal keyframes
+        updated, _, touched, _ = compile_edits(self.doc, [{"op": "shift", "target": {"group": "01_开场"}, "delta": 1.0}])
+        self.assertEqual(set(touched), {"layer:intro_bg", "layer:intro_title"})
+        bg = select(updated, "layer:intro_bg")[0]
+        title = select(updated, "layer:intro_title")[0]
+        self.assertEqual((bg["start"], bg["end"]), (1.0, 5.0))
+        # 1.5s is half way between frames 37 and 38 at 25 fps -> snap() rounds to 38/25 = 1.52
+        self.assertEqual((title["start"], title["end"]), (1.52, 5.02))
+        self.assertEqual([k["t"] for k in title["item"]["transform"]["opacity"]["k"]], [1.52, 2.02])
+
+        # shift overlap rejected on video track
+        doc_vid = json.loads(json.dumps(self.doc))
+        doc_vid["compositions"]["main"]["layers"].append(
+            {"id": "main_vid2", "type": "video", "assetId": "v1", "in": 10, "out": 14, "mediaStart": 5}
+        )
+        with self.assertRaises(ValueError):
+            compile_edits(doc_vid, [{"op": "shift", "target": "layer:main_vid", "delta": 1.0}])
+
+    def test_cut_agent_summary_fields_paging_autocap_and_dryrun(self):
+        large = self._large_doc(100)
+        large_spec = self.root / "large/project/spec.json"
+        atomic_json(large_spec, large)
+        (large_spec.parent / "a.cube").write_text(
+            "LUT_3D_SIZE 2\n" + "\n".join(
+                f"{r} {g} {b}" for b in (0, 1) for g in (0, 1) for r in (0, 1)
+            ) + "\n",
+            encoding="utf-8",
+        )
+        routes = {r.path: r.endpoint for r in server.create_app(large_spec).routes if hasattr(r, "endpoint")}
+
+        def call(client, route, data=None):
+            if data is None:
+                return routes["/api/" + route]()
+            model = server.Patch if route == "spec/patch" else server.Revision
+            return routes["/api/" + route](model(**data))
+
+        with patch.object(cut_agent.Studio, "call", call), patch("motionforge.__main__._port_open", return_value=True):
+            def run(action, **params):
+                return cut_agent.execute(str(large_spec), {"action": action, **params})
+
+            # summary (100 layers + 1 audio + 1 fx)
+            sm = run("inspect", summary=True)
+            self.assertEqual(sm["totalRows"], 102)
+            self.assertEqual(len(sm["groups"]), 6)
+            self.assertNotIn("rows", sm)
+
+            # auto-cap at 80 rows on bare inspect
+            capped = run("inspect")
+            self.assertEqual(len(capped["rows"]), 80)
+            self.assertEqual(capped["totalRows"], 102)
+            self.assertEqual(capped["omittedRows"], 22)
+            self.assertIn("groups", capped)
+            self.assertIn("hint", capped)
+
+            # paging + fields projection
+            page = run("inspect", offset=75, limit=10, fields=["group"])
+            self.assertEqual(len(page["rows"]), 10)
+            self.assertEqual(page["rows"][0]["key"], "layer:l075")
+            self.assertEqual(list(page["rows"][0]["item"].keys()), ["group"])
+
+            # invalid fields / paging rejected
+            with self.assertRaises(ValueError):
+                run("inspect", fields="group")
+            with self.assertRaises(ValueError):
+                run("inspect", limit=0)
+            with self.assertRaises(ValueError):
+                run("inspect", offset=-1)
+
+            # compact dryRun includes mutated keys without dumping full object
+            dr = run("edit", revision=0, dryRun=True,
+                     edits=[{"op": "set", "target": "layer:l000", "values": {"fill": "#abcdef"}}])
+            self.assertTrue(dr["dryRun"])
+            item = dr["proposed"][0]["item"]
+            self.assertEqual(item["fill"], "#abcdef")
+            self.assertNotIn("width", item)
+            self.assertNotIn("height", item)
+
+            # full dryRun restores complete object
+            dr_full = run("edit", revision=0, dryRun=True, full=True,
+                          edits=[{"op": "set", "target": "layer:l000", "values": {"fill": "#abcdef"}}])
+            self.assertIn("width", dr_full["proposed"][0]["item"])
+
+    def test_offline_spec_cli_and_compact_stdout(self):
+        def run_cli(*args):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = cli.main(list(args))
+            self.assertEqual(rc, 0)
+            raw = buf.getvalue().strip()
+            self.assertNotIn("\n  ", raw)
+            return json.loads(raw)
+
+        # default bare call returns summary (01_开场, BGM, (ungrouped), 02_主体)
+        sm = run_cli("spec", str(self.spec))
+        self.assertEqual(sm["totalRows"], 6)
+        self.assertEqual(len(sm["groups"]), 4)
+
+        # filter by group + fields
+        grp = run_cli("spec", str(self.spec), "--group", "01_开场", "--fields", "text,group")
+        self.assertEqual(len(grp["rows"]), 2)
+        self.assertEqual(grp["rows"][1]["item"], {"group": "01_开场/文字", "text": "欢迎"})
+
+        # filter by range
+        rng = run_cli("spec", str(self.spec), "--range", "0", "1.5")
+        self.assertEqual([r["key"] for r in rng["rows"]], ["layer:intro_bg", "layer:intro_title", "audio:bg"])
+
+        # exact key + assets
+        keyed = run_cli("spec", str(self.spec), "--key", "layer:intro_title", "--assets")
+        self.assertEqual(len(keyed["rows"]), 1)
+        self.assertIn("v1", keyed["assets"])
+        self.assertIn("fonts", keyed)
+
+        # conflicting --key and filter rejected
+        err = io.StringIO()
+        with patch("sys.stderr", err):
+            self.assertEqual(cli.main(["spec", str(self.spec), "--key", "layer:intro_title", "--group", "01_开场"]), 1)
+        self.assertIn("--key", err.getvalue())
+
+    def test_windowed_and_capped_contact_sheet(self):
+        sheet_doc = read_spec(server.TASKS / "_template/project/spec.json")
+        sheet_doc["meta"].update(fps=25, duration=8.0)
+        sheet_doc["meta"]["renderCanvas"] = {"width": 1920, "height": 1080}
+        sheet_doc["meta"]["designCanvas"] = {"width": 1920, "height": 1080}
+        sheet_doc["compositions"]["main"].update(width=1920, height=1080, duration=8.0, layers=[
+            {"id": "bg", "type": "solid", "fill": "#112233", "width": 1920, "height": 1080, "in": 0, "out": 8},
+            {"id": "box", "type": "solid", "fill": "#ee6622", "width": 400, "height": 300, "in": 2, "out": 6},
+        ])
+        sheet_spec = self.root / "sheet/project/spec.json"
+        atomic_json(sheet_spec, sheet_doc)
+
+        out_capped = self.root / "sheet_capped.jpg"
+        res = cli.render_contact_sheet(
+            sheet_spec, start=2.0, end=5.0, count=6, columns=3, scale=0.8, max_edge=640, output=out_capped
+        )
+        self.assertTrue(out_capped.is_file())
+        self.assertTrue(all(2.0 - 1e-6 <= t <= 5.0 + 1e-6 for t in res["times"]))
+        self.assertLessEqual(max(res["sheetSize"]["width"], res["sheetSize"]["height"]), 640)
+
+        out_uncapped = self.root / "sheet_uncapped.jpg"
+        res_full = cli.render_contact_sheet(
+            sheet_spec, start=0.0, end=2.0, count=2, columns=2, scale=0.35, max_edge=0, output=out_uncapped
+        )
+        self.assertGreater(res_full["sheetSize"]["width"], 1200)
+
+        with self.assertRaises(ValueError):
+            cli.render_contact_sheet(sheet_spec, start=6.0, end=4.0, output=out_capped)
+
+    def test_mcp_compact_output_tool_names_and_status_limit(self):
+        names = [t["name"] for t in mcp_server.TOOLS]
+        self.assertEqual(len(names), 9)
+        self.assertEqual(set(names), {
+            "wsmotion_cut",
+            "wsmotion_api_settings_read",
+            "wsmotion_api_settings_update",
+            "wsmotion_project_validate",
+            "wsmotion_project_contact_sheet",
+            "wsmotion_studio_start",
+            "wsmotion_studio_restart",
+            "wsmotion_studio_status",
+            "wsmotion_studio_stop",
+        })
+        sheet_props = next(t for t in mcp_server.TOOLS if t["name"] == "wsmotion_project_contact_sheet")["inputSchema"]["properties"]
+        self.assertTrue({"start", "end", "maxEdge"}.issubset(sheet_props.keys()))
+
+        # status limit / projectCount / omittedProjects (bypass reload so patch holds)
+        fake_projects = {f"p{i:02d}": Path(f"tasks/p{i:02d}") for i in range(30)}
+        with patch.object(mcp_server.importlib, "reload", side_effect=lambda mod: mod), \
+                patch.object(mcp_server.studio_server, "task_projects", return_value=fake_projects), \
+                patch.object(mcp_server.mf_main, "_port_open", return_value=False):
+            status_default = mcp_server._call_tool("wsmotion_studio_status", {})
+            self.assertEqual(status_default["projectCount"], 30)
+            self.assertEqual(len(status_default["projects"]), 20)
+            self.assertEqual(status_default["omittedProjects"], 10)
+            status_all = mcp_server._call_tool("wsmotion_studio_status", {"limit": 0})
+            self.assertEqual(len(status_all["projects"]), 30)
+            self.assertEqual(status_all["omittedProjects"], 0)
+
+        # MCP stdio JSON-RPC response text is compact (no indented newlines)
+        req = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                          "params": {"name": "wsmotion_studio_status", "arguments": {"limit": 5}}}) + "\n"
+        env = {**os.environ, "PYTHONUTF8": "1"}
+        proc = subprocess.run(
+            [sys.executable, "-X", "utf8", "-m", "motionforge.studio.mcp_server"],
+            input=req, capture_output=True, text=True, encoding="utf-8", cwd=ROOT, env=env, timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        resp = json.loads(proc.stdout.strip())
+        text = resp["result"]["content"][0]["text"]
+        self.assertNotIn("\n  ", text)
+        self.assertEqual(len(json.loads(text)["projects"]), 5)
+
+    def test_prompt_and_skill_hygiene(self):
+        agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertLessEqual(len(agents), 4800)
+        self.assertTrue((ROOT / "knowledge/guides/production-workflow.md").is_file())
+
+        blender_doc = (ROOT / "BLENDER.md").read_text(encoding="utf-8")
+        self.assertLessEqual(len(blender_doc), 7500)
+        self.assertTrue((ROOT / "knowledge/guides/blender/fab.md").is_file())
+        self.assertTrue((ROOT / "knowledge/guides/blender/offline-tools.md").is_file())
+
+        skill_paths = [
+            ROOT / ".agents/skills/wsmotion-studio/SKILL.md",
+            ROOT / ".agents/plugins/wsmotion/skills/wsmotion-studio/SKILL.md",
+            ROOT / "dsh/skills/wsmotion-studio/SKILL.md",
+        ]
+        texts = [p.read_text(encoding="utf-8") for p in skill_paths]
+        self.assertLessEqual(len(texts[0]), 4500)
+        self.assertEqual(texts[0], texts[1])
+        self.assertEqual(texts[0], texts[2])
+
+    def test_motion_primitives_and_offline_edit_cli(self):
+        # setMeta syncs main.duration, addLayer/addAudio insert cleanly, clone shifts keyframes
+        ops = [
+            {"op": "setMeta", "values": {"duration": 24.0}},
+            {"op": "addLayer", "index": 0, "layer": {
+                "id": "added_bg", "type": "solid", "group": "00_底层",
+                "fill": "#000000", "width": 1920, "height": 1080, "in": 0, "out": 24,
+            }},
+            {"op": "addAudio", "track": {
+                "id": "sfx1", "assetId": "bgm", "start": 2, "dur": 4, "group": "SFX",
+            }},
+            {"op": "clone", "target": "layer:intro_title", "id": "intro_title_2",
+             "delta": 2.0, "values": {"text": "第二句"}},
+            {"op": "clone", "target": "audio:bg", "id": "bg_2", "values": {"enabled": False}},
+            {"op": "clone", "target": "fx:look1", "id": "look2", "delta": 6.0},
+        ]
+        updated, _, touched, _ = compile_edits(self.doc, ops)
+        self.assertEqual(updated["meta"]["duration"], 24.0)
+        self.assertEqual(updated["compositions"]["main"]["duration"], 24.0)
+        self.assertEqual(updated["compositions"]["main"]["layers"][0]["id"], "added_bg")
+        cloned = select(updated, "layer:intro_title_2")[0]
+        self.assertEqual(cloned["item"]["text"], "第二句")
+        self.assertEqual((cloned["start"], cloned["end"]), (2.52, 6.02))
+        self.assertEqual([k["t"] for k in cloned["item"]["transform"]["opacity"]["k"]], [2.52, 3.02])
+        self.assertIn("audio:sfx1", touched)
+        self.assertIn("audio:bg_2", touched)
+        self.assertIn("fx:look2", touched)
+
+        # duplicate ID rejected
+        with self.assertRaises(ValueError):
+            compile_edits(self.doc, [{"op": "addLayer", "layer": {
+                "id": "intro_bg", "type": "solid", "fill": "#111111", "width": 10, "height": 10, "in": 0, "out": 1,
+            }}])
+
+        # offline edit CLI: dry-run does not modify file; real write updates atomically
+        (self.spec.parent / "a.cube").write_text(
+            "LUT_3D_SIZE 2\n" + "\n".join(
+                f"{r} {g} {b}" for b in (0, 1) for g in (0, 1) for r in (0, 1)
+            ) + "\n",
+            encoding="utf-8",
+        )
+        req_dry = json.dumps([{"op": "set", "target": "layer:intro_bg", "values": {"fill": "#123456"}}])
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = cli.main(["edit", str(self.spec), "--dry-run", "--request", req_dry])
+        self.assertEqual(rc, 0)
+        dry_res = json.loads(buf.getvalue().strip())
+        self.assertTrue(dry_res["dryRun"])
+        self.assertEqual(dry_res["proposed"][0]["item"]["fill"], "#123456")
+        self.assertEqual(read_spec(self.spec)["compositions"]["main"]["layers"][0]["fill"], "#112233")
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = cli.main(["edit", str(self.spec), "--request", req_dry])
+        self.assertEqual(rc, 0)
+        self.assertEqual(read_spec(self.spec)["compositions"]["main"]["layers"][0]["fill"], "#123456")
+
+        # invalid op fails cleanly without mutating spec
+        err = io.StringIO()
+        with patch("sys.stderr", err):
+            rc = cli.main(["edit", str(self.spec), "--request", json.dumps([{"op": "delete", "target": "layer:missing"}])])
+        self.assertEqual(rc, 1)
+        self.assertEqual(read_spec(self.spec)["compositions"]["main"]["layers"][0]["fill"], "#123456")
+
+    def test_video_frames_cli(self):
+        import av
+        import numpy as np
+
+        vid = self.root / "sample.mov"
+        with av.open(str(vid), "w") as container:
+            stream = container.add_stream("png", rate=10)
+            stream.width, stream.height, stream.pix_fmt = 320, 180, "rgb24"
+            for i in range(40):
+                arr = np.full((180, 320, 3), (i * 6 % 256, 80, 160), dtype=np.uint8)
+                frame = av.VideoFrame.from_ndarray(arr, format="rgb24")
+                container.mux(stream.encode(frame))
+            container.mux(stream.encode())
+
+        out_img = self.root / "frames.jpg"
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = cli.main([
+                "frames", str(vid), "--start", "1.0", "--end", "3.0",
+                "--count", "6", "--columns", "3", "--max-edge", "640", "-o", str(out_img),
+            ])
+        self.assertEqual(rc, 0)
+        res = json.loads(buf.getvalue().strip())
+        self.assertTrue(out_img.is_file())
+        self.assertLessEqual(max(res["sheetSize"]["width"], res["sheetSize"]["height"]), 640)
+        self.assertEqual(len(res["times"]), 6)
+        self.assertTrue(all(0.9 <= t <= 3.1 for t in res["times"]))
+
+        err = io.StringIO()
+        with patch("sys.stderr", err):
+            self.assertEqual(cli.main(["frames", str(vid), "--start", "3.0", "--end", "1.0"]), 1)
+
+    def test_handoff_compact_and_inspire_brief_lookup(self):
+        from motionforge.handoff import handoff
+        from motionforge.knowledge import lookup, search
+
+        tasks = self.root / "tasks"
+        task = tasks / "demo"
+        (task / "project").mkdir(parents=True)
+        atomic_json(task / "task.json", {
+            "title": "测试工程",
+            "exports": [{"id": f"e{i}"} for i in range(5)],
+            "ae_exports": [{"id": f"a{i}"} for i in range(4)],
+        })
+        atomic_json(task / "project/spec.json", self.doc)
+        (task / "00-brief.md").write_text(
+            "# 测试工程\n\n## 背景\n" + ("长" * 2000) + "\n\n## 当前接手状态\n只改开场标题节奏。",
+            encoding="utf-8",
+        )
+
+        full = handoff("demo", tasks)
+        compact = handoff("demo", tasks, compact=True)
+        self.assertEqual(compact["project"]["tracks"]["video"], 1)
+        self.assertEqual(compact["project"]["tracks"]["music"], 1)
+        self.assertEqual(compact["project"]["tracks"]["lut"], 1)
+        self.assertIn("只改开场标题节奏", compact["brief"])
+        self.assertNotIn("长" * 20, compact["brief"])
+        self.assertTrue(compact["briefTruncated"])
+        self.assertEqual(compact["paths"]["spec"], "project/spec.json")
+        self.assertEqual(len(compact["recordedExports"]), 2)
+        self.assertEqual(compact["totalExports"], 5)
+        self.assertEqual(len(compact["recordedAeExports"]), 2)
+        self.assertEqual(compact["totalAeExports"], 4)
+        self.assertLess(len(json.dumps(compact, ensure_ascii=False)), len(json.dumps(full, ensure_ascii=False)))
+
+        # inspire brief vs full & lookup by ID
+        full_hits = search("文字", 3, brief=False)
+        brief_hits = search("文字", 3, brief=True)
+        self.assertTrue(full_hits)
+        self.assertEqual(len(full_hits), len(brief_hits))
+        self.assertLessEqual(
+            len(json.dumps(brief_hits, ensure_ascii=False)),
+            len(json.dumps(full_hits, ensure_ascii=False)),
+        )
+        one = lookup(brief_hits[0]["id"])
+        self.assertEqual(one["id"], brief_hits[0]["id"])
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            self.assertEqual(cli.main(["inspire", "--id", brief_hits[0]["id"]]), 0)
+        self.assertEqual(json.loads(buf.getvalue().strip())["match"]["id"], brief_hits[0]["id"])
+
+    def test_blender_grading_sheet_caps_and_fab_cache(self):
+        import numpy as np
+        from PIL import Image
+        from motionforge.blender import fab, review
+        from motionforge.grading import workflow
+
+        # Blender review.sheet: 2-tile comparison stays 800x250; 24-tile sheet capped <= 1536
+        img_path = self.root / "tile.png"
+        Image.new("RGB", (320, 180), "#336699").save(img_path)
+        two = self.root / "two.png"
+        review.sheet([("A", img_path), ("B", img_path)], two, columns=2)
+        with Image.open(two) as im:
+            self.assertEqual(im.size, (800, 250))
+
+        many = self.root / "many.png"
+        review.sheet([(f"f{i}", img_path) for i in range(24)], many, columns=4)
+        with Image.open(many) as im:
+            self.assertLessEqual(max(im.size), 1536)
+
+        # Grading workflow.contact: 2-row stays 1200x512; 10-row capped <= 1536
+        rgb = np.full((64, 96, 3), 0.5, dtype=np.float32)
+        c2 = self.root / "c2.jpg"
+        workflow.contact([[("A", rgb), ("B", rgb), ("C", rgb)] for _ in range(2)], c2)
+        with Image.open(c2) as im:
+            self.assertEqual(im.size, (1200, 512))
+
+        c10 = self.root / "c10.jpg"
+        workflow.contact([[("A", rgb), ("B", rgb), ("C", rgb)] for _ in range(10)], c10)
+        with Image.open(c10) as im:
+            self.assertLessEqual(max(im.size), 1536)
+
+        # fab stage reuses cached index.json instead of rescanning when key hits
+        fake_cache = self.root / "fab_cache"
+        fake_cache.mkdir()
+        lib_dir = self.root / "fab_lib"
+        lib_dir.mkdir()
+        cached_doc = {
+            "libraries": [str(lib_dir)],
+            "entries": [{"key": "uid/fbx/mid", "library": str(lib_dir)}],
+        }
+        atomic_json(fake_cache / "index.json", cached_doc)
+        args = type("Args", (), {
+            "operation": "stage", "library": lib_dir, "query": "uid/fbx/mid",
+            "output": self.root / "out_stage", "variant": None, "lod": None,
+        })()
+        with patch.object(fab, "CACHE", fake_cache), \
+                patch.object(fab, "roots", return_value=[lib_dir]), \
+                patch.object(fab, "index", side_effect=AssertionError("should reuse cache")), \
+                patch.object(fab, "stage", return_value={"ok": True}) as mock_stage:
+            self.assertEqual(fab.command(args), {"ok": True})
+            mock_stage.assert_called_once()
+
+
+if __name__ == "__main__":
+    unittest.main()

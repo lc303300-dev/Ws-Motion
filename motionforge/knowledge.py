@@ -79,7 +79,27 @@ def dynamic_reference(case, catalog=CATALOG):
     return None
 
 
-def search(query, limit, root=ROOT, *, dynamic=False):
+def _brief_record(result):
+    keep = ("type", "id", "score", "matched", "title", "title_zh", "aspect", "duration", "fps", "summary", "use_for", "preview")
+    out = {k: result[k] for k in keep if k in result}
+    if "tags" in result and isinstance(result["tags"], list):
+        out["tags"] = result["tags"][:6]
+    return out
+
+
+def lookup(item_id, root=ROOT):
+    for category, path in (("recipe", root / "recipes/recipes_index.jsonl"),
+                           ("storyboard", root / "storyboards/storyboards_index.jsonl")):
+        for record in records(path):
+            if record.get("id") == item_id:
+                item = {"type": category, **record}
+                if category == "storyboard":
+                    item["preview"] = dynamic_reference(record["id"])
+                return item
+    raise ValueError(f"knowledge item not found: {item_id}")
+
+
+def search(query, limit, root=ROOT, *, dynamic=False, brief=False):
     terms = re.findall(r"[A-Za-z0-9-]+|[\u3400-\u9fff]+", compact(query))
     if not terms or not 1 <= limit <= 50:
         raise ValueError("search requires a query and top between 1 and 50")
@@ -109,7 +129,7 @@ def search(query, limit, root=ROOT, *, dynamic=False):
             result["preview"] = dynamic_reference(result["id"])
         if dynamic and not result.get("preview"):
             continue
-        results.append(result)
+        results.append(_brief_record(result) if brief else result)
         if len(results) == limit:
             break
     return results

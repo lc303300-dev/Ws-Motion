@@ -12,8 +12,25 @@ from motionforge.versions import (Library, delivery_for, regression_fixture_id, 
 
 TASKS = Path(__file__).resolve().parents[1] / "tasks"
 BRIEF_LIMIT = 4500
+COMPACT_BRIEF_LIMIT = 1200
 TIMELINE_LIMIT = 16
 LEDGER_ROW = re.compile(r"^\|\s*[^|]+\|\s*(.*?)\s*\|\s*\[[^\]]*\]\(([^)]+)\)\s*\|")
+STATUS_HEADING = re.compile(r"^##\s*(?:当前)?接手状态[^\n]*$", re.MULTILINE)
+
+
+def _extract_current_status(brief: str, limit: int) -> str:
+    if not brief:
+        return ""
+    match = STATUS_HEADING.search(brief)
+    if not match:
+        return brief[:limit]
+    title_match = re.search(r"^# +(.+)$", brief, re.MULTILINE)
+    title_line = f"# {title_match[1].strip()}\n\n" if title_match else ""
+    rest = brief[match.start():]
+    next_heading = re.search(r"\n##\s+", rest[1:])
+    section = rest[:next_heading.start() + 1].strip() if next_heading else rest.strip()
+    combined = title_line + section
+    return combined[:limit]
 
 
 def _name_key(value):
@@ -78,6 +95,27 @@ def _timeline(spec):
         if len(section["exampleLayerIds"]) < 2:
             section["exampleLayerIds"].append(layer_id)
     ordered = sorted(sections.values(), key=lambda section: section["start"])
+    tracks = {}
+    for layer in layers:
+        ltype = layer.get("type")
+        if ltype == "video":
+            tname = "video"
+        elif ltype == "text" and (
+            "字幕" in (layer.get("group") or "")
+            or "caption" in (layer.get("group") or "").lower()
+            or str(layer.get("id") or "").lower().startswith("caption")
+            or (str(layer.get("id") or "").lower().startswith("sub") and str(layer.get("id") or "")[3:4].isdigit())
+        ):
+            tname = "caption"
+        else:
+            tname = "graphic"
+        tracks[tname] = tracks.get(tname, 0) + 1
+    for tr in spec.get("audio", {}).get("tracks", []):
+        tname = "music" if tr.get("group") == "BGM" else "sound"
+        tracks[tname] = tracks.get(tname, 0) + 1
+    for fx in spec.get("adjustments", []):
+        tname = fx.get("kind") or "fx"
+        tracks[tname] = tracks.get(tname, 0) + 1
     return {
         "title": meta.get("title"),
         "duration": meta.get("duration"),
@@ -86,12 +124,13 @@ def _timeline(spec):
         "renderCanvas": meta.get("renderCanvas"),
         "mainLayerCount": len(layers),
         "audioTrackCount": len(spec.get("audio", {}).get("tracks", [])),
+        "tracks": tracks,
         "timeline": ordered[:TIMELINE_LIMIT],
         "omittedTimelineEntries": max(0, len(ordered) - TIMELINE_LIMIT),
     }
 
 
-def handoff(query: str, tasks: Path = TASKS):
+def handoff(query: str, tasks: Path = TASKS, *, brief_limit: int | None = None, compact: bool = False):
     """Return either one task's context or a list of matches requiring disambiguation."""
     tasks = tasks.resolve()
     query, requested_version = split_key(query.strip().replace("\\", "/"))
@@ -172,16 +211,33 @@ def handoff(query: str, tasks: Path = TASKS):
         "delivery": delivery_for(spec_path),
     }.items():
         path = root / relative
-        paths[name] = str(path) if path.exists() else None
-    brief = _read_brief(Path(paths["brief"]), issues) if paths["brief"] else ""
-    intake = _read_json(Path(paths["intake"]), issues) if paths["intake"] else {}
+        if path.exists():
+            paths[name] = path.resolve().relative_to(root.resolve()).as_posix() if compact else str(path)
+        else:
+            paths[name] = None
+    brief = _read_brief(root / "00-brief.md", issues) if paths["brief"] else ""
+    intake = _read_json(root / "02-work/intake.json", issues) if paths["intake"] else {}
     history = manifest.get("history", [])
     try:
         project = _timeline(spec) if spec else None
     except (TypeError, AttributeError, KeyError, ValueError) as error:
         project = None
         issues.append(f"spec.json timeline: {error}")
-    return {
+    exports = manifest.get("exports", [])
+    ae_exports = manifest.get("ae_exports", [])
+    if compact:
+        limit = COMPACT_BRIEF_LIMIT if brief_limit is None else int(brief_limit)
+        brief_text = _extract_current_status(brief, limit)
+        brief_truncated = len(brief_text) < len(brief)
+        recorded_exports = exports[-2:] if isinstance(exports, list) else exports
+        recorded_ae = ae_exports[-2:] if isinstance(ae_exports, list) else ae_exports
+    else:
+        limit = BRIEF_LIMIT if brief_limit is None else int(brief_limit)
+        brief_text = brief[:limit]
+        brief_truncated = len(brief) > limit
+        recorded_exports = exports
+        recorded_ae = ae_exports
+    result = {
         "result": "found",
         "task": summary,
         "directory": str(root),
@@ -196,9 +252,14 @@ def handoff(query: str, tasks: Path = TASKS):
             if key in intake
         } if intake.get("confirmed") is True else None,
         "recentHistory": history[-3:] if isinstance(history, list) else [],
-        "recordedExports": manifest.get("exports", []),
-        "recordedAeExports": manifest.get("ae_exports", []),
-        "brief": brief[:BRIEF_LIMIT],
-        "briefTruncated": len(brief) > BRIEF_LIMIT,
+        "recordedExports": recorded_exports,
+        "recordedAeExports": recorded_ae,
+        "brief": brief_text,
+        "briefTruncated": brief_truncated,
         "issues": issues,
     }
+    if compact and isinstance(exports, list) and len(exports) > len(recorded_exports):
+        result["totalExports"] = len(exports)
+    if compact and isinstance(ae_exports, list) and len(ae_exports) > len(recorded_ae):
+        result["totalAeExports"] = len(ae_exports)
+    return result
