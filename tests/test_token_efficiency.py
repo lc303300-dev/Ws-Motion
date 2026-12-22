@@ -513,6 +513,71 @@ class TokenEfficiencyTests(unittest.TestCase):
             self.assertEqual(fab.command(args), {"ok": True})
             mock_stage.assert_called_once()
 
+    def test_docs_anchors_and_cut_parity(self):
+        import re
+        from motionforge.handoff import handoff
+
+        # Verify wsmotion-blender SKILL.md byte-for-byte sync across all 3 locations
+        b_paths = [
+            ROOT / ".agents/skills/wsmotion-blender/SKILL.md",
+            ROOT / ".agents/plugins/wsmotion/skills/wsmotion-blender/SKILL.md",
+            ROOT / "dsh/skills/wsmotion-blender/SKILL.md",
+        ]
+        b_texts = [p.read_text(encoding="utf-8") for p in b_paths]
+        self.assertEqual(b_texts[0], b_texts[1])
+        self.assertEqual(b_texts[0], b_texts[2])
+
+        # Verify zero broken heading anchors across active docs
+        def slugify(h):
+            s = h.strip().lower()
+            s = re.sub(r"[^\w\u4e00-\u9fff -]", "", s)
+            return re.sub(r"\s+", "-", s)
+
+        active_docs = [
+            ROOT / "AGENTS.md",
+            ROOT / "BLENDER.md",
+            ROOT / "README.md",
+            ROOT / "WINDOWS-DEPLOYMENT.md",
+            *sorted((ROOT / "knowledge/guides").rglob("*.md")),
+            *sorted((ROOT / ".agents").rglob("SKILL.md")),
+            *sorted((ROOT / "dsh").rglob("SKILL.md")),
+        ]
+        anchor_cache = {}
+        link_re = re.compile(r"\[[^\]]*\]\(([^)#]+)#([^)]+)\)")
+        broken = []
+        for md in active_docs:
+            if not md.is_file():
+                continue
+            txt = md.read_text(encoding="utf-8", errors="ignore")
+            for m in link_re.finditer(txt):
+                tgt, anc = m.group(1).strip(), m.group(2).strip()
+                if tgt.startswith(("http://", "https://")):
+                    continue
+                resolved = (md.parent / tgt).resolve()
+                if not resolved.is_file():
+                    continue
+                if resolved not in anchor_cache:
+                    hs = re.findall(r"^#+\s+(.+)$", resolved.read_text(encoding="utf-8", errors="ignore"), re.M)
+                    anchor_cache[resolved] = {slugify(h) for h in hs}
+                if slugify(anc) not in anchor_cache[resolved]:
+                    broken.append(f"{md.relative_to(ROOT)} -> {tgt}#{anc}")
+        self.assertEqual(broken, [])
+
+        # dry_run_preview preserves clone custom values and includes meta on setMeta
+        edits = [
+            {"op": "setMeta", "values": {"duration": 22.0}},
+            {"op": "clone", "target": "layer:intro_bg", "id": "bg_copy", "values": {"fill": "#abcdef"}},
+        ]
+        updated, _, changed, _ = compile_edits(self.doc, edits)
+        preview = cut_agent.dry_run_preview(updated, edits, changed)
+        self.assertEqual(preview["meta"]["duration"], 22.0)
+        self.assertEqual(preview["proposed"][0]["item"]["fill"], "#abcdef")
+        self.assertNotIn("width", preview["proposed"][0]["item"])
+
+        # handoff rejects invalid brief_limit
+        with self.assertRaises(ValueError):
+            handoff("demo", self.root, brief_limit=0)
+
 
 if __name__ == "__main__":
     unittest.main()

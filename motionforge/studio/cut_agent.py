@@ -48,6 +48,23 @@ def _project_row(row, *, full=False, fields=None):
     return {**row, "item": {k: v for k, v in row["item"].items() if k in COMPACT_ITEM_FIELDS}}
 
 
+def dry_run_preview(updated, edits, changed, *, full=False):
+    extra_fields = {
+        k for e in edits
+        if isinstance(e, dict) and e.get("op") in ("set", "clone") and isinstance(e.get("values"), dict)
+        for k in e["values"]
+    }
+    if full:
+        proposed = select(updated, changed)
+    else:
+        keep = list(set(COMPACT_ITEM_FIELDS) | extra_fields)
+        proposed = [_project_row(r, fields=keep) for r in select(updated, changed)]
+    preview = {"proposed": proposed}
+    if any(isinstance(e, dict) and e.get("op") == "setMeta" for e in edits):
+        preview["meta"] = updated["meta"]
+    return preview
+
+
 def describe():
     return {"actions": ACTIONS, "commands": COMMANDS, "tracks": TRACKS, "presets": PRESETS, "view": VIEW,
             "target": "layer:id, audio:id, fx:id, list of keys, or {track,at,before,after,search,group,type,range:[start,end]}. Times in seconds.",
@@ -336,17 +353,7 @@ class Studio:
                     read_cube(*cube_path(self.path.parent, item["lut"]))
             base.update(changed=changed, deleted=deleted, sections=[op["path"] for op in ops])
             if request.get("dryRun"):
-                extra_fields = {
-                    k for e in edits
-                    if isinstance(e, dict) and e.get("op") == "set" and isinstance(e.get("values"), dict)
-                    for k in e["values"]
-                }
-                if request.get("full"):
-                    proposed = select(updated, changed)
-                else:
-                    keep = list(set(COMPACT_ITEM_FIELDS) | extra_fields)
-                    proposed = [_project_row(r, fields=keep) for r in select(updated, changed)]
-                return {**base, "dryRun": True, "proposed": proposed}
+                return {**base, "dryRun": True, **dry_run_preview(updated, edits, changed, full=bool(request.get("full")))}
             if not ops:
                 return base
             result = self.call("spec/patch", {**payload, "operations": ops})

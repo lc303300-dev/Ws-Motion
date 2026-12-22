@@ -34,7 +34,7 @@ TOOLS = [
         "description": (
             "Agent-native Studio timeline for an explicit version. Start with {action:'inspect',summary:true} "
             "to get group/track outline before reading details via target:{group,track,type,range,at,search}, "
-            "fields:[...], or limit/offset. Use edit with revision, edits (incl. shift), and optional dryRun "
+            "fields:[...], or limit/offset. Use edit with revision, edits (incl. shift/addLayer/clone/addAudio/setMeta), and optional dryRun "
             "for atomic undoable changes. Export only on explicit user request. No browser required."
         ),
         "inputSchema": {

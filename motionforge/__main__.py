@@ -285,7 +285,7 @@ def edit_command(args):
     from motionforge.core.font_registry import FontRegistry
     from motionforge.io import atomic_json
     from motionforge.schema.project import Project, read_spec, resolve_asset
-    from motionforge.studio.cut_agent import COMPACT_ITEM_FIELDS, _project_row
+    from motionforge.studio.cut_agent import dry_run_preview
     from motionforge.studio.cut_edits import compile_edits, select
 
     candidate = Path(args.project)
@@ -335,16 +335,7 @@ def edit_command(args):
         result["fontWarnings"] = FontRegistry(checked, path.parent).warnings()
 
     if dry_run:
-        extra_fields = {
-            k for e in edits
-            if isinstance(e, dict) and e.get("op") in ("set", "clone") and isinstance(e.get("values"), dict)
-            for k in e["values"]
-        }
-        if full:
-            result["proposed"] = select(updated, changed)
-        else:
-            keep = list(set(COMPACT_ITEM_FIELDS) | extra_fields)
-            result["proposed"] = [_project_row(r, fields=keep) for r in select(updated, changed)]
+        result.update(dry_run_preview(updated, edits, changed, full=full))
     elif ops:
         atomic_json(path, updated)
     report(result)

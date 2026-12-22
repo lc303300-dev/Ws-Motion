@@ -28,7 +28,7 @@ Agent 可用 `python -m motionforge version "<任务或版本 ID>"` 列出已有
 
 换一个 Agent 续作时，可以直接说「修改『观澜』，把主标题写完的时间提前 0.5 秒」。Agent 用 `python -m motionforge handoff "观澜"` 从本机任务文件读取 brief、当前工程规格、图层时间范围、历史与交付记录。名称有歧义时先确认是哪一个项目。接力依赖完整任务目录，跨机器时要先复制该目录。
 
-新片先核对资料，再在当前聊天调起一轮 [制作前选择题](AGENTS.md#制作前问答)，确认底图处理、时长、画幅、配乐和音效。用户提交选择后开始制作。
+新片先核对资料，再在当前聊天调起一轮 [制作前选择题](knowledge/guides/production-workflow.md#2-制作前问答)，确认底图处理、时长、画幅、配乐和音效。用户提交选择后开始制作。
 
 从视频素材库选镜头时，先走[剪辑开工流程](VIDEO-INDEX.md#剪辑开工)。已有索引直接复用。需要全量预读时，主剪窗口会给出可转发的文字，默认交给其他 Agent（如 DSH），也可以在同一工作区另开窗口使用 Luna 级轻量模型。索引只保存可复核的视听事实。
 
@@ -144,10 +144,14 @@ $py = './.venv/Scripts/python.exe'
 $demo = 'tasks/golden'
 & $py scripts/make_golden.py
 & $py -m motionforge validate "$demo/project"
+& $py -m motionforge spec "$demo/project" --summary
+& $py -m motionforge edit "$demo/project" --dry-run --request '[{"op":"setMeta","values":{"title":"预览"}}]'
+& $py -m motionforge handoff "golden" --compact
 & $py -m motionforge canvas "$demo/project"
-& $py -m motionforge contact-sheet "$demo/project"
+& $py -m motionforge contact-sheet "$demo/project" --max-edge 1536
+& $py -m motionforge frames "$demo/01-ref/ref.mp4" --count 8 --max-edge 1536
 & $py -m motionforge snapshot "$demo/project" -o "$demo/project/.cache/preview.png"
-& $py -m motionforge inspire --query '地图 科技' --top 5
+& $py -m motionforge inspire --query '地图 科技' --top 5 --brief
 .\start-studio.bat "$demo/project"
 ```
 

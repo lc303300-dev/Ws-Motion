@@ -132,6 +132,8 @@ def _timeline(spec):
 
 def handoff(query: str, tasks: Path = TASKS, *, brief_limit: int | None = None, compact: bool = False):
     """Return either one task's context or a list of matches requiring disambiguation."""
+    if brief_limit is not None and (type(brief_limit) is not int or brief_limit <= 0):
+        raise ValueError("brief_limit must be a positive integer")
     tasks = tasks.resolve()
     query, requested_version = split_key(query.strip().replace("\\", "/"))
     lookup = _name_key(query)
@@ -212,7 +214,9 @@ def handoff(query: str, tasks: Path = TASKS, *, brief_limit: int | None = None, 
     }.items():
         path = root / relative
         if path.exists():
-            paths[name] = path.resolve().relative_to(root.resolve()).as_posix() if compact else str(path)
+            resolved = path.resolve()
+            root_resolved = root.resolve()
+            paths[name] = resolved.relative_to(root_resolved).as_posix() if compact and resolved.is_relative_to(root_resolved) else str(path)
         else:
             paths[name] = None
     brief = _read_brief(root / "00-brief.md", issues) if paths["brief"] else ""
