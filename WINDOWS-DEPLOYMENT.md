@@ -56,7 +56,7 @@ $py = './.venv/Scripts/python.exe'
 
 ## 4. 客户端和 Studio Lite
 
-从当前目录重新加载 Codex 工作区。DSH 在 Plugins 中添加本仓库的 `dsh/`，已有链接时检查其目标目录并重载。两端应能列出 [README 的八个 MCP 工具](README.md#deepseek-harness-插件)。在客户端调用 `wsmotion_studio_start`，新机可显式选择 `tasks/_template/project`。也可在前台执行以下命令。
+从当前目录重新加载 Codex 工作区。DSH 在 Plugins 中添加本仓库的 `dsh/`，已有链接时检查其目标目录并重载。两端应能列出 [README 的九个 MCP 工具](README.md#deepseek-harness-插件)。在客户端调用 `wsmotion_studio_start`，新机可显式选择 `tasks/_template/project`。也可在前台执行以下命令。
 
 ```powershell
 & $py -m motionforge studio tasks/_template/project --port 8765
