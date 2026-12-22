@@ -3,7 +3,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from motionforge.importers import video_backgrounds as bg
 
@@ -34,7 +34,39 @@ class VideoPromptTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "3400"):
             bg.read_approval(path)
 
-    @patch.object(bg, "run_json", return_value={"confirmationRequired": True, "totalMaxCredits": 10})
+    def test_credit_limit_covers_whole_batch(self):
+        items = [{"page": "p01", "minimumCreditCeiling": 75},
+                 {"page": "p02", "minimumCreditCeiling": 25}]
+        self.assertEqual(bg.batch_limits(items), {"p01": 75, "p02": 25})
+        for price in (26, None, -1, True):
+            items[1]["minimumCreditCeiling"] = price
+            self.assertEqual(bg.batch_limits(items), {})
+
+    def test_free_smoothing_uses_new_resource_and_recovers_without_resubmission(self):
+        state = {"projectId": "project", "videoNodeId": "node", "resourceId": "original"}
+        path = self.root / "state.json"
+        source = {"resourceId": "original", "video": {"effectiveFps": 24}}
+        node = {"nodeId": "node", "status": "success", "resources": [source]}
+        result = "00000000-0000-0000-0000-000000000001"
+        done = {"state": "succeeded", "resources": [{"resourceId": result}]}
+        cli = Mock(side_effect=[{"nodes": [{"node": node}]}, {}, done, done])
+        self.assertEqual(bg.smooth_resource(cli, state, path, 100), result)
+        args = cli.call_args_list[1].args
+        self.assertEqual(args[:3], ("node", "interpolate", "video"))
+        self.assertEqual(args[args.index("--fps")+1], "60")
+        self.assertNotIn("--credit-ceiling", args)
+        self.assertEqual(bg.smooth_resource(cli, bg.read_json(path), path, 100), result)
+        self.assertEqual(cli.call_args_list[-1].args[2], state["smoothSubmitId"])
+
+    def test_skip_interpolation_at_sixty(self):
+        state = {"projectId": "project", "videoNodeId": "node", "resourceId": "original"}
+        source = {"resourceId": "original", "video": {"effectiveFps": 60}}
+        node = {"nodeId": "node", "status": "success", "resources": [source]}
+        cli = Mock(return_value={"nodes": [{"node": node}]})
+        self.assertEqual(bg.smooth_resource(cli, state, self.root / "state.json", 100), "original")
+        cli.assert_called_once()
+
+    @patch.object(bg, "run_json", return_value={"confirmationRequired": False, "totalMaxCredits": 101})
     def test_quote_and_resume(self, cli):
         folder = self.root / "gfx" / "p01"
         folder.mkdir(parents=True)

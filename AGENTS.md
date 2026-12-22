@@ -54,9 +54,13 @@
 
 - 工具限制题数时，合并时长与画幅，并把配乐与音效作为一个声音选择，给出针对任务的完整组合，允许自由填写。工具不可用或用户看不到问答时，在聊天中一次给出同样的选项。
 - 异步问答提交后在本轮等待用户实际答复。等待期间可继续只读核对，收到完整答案后才开始制作、上传或发起生成。部分答复只补问缺项。建议选项、预选状态和等待超时都不算答复。审计已完成的任务不触发新片问答。
-- 开工后将确认结果写入任务的 `02-work/intake.json` 和 brief。记录 `confirmed`、`backgroundMode`（`provided`、`camera` 或 `dreamina`）、`videoBackground`（是否授权生成视频底图）、`duration`（秒）、`ratio`，以及 `audio.musicProvided`、`audio.generateMusic`、`audio.generateSoundEffects` 三个布尔值。选择生成时记录对应镜头和素材来源，即梦生成动态底图默认使用 **2.0 Fast**（`dreamina-canvas` canonical model：`seedance_2.0_fast_vip`）和 **720p**（`--resolution 720p`），除非用户明确指定其他模型或分辨率；执行前另按当前即梦 CLI 的实际模型、报价与积分批准规则处理。新片默认交付 Studio Lite，问答中的素材生成决定和成片导出分别遵循各自的用户授权。
+- 开工后将确认结果写入任务的 `02-work/intake.json` 和 brief。记录 `confirmed`、`backgroundMode`（`provided`、`camera` 或 `dreamina`）、`videoBackground`（是否授权生成视频底图）、`duration`（秒）、`ratio`，以及 `audio.musicProvided`、`audio.generateMusic`、`audio.generateSoundEffects` 三个布尔值。选择生成时记录对应镜头和素材来源，即梦生成动态底图默认使用 **2.6 Flash**（`dreamina-canvas` canonical model：`seedance_2.6_flash`）和 **720p**（`--resolution 720p`），除非用户明确指定其他模型或分辨率；执行前另按当前即梦 CLI 的实际模型、报价与积分批准规则处理。新片默认交付 Studio Lite，问答中的素材生成决定和成片导出分别遵循各自的用户授权。
 
 ## 动态参考与执行路线
+
+- 本工作区即梦生成任务的免询问额度为每批合计 **100 积分（含）**。用户已授权在此额度内按实际报价执行，服务端要求凭证时按官方流程办理。超过上限或报价不明时整批暂停，列明分项、合计，获用户明确同意后再执行。不得拆单绕过上限。免费补帧仍限定 0 积分。
+
+- 即梦视频与动态底图默认使用 Seedance 2.6 Flash（`seedance_2.6_flash`），分辨率 `720p`。慢放、慢推等需要流畅运动的镜头，默认先在即梦原视频节点免费补到 **60 fps**（`node interpolate video --node-id <原节点> --fps 60 --wait`），完成后下载补帧产物，再剪辑。使用 MotionForge 时为这些生成镜头在 `shots.pNN` 记录 `"slowMotion": true` 以启用自动补帧。先核对有效帧率，已达目标则复用。若需扣积分或免费权益不可用，暂停并告知用户，禁止擅自付费或以复制帧代替。保留原片，另存新素材，核对实际帧率、连续帧、时长及音画同步。此类整片默认使用 60 fps 时间轴，按秒保留剪辑点和图文动画。用户另有明确要求时按其要求执行。
 
 - 接收含现成逐镜提示词的制作包也触发即梦审稿。完成只读盘点和制作问答后，在首次审稿、改稿或准备上传和报价前，按 wsmotion-studio 开工检查走导演流程，用 `python -m motionforge dreamina-guides ad` 读取当前总则和实景广告分册。人物戏选 `drama`，补拍加 `pickup`，可组合。直接用即梦 CLI 时同样执行。若输出截断，分段补读原文。只记录实际读完的分册和复核过的镜号。
 - 多段首尾帧视频串联、连续运镜或修复接点跳动和停顿时，先读[首尾帧串联指南](knowledge/guides/首尾帧串联.md)。分别检查构图、运动速度、重复动作和播放时序，按接点前后连续帧验收。

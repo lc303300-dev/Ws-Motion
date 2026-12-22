@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
+from fractions import Fraction
 from pathlib import Path
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
@@ -16,8 +17,19 @@ from motionforge.importers.dreamina_prompt import MarkdownPrompt, video_prompt
 from motionforge.io import atomic_json
 from motionforge.schema import Project
 
-MODEL = "seedance_2.0_fast_vip"
+MODEL = "seedance_2.6_flash"
 RESOLUTION = "720p"
+AUTO_CREDIT_CEILING = 100
+
+
+def batch_limits(items):
+    """Apply the workspace ceiling once, across the complete quoted batch."""
+    costs = [row.get("minimumCreditCeiling") for row in items]
+    if any(type(n) is not int or n < 0 for n in costs) or sum(costs) > AUTO_CREDIT_CEILING:
+        return {}
+    return {row["page"]: cost for row, cost in zip(items, costs)}
+
+
 RATIOS = {"21:9", "16:9", "4:3", "1:1", "3:4", "9:16"}
 MAX_BYTES = 500_000_000
 
@@ -84,6 +96,8 @@ def read_approval(path):
                     raise ValueError(f"{page} 的 promptFile 须在开工记录目录内且存在")
                 shot["prompt"] = MarkdownPrompt(source.read_text(encoding="utf-8-sig"))
             shot_prompt(plan, page)
+            if type(shot.get("slowMotion", False)) is not bool:
+                raise ValueError(f"{page} 的 slowMotion 须为布尔值")
             for field in ("model", "resolution"):
                 if field in shot and not isinstance(shot[field], str):
                     raise ValueError(f"{page} 的 {field} 须采用即梦 CLI 模型目录中的参数")
@@ -191,14 +205,41 @@ def download_video(cli, project, resource, target):
         partial.unlink(missing_ok=True)
 
 
-def check_video(path, ratio, duration, fps, deadline):
+def smooth_resource(cli, state, state_path, deadline):
+    """Recover post-edit by its own submit ID, never resubmit an uncertain operation."""
+    project, node = state["projectId"], state["videoNodeId"]
+    if not state.get("smoothSubmitId"):
+        data = cli("node", "show", "--project-id", project, "--node-id", node)
+        sources = (row.get("node", {}) for row in data.get("nodes", []))
+        video = next((r.get("video", {}) for source in sources
+                      if source.get("nodeId") == node and source.get("status") == "success"
+                      for r in source.get("resources", []) if r.get("resourceId") == state["resourceId"]), None)
+        if video is None:
+            raise BackgroundError("未找到与原片一致的即梦补帧节点")
+        if (video.get("effectiveFps") or video.get("fps") or 0) >= 60:
+            return state["resourceId"]
+        state["smoothSubmitId"] = str(uuid4())
+        save_json(state_path, state)
+        cli("node", "interpolate", "video", "--project-id", project, "--node-id", node,
+            "--fps", "60", "--submit-id", state["smoothSubmitId"])
+    output = cli("operation", "wait", state["smoothSubmitId"], "--project-id", project,
+                 "--timeout", f"{max(1, int(deadline - time.monotonic() - 1))}s")
+    if output.get("state") != "succeeded":
+        raise BackgroundError("即梦免费补帧尚未成功")
+    return video_resource(output)
+
+
+def check_video(path, ratio, duration, fps, deadline, *, smooth=False):
     data = run_json(["ffprobe", "-v", "error", "-select_streams", "v:0",
-                     "-show_entries", "stream=width,height,duration,pix_fmt,codec_name:format=duration",
+                     "-show_entries", "stream=width,height,duration,pix_fmt,codec_name,avg_frame_rate:format=duration",
                      "-of", "json", str(path)], deadline)
     streams = data.get("streams", [])
     if not streams:
         raise BackgroundError("素材没有可解码的视频流")
     stream = streams[0]
+    if smooth:
+        if stream.get("avg_frame_rate") == "0/0" or Fraction(stream.get("avg_frame_rate") or "0") < 60:
+            raise BackgroundError("即梦下载素材未达到 60 fps")
     seconds = float(stream.get("duration") or data.get("format", {}).get("duration") or 0)
     if seconds < duration - 0.5 / fps:
         raise BackgroundError("生成素材比镜头短")
@@ -248,12 +289,17 @@ def generate(plan, gfx_dir, work_dir, title, duration, fps, budget, *, project_a
             return result(page, "fallback", reason="无法读取画板底图")
         return None
 
+    limits = {}
+
     def one(page):
         status = prepare(page)
         if status:
             return status
         source = gfx_dir / page / "bg_pure.png"
-        target = Path(project_assets) / page / "assets" / "bg-video.mp4" if project_assets else root / f"{page}.mp4"
+        smooth = shots[page].get("slowMotion") is True
+        suffix = "-60.mp4" if smooth else ".mp4"
+        target = (Path(project_assets) / page / "assets" / ("bg-video" + suffix)
+                  if project_assets else root / (page + suffix))
         target.parent.mkdir(parents=True, exist_ok=True)
         state_path = root / f"{page}.json"
         shot = shots[page]
@@ -323,25 +369,26 @@ def generate(plan, gfx_dir, work_dir, title, duration, fps, budget, *, project_a
                         "--resolution", resolution, "--count", "1", "--prompt", prompt + text)
                     save_json(state_path, state)
                     quote = cli("node", "quote", "--project-id", project, "--node-id", video)
-                    if quote.get("confirmationRequired") or shot.get("creditCeiling") is not None:
-                        state.update(creditPending=True, minimumCreditCeiling=quote.get("totalMaxCredits"))
-                    else:
-                        state["submissionStarted"] = True
+                    state.update(creditPending=True, minimumCreditCeiling=quote.get("totalMaxCredits"),
+                                 confirmationRequired=quote.get("confirmationRequired", True))
                     save_json(state_path, state)
-                    if not state.get("creditPending"):
-                        cli("node", "run", "--project-id", project, "--node-id", video,
-                            "--submit-id", state["submitId"])
 
                 if state.get("creditPending"):
-                    limit = shot.get("creditCeiling")
+                    limit = limits.get(page)
                     minimum = state.get("minimumCreditCeiling")
-                    if limit is None or minimum is not None and limit < minimum:
+                    if limit is None or type(minimum) is not int or minimum < 0 or limit < minimum:
                         return result(page, "needs-credit", minimumCreditCeiling=minimum,
                                       nodeId=state["videoNodeId"], submitId=state["submitId"])
                     node = state["videoNodeId"]
+                    credit_args = []
                     try:
-                        confirm = cli("node", "confirm", "--project-id", project, "--node-id", node,
-                                      "--credit-ceiling", str(limit))
+                        if state.get("confirmationRequired", True) or "creditCeiling" in shot:
+                            confirm = cli("node", "confirm", "--project-id", project, "--node-id", node,
+                                          "--credit-ceiling", str(limit))
+                            token = confirm.get("creditConfirmationToken")
+                            if not isinstance(token, str) or not token:
+                                raise BackgroundError("即梦未返回可用积分确认结果")
+                            credit_args = ["--credit-token", token]
                     except BackgroundError as exc:
                         if exc.minimum_credit is None:
                             raise
@@ -349,15 +396,12 @@ def generate(plan, gfx_dir, work_dir, title, duration, fps, budget, *, project_a
                         save_json(state_path, state)
                         return result(page, "needs-credit", minimumCreditCeiling=exc.minimum_credit,
                                       nodeId=node, submitId=state["submitId"])
-                    token = confirm.get("creditConfirmationToken")
-                    if not isinstance(token, str) or not token:
-                        raise BackgroundError("即梦未返回可用积分确认结果")
                     state.pop("creditPending")
                     state.pop("submitError", None)
                     state["submissionStarted"] = True
                     save_json(state_path, state)
                     cli("node", "run", "--project-id", project, "--node-id", node,
-                        "--submit-id", state["submitId"], "--credit-token", token)
+                        "--submit-id", state["submitId"], *credit_args)
 
                 if not state.get("resourceId"):
                     error = state.get("submitError", "")
@@ -377,8 +421,9 @@ def generate(plan, gfx_dir, work_dir, title, duration, fps, budget, *, project_a
                         if state.get("submitError"):
                             raise BackgroundError(state["submitError"]) from None
                         raise
-                download_video(cli, project, state["resourceId"], target)
-            check_video(target, ratio, duration, fps, deadline)
+                resource = smooth_resource(cli, state, state_path, deadline) if smooth else state["resourceId"]
+                download_video(cli, project, resource, target)
+            check_video(target, ratio, duration, fps, deadline, smooth=smooth)
             return result(page, "generated", file=str(target), submitId=state["submitId"])
         except (BackgroundError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
             reason = str(exc) if isinstance(exc, BackgroundError) else type(exc).__name__
@@ -402,6 +447,16 @@ def generate(plan, gfx_dir, work_dir, title, duration, fps, budget, *, project_a
                     print(f"DREAMINA_CANVAS_URL: {canvas['webUrl']}", flush=True)
             with ThreadPoolExecutor(max_workers=3) as pool:
                 generated = list(pool.map(one, pages))
+                pending = [r for r in generated if r["status"] == "needs-credit"]
+                if pending and all(r["status"] in {"needs-credit", "generated"} for r in generated):
+                    limits = batch_limits(pending)
+                    if all("creditCeiling" in shots[r["page"]] for r in pending):
+                        limits = {r["page"]: shots[r["page"]]["creditCeiling"] for r in pending}
+                    if limits and all(type(r["minimumCreditCeiling"]) is int and
+                                      0 <= r["minimumCreditCeiling"] <= shots[r["page"]].get(
+                                          "creditCeiling", limits[r["page"]]) for r in pending):
+                        updated = {r["page"]: r for r in pool.map(one, limits)}
+                        generated = [updated.get(r["page"], r) for r in generated]
         except (BackgroundError, OSError, ValueError, subprocess.SubprocessError) as exc:
             reason = str(exc) if isinstance(exc, BackgroundError) else type(exc).__name__
             generated = [result(page, "fallback", reason=reason) for page in pages]
@@ -446,7 +501,8 @@ def apply_backgrounds(plan, results, motion_dir, duration):
         footage = entry.get("file") if entry.get("status") == "generated" else None
         if footage:
             src = Path(footage).resolve(strict=True)
-            target = (folder / "assets/bg-video.mp4").resolve()
+            name = "bg-video-60.mp4" if shot.get("slowMotion") else "bg-video.mp4"
+            target = (folder / "assets" / name).resolve()
             target.parent.mkdir(parents=True, exist_ok=True)
             if src != target:
                 partial = target.with_name(f".{uuid4().hex}.tmp.mp4")
@@ -456,7 +512,7 @@ def apply_backgrounds(plan, results, motion_dir, duration):
                 finally:
                     partial.unlink(missing_ok=True)
             asset_id = "seedance-background"
-            spec["assets"][asset_id] = {"type": "video", "src": "assets/bg-video.mp4"}
+            spec["assets"][asset_id] = {"type": "video", "src": "assets/" + name}
             layer.update(type="video", assetId=asset_id, fit="cover")
         elif mode != "static":
             start = shot.get("start", 0)

@@ -190,7 +190,7 @@ class DreaminaPromptTests(unittest.TestCase):
             bg.generate(self.plan, self.root, self.root, "preview", 4, 30, 60)
         cli.assert_not_called()
 
-    @patch.object(bg, "run_json", return_value={"confirmationRequired": True, "totalMaxCredits": 10})
+    @patch.object(bg, "run_json", return_value={"confirmationRequired": True, "totalMaxCredits": 101})
     def test_compiled_prompt_is_submitted_and_resumable(self, cli):
         intake = self.root / "intake.json"
         self.plan["shots"]["p01"]["lastFrame"] = "end.jpg"
@@ -212,7 +212,7 @@ class DreaminaPromptTests(unittest.TestCase):
         self.assertIn("为首帧。", text)
         self.assertIn("为尾帧。", text)
         self.assertTrue(text.endswith(bg.video_prompt(self.prompt, sound_effects=False, duration=5)))
-        self.assertEqual(args[args.index("--model") + 1], "seedance_2.0_fast_vip")
+        self.assertEqual(args[args.index("--model") + 1], "seedance_2.6_flash")
         self.assertEqual(args[args.index("--resolution") + 1], "720p")
         cli.reset_mock()
         self.assertEqual(generate(), first)
