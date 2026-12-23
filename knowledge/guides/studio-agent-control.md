@@ -3,7 +3,7 @@
 ## 启用与诊断
 
 1. 存量 MCP 不具备新调度逻辑。在客户端重连一次 `wsmotion`，或重载本地插件并重新获取工具列表。入口仍是工作区 `.venv\Scripts\python.exe -m motionforge.studio.mcp_server`。以后代码变化会在请求之间切换到独立进程。若客户端缓存旧参数表，刷新工具列表。
-2. 用 `wsmotion_studio_status` 对照 `mcp.loadedSignature`、`mcp.diskSignature`、`health.signature` 与 `health.diskSignature`。核对解释器、工作区及端口。旧服务缺少 diskSignature 时用下方 CLI 比对。签名覆盖 motionforge 包内 Python、JS、HTML、CSS 内容和路径，包括 CLI、模型和剪辑模块。外部依赖更新后应重新启动相应进程。
+2. 用 `wsmotion_studio_status` 传 `{"details":true}` 对照 `mcp.loadedSignature`、`mcp.diskSignature`、`health.signature` 与 `health.diskSignature`。核对解释器、工作区及端口。旧服务缺少 diskSignature 时用下方 CLI 比对。签名覆盖 motionforge 包内 Python、JS、HTML、CSS 内容和路径，包括 CLI、模型和剪辑模块。外部依赖更新后应重新启动相应进程。
 3. **重启 Studio 会丢失内存撤销历史。** 服务过旧时先保留运行实例，待用户明确允许重启后再用 `wsmotion_studio_restart`，刷新目标标签页并重新查询。仅重连 MCP 不会更新 Studio。命令报结果未知时，先 inspect 或查 state，禁止自动重放写入。
 
 ```powershell
@@ -55,6 +55,8 @@ MCP 示例使用完整版本 ID。CLI 的 `--request` 只传其中的 request �
 409 表示状态过期、版本或目标不符、忙碌、重复命令或试算失效。422 表示参数不合法。504 表示结果未知。页面拒绝时返回 ok=false 与 reason。暂停或刷新失败时重新读取状态，切勿据此重复剪辑。
 
 ## 延长选中片段
+
+若用户已明确要求执行，直接传 `{"action":"extend","frames":12}` 即可一次完成读选区、试算、复核、写入和刷新确认。下文保留分步试算流程。跨版本记忆与增量验帧见[增量接力和一步剪辑](agent-cut-workspace.md#增量接力和一步剪辑)。
 
 先读取 state，要求剪辑台暂停、非忙碌、仅一个选中的视频且原片时长已知。用 inspect 核对稳定 key、源片和相邻剪点。以下示例对应临时工程，真实操作必须替换全部标识。沿用 trim 的原片、相邻重叠与序列末尾检查。需要腾空时另行确认处理方式。
 

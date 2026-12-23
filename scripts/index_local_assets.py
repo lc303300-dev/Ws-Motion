@@ -2307,14 +2307,21 @@ def cmd_search(args):
     data_dir = Path(args.data).resolve()
     query = " ".join(args.query)
     try:
-        payload = search_index(data_dir, query, limit=args.limit, category_filter=args.category or "", root_override=args.root or "")
+        if args.offset < 0 or args.limit < 1 or (args.fields and not args.json):
+            raise ValueError("offset >= 0, limit > 0, --fields 需配合 --json")
+        payload = search_index(data_dir, query, limit=args.limit+args.offset, category_filter=args.category or "", root_override=args.root or "")
+        payload["results"] = payload["results"][args.offset:]
+        payload.update(limit=args.limit, offset=args.offset, count=len(payload["results"]))
+        if args.fields:
+            fields = {s.strip() for s in args.fields.split(",")} | {"abs_path","rel_path","name","category"}
+            payload["results"] = [{k:v for k,v in item.items() if k in fields} for item in payload["results"]]
     except Exception as e:
         print(f"错误：{e}", file=sys.stderr)
         return 1
     if args.json:
-        print(json.dumps(payload, ensure_ascii=False, indent=1))
+        print(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
         return 0
-    print(f"查询: {query}  |  结果 1..{payload['count']} / 候选 {payload['total_candidates']}  |  "
+    print(f"查询: {query}  |  结果 {args.offset+1}..{args.offset+payload['count']} / 候选 {payload['total_candidates']}  |  "
           f"索引文件 {payload['index_files']}  |  耗时 {payload['elapsed_ms']} ms" + ("  |  原盘离线：是（返回缓存）" if payload["offline"] else ""))
     if not payload["results"]:
         print("（无结果。可尝试更短的关键词或查看索引中的类别。）")
@@ -2858,6 +2865,8 @@ def build_parser():
 
     pq = sub.add_parser("search", parents=[common], help="从缓存检索素材")
     pq.add_argument("query", nargs="+", help="查询词（中英文别名）")
+    pq.add_argument("--offset", type=int, default=0, help="跳过已读结果")
+    pq.add_argument("--fields", help="仅输出指定 JSON 字段，逗号分隔")
     pq.add_argument("--limit", type=int, default=6, help="最多返回条数（默认 6）")
     pq.add_argument("--json", action="store_true", help="输出 JSON")
     pq.add_argument("--category", default="", help="限定类别（可选）")

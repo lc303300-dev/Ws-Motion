@@ -114,7 +114,11 @@ def live_command(args):
             print(detail)
             return 0
     require_enabled("ableton")
-    return subprocess.run([cli, "live", args.operation, *args.options], encoding="utf-8").returncode
+    command = [cli, "live", args.operation, *args.options]
+    if args.operation in ("status", "plan", "browse", "inspect", "verify"):
+        from motionforge.agent_output import external_json
+        return external_json(command)
+    return subprocess.run(command, encoding="utf-8").returncode
 
 
 def mj_command(args):
@@ -127,7 +131,8 @@ def mj_command(args):
             raise ValueError("缺少 WsMJ 插件，请更新 WsMotion。") from exc
         return execute(args.operation, args.options)
     result = check_app("wsmj", action="start" if args.operation == "ensure" else args.operation)
-    print(json.dumps(result, ensure_ascii=False))
+    from motionforge.agent_output import compact
+    print(compact(result))
     if args.operation == "ensure":
         return int(result["status"] != "已连接")
     return 0 if result["status"] in ("已连接", "已就绪", "未启用") else 1

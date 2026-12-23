@@ -16,6 +16,10 @@ MotionForge 在 Windows 上用 `spec.json` 驱动 Skia 渲染、Studio Lite 和�
 
 复杂程序化镜头另有 [Cinema 离线渲染与声音合成](CINEMA.md)。可用 `python -m motionforge cinema` 渲染 Python + GLSL 场景，支持深度景深、多次时空采样、嵌套场景和 GPU 粒子。
 
+## Agent 按需查询
+
+用 `python -m motionforge workspace areas` 或 `wsmotion_workspace` 查询项目库、动效、三维、调色、音频、素材、审核和导出等模块。大报告默认显示摘要，按 `resultId` 补读。依赖完整输出的脚本用 `python -m motionforge --raw <命令>`。详见[全工作区指南](knowledge/guides/workspace-agent.md)。
+
 ## 制作任务与版本管理
 
 同一条片子的试剪、换配乐或调色稿都放在同一个项目下。左侧「版本」点选切换，顶部版本名可展开或收起列表。点「另存为新版本」可从当前稿继续试做。点击版本行右侧的垃圾桶并确认后，可从列表底部「已删除」恢复。主版本保留。删除版本只记录状态，保留源文件、素材和导出。各版本独立保存时间轴、导出记录和编辑历史，重启 Studio 后撤销历史清空。版本共用素材，替换时请用新文件名。
@@ -24,7 +28,7 @@ Agent 可用 `python -m motionforge version "<任务或版本 ID>"` 列出已有
 
 旧任务按 `task.json` 中的 `sourceTask` 归组。可在本机 `tasks/project-groups.json` 用「旧任务 ID → 所属任务 ID」补充或覆盖关系，值为空字符串时独立显示，`labels` 对象可按任务 ID 设定短版本名。旧目录、素材和原链接保持独立。备份这些旧工程时一并保留关联目录和分组文件。
 
-将 `Ws-Motion` 选为 Agent 工作区。Agent 按 [落盘规范](AGENTS.md#制作文件落盘) 在 `tasks/<YYYYMMDD-HHMM-slug>/` 为每项制作建目录，将需求、工程、素材和交付收在同一个任务下，并更新本机台账 `tasks/TASKS.local.md`。
+将 `Ws-Motion` 选为 Agent 工作区。Agent 按 [落盘规范](AGENT-WORKFLOWS.md#制作文件落盘) 在 `tasks/<YYYYMMDD-HHMM-slug>/` 为每项制作建目录，将需求、工程、素材和交付收在同一个任务下，并更新本机台账 `tasks/TASKS.local.md`。
 
 换一个 Agent 续作时，可以直接说「修改『观澜』，把主标题写完的时间提前 0.5 秒」。Agent 用 `python -m motionforge handoff "观澜"` 从本机任务文件读取 brief、当前工程规格、图层时间范围、历史与交付记录。名称有歧义时先确认是哪一个项目。接力依赖完整任务目录，跨机器时要先复制该目录。
 
@@ -67,7 +71,15 @@ MCP 配置按本机路径生成到 `.mcp.json`、`.codex/config.toml` 和 `.agen
 
 本仓库同时是一个 DSH bundle（[`dsh/`](dsh/package.json)）：把 `motionforge.studio.mcp_server` 以 stdio MCP 服务器注册到 DSH，并随包分发 `wsmotion-studio` 技能。安装后 Agent 直接拿到 `mcp__wsmotion__*` 工具，不必依赖客户端各自的 MCP 配置文件。
 
-当前版本提供九个工具，包括 `wsmotion_cut`、`wsmotion_project_validate`、`wsmotion_project_contact_sheet`、`wsmotion_api_settings_read`、`wsmotion_api_settings_update`、`wsmotion_studio_start`、`wsmotion_studio_restart`、`wsmotion_studio_status`、`wsmotion_studio_stop`。其中两个 API 池工具与 Studio Lite 的 Settings 共用同一份工作区配置（`.motionforge/api-settings.sqlite3`），读取只回报凭证是否已配置，不回密钥内容。
+**本机快捷入口**。双击 `studio-quick.bat` 启动或复用 Studio，命令行使用 `.\studio-quick.bat status` 查状态。指定任务可用 `.\studio-quick.bat pause "任务ID/versions/版本名"`，同样支持 play、seek、extend、undo、redo、context。seek 和 extend 追加 `--frames N`，分别表示目标帧和延长帧数。extend 与 undo、redo 会立即修改指定版本。多标签页用 sessions 查 ID 后加 `--session ID` 定向。手动运行这些入口无需模型。
+
+默认 MCP 只公布简短的剪辑 JSON 入口。通过 `{"action":"describe","topic":"trim"}` 等请求查询单项，topic 取 schema 时返回完整剪辑参数。若客户端不支持开放 JSON 对象，在 MCP 进程环境设置 `MOTIONFORGE_MCP_FULL=1` 并重连。增量接力、一步剪辑和局部验帧见[操作示例](knowledge/guides/agent-cut-workspace.md#增量接力和一步剪辑)。
+
+只打开 Studio 时直接调用一次 `wsmotion_studio_start`，工具内部校验工程并确认 API 就绪。看到 `apiReady:true` 后使用返回的 `url`，无需再查询状态或读取工程。复用旧服务时会提示 `studioOutdated`，保留撤销记录。重启会丢失撤销历史，仅明确需要时使用 `wsmotion_studio_restart` 或 `--replace`。更新后重连旧 MCP 客户端并刷新工具列表。
+
+MCP 默认精简输出。启动、状态、API 池读取、校验和拼图可传 `details:true` 取完整结果。状态工具显式传 `limit:N` 时附带诊断和工程列表，0 代表全部。剪辑参数见[Agent 剪辑工作区](knowledge/guides/agent-cut-workspace.md)。`handoff` 默认返回当前接手要点，`--compact` 增加版本、路径和近期记录，`--full` 恢复原始长报告。灵感检索默认返回短卡，`--full` 或 `--id` 查看详情，指定 `--json` 时默认保存完整记录，终端只回显短卡和文件路径。
+
+当前版本提供十个工具，包括 `wsmotion_workspace`、`wsmotion_cut`、`wsmotion_project_validate`、`wsmotion_project_contact_sheet`、`wsmotion_api_settings_read`、`wsmotion_api_settings_update`、`wsmotion_studio_start`、`wsmotion_studio_restart`、`wsmotion_studio_status`、`wsmotion_studio_stop`。其中两个 API 池工具与 Studio Lite 的 Settings 共用同一份工作区配置（`.motionforge/api-settings.sqlite3`），读取只回报凭证是否已配置，不回密钥内容。
 
 装进 DSH profile（Desktop 或 Web 的 Plugins 面板「Add plugin」选目录亦可）：
 

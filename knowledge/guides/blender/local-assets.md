@@ -40,6 +40,8 @@
 
 ## 字段约定
 
+检索 JSON 可加 `--fields bytes,resolution --offset 0 --limit 3`，自动保留名称、类别和定位路径。下一页用 `--offset 3`。
+
 - 每条记录含 `rel_path`、`abs_path`、`category`、`ext`、`bytes`、`mtime`、`name`、`search_text`，以及分组、通道、预览字段。
 - 文件头读取的 `resolution`、`channels`、`format` 用 `*_source` 标注来源；未读到的值留空。
 - 动画序列只认水波纹动态序列帧；天空编号、背板连拍、LOD、贴图编号记为编号文件组，不是动画序列。材质集保留 3d66Mat 原始通道后缀，法线方向标 `unknown`。

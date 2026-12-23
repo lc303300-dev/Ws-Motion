@@ -121,6 +121,7 @@ def export_job_snapshot(job, now):
 
 class Revision(BaseModel):
     revision: int | None = None
+    fingerprint: str | None = None
 
 
 class SelectionContext(BaseModel):
@@ -175,7 +176,6 @@ class DeleteExport(BaseModel):
 
 class NewVersion(Revision):
     name: str
-    fingerprint: str | None = None
 
 
 class VersionTarget(BaseModel):
@@ -798,7 +798,9 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
 
     def state(item, key):
         store = item.store
-        doc, project, revision, can_undo, can_redo, external_error = store.state()
+        with store.lock:
+            doc, project, revision, can_undo, can_redo, external_error = store.state()
+            digest = store.digest()
         query = f"?project={quote(key, safe='')}" if key is not None else ""
         metadata = {}
         for name, asset in project.assets.items():
@@ -827,7 +829,7 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                 "precisionReason": "逐帧属性" if any(needs_precision_preview(layer)
                     for comp in project.compositions.values() for layer in comp.layers) else "",
                 "spec": doc, "revision": revision, "canUndo": can_undo, "canRedo": can_redo,
-                "fingerprint": review.fingerprint(doc),
+                "fingerprint": digest,
                 "fontWarnings": FontRegistry(project, item.root).warnings(), "assets": metadata, "externalError": external_error,
                 "outputName": export_name(title or project.meta.title),
                 "outputDirectory": str(delivery_for(store.path).resolve()),
@@ -1190,9 +1192,21 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
         return {"deleted": body.projectId, "nextProjectId": initial_id if remaining else None}
 
     @app.get("/api/project")
-    def get_project(project: str | None = None):
+    def get_project(project: str | None = None, brief: bool = False, ifFingerprint: str | None = None):
         item = workspace(project)
         item.store.reload()
+        if ifFingerprint is not None:
+            store = item.store
+            with store.lock:
+                if not store.external_error and store.digest() == ifFingerprint:
+                    return {"unchanged": True, "projectId": initial_id if project is None else project,
+                            "path": str(store.path), "revision": store.revision, "fingerprint": ifFingerprint}
+        if brief:
+            # Readiness probes need identity and load errors, not media metadata or a spec.
+            store = item.store
+            with store.lock:
+                return {"projectId": initial_id if project is None else project, "path": str(store.path),
+                        "revision": store.revision, "externalError": store.external_error}
         return state(item, project)
 
     # CLI/MCP health checks reload this module in long-lived hosts. Bind the
@@ -1340,7 +1354,12 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
     def edit(body: Patch, project: str | None = None):
         item = workspace(project)
         try:
-            item.store.edit(body.operations, body.revision)
+            with item.store.lock:
+                if body.fingerprint is not None:
+                    item.store._check(body.revision)
+                    if item.store.digest() != body.fingerprint:
+                        raise Conflict("document changed")
+                item.store.edit(body.operations, body.revision)
             return state(item, project)
         except Conflict as error:
             raise HTTPException(409, str(error)) from error
@@ -1399,7 +1418,12 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
     def history(body, backwards, project):
         item = workspace(project)
         try:
-            item.store.restore(backwards=backwards, revision=body.revision)
+            with item.store.lock:
+                if body.fingerprint is not None:
+                    item.store._check(body.revision)
+                    if item.store.digest() != body.fingerprint:
+                        raise Conflict("document changed")
+                item.store.restore(backwards=backwards, revision=body.revision)
             return state(item, project)
         except Conflict as error:
             raise HTTPException(409, str(error)) from error

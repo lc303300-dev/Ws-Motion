@@ -81,6 +81,17 @@ class AgentSessions(unittest.TestCase):
         self.call("state", project, sessionId=sid)
         return ws, sid, state
 
+    def test_workspace_live_views(self):
+        from motionforge import workspace
+        _, sid, _ = self.tab()
+        args = dict(project="cut", port=self.port)
+        sessions = workspace.inspect("sessions", path="sessions", **args)
+        self.assertIn(sid, str(sessions["data"]))
+        self.assertEqual(workspace.inspect("sessions", path="sessions", since=sessions["cursor"], **args),
+                         {"unchanged": True})
+        for area in ("gradeJob", "exportJob"):
+            self.assertIn("data", workspace.inspect(area, **args))
+
     def test_selected_round_trip(self):
         before = read_spec(self.spec)
         ws, sid, snap = self.tab()
@@ -134,6 +145,104 @@ class AgentSessions(unittest.TestCase):
         self.assertEqual(self.call("inspect", self.alt, target="layer:one")["rows"][0]["end"], 2)
         self.call("undo", revision=commit["revision"], fingerprint=commit["fingerprint"])
         self.assertEqual(read_spec(self.spec), before)
+
+    def test_extend_once_and_undo(self):
+        ws, sid, snap = self.tab()
+        result = self.pool.submit(self.call, "extend", frames=12)
+        for op in ("verify", "refresh"):
+            message = json.loads(ws.recv(timeout=4))
+            self.assertEqual(message["op"], op)
+            self.assertEqual(message["sessionId"], sid)
+            if op == "refresh":
+                current = self.call("inspect", summary=True)
+                snap.update(revision=current["revision"], fingerprint=current["fingerprint"])
+            snap["seq"] += 1
+            ws.send(json.dumps(dict(state=snap, commandId=message["commandId"], ok=True)))
+        result = result.result(timeout=4)
+        self.assertTrue(result["refreshed"])
+        self.assertTrue(result["undo"])
+        self.assertEqual(result["revision"], 1)
+        self.assertEqual(self.call("inspect", target="layer:one")["rows"][0]["end"], 2.48)
+        self.assertEqual(self.call("context")["lastEdit"]["changed"], ["layer:one"])
+        from motionforge.handoff import quick_handoff
+        self.assertEqual(quick_handoff("cut", tasks=server.TASKS)["lastEdit"]["operation"], "extend")
+        self.assertFalse(self.call("undo", revision=1)["canUndo"])
+
+    def test_extend_disconnect_after_commit(self):
+        ws, sid, snap = self.tab()
+        result = self.pool.submit(self.call, "extend", frames=12, sessionId=sid)
+        message = json.loads(ws.recv(timeout=4))
+        snap["seq"] += 1
+        ws.send(json.dumps(dict(state=snap, commandId=message["commandId"], ok=True)))
+        self.assertEqual(json.loads(ws.recv(timeout=4))["op"], "refresh")
+        ws.close()
+        result = result.result(timeout=4)
+        self.assertTrue(result["ok"])
+        self.assertFalse(result["refreshed"])
+        self.assertEqual(self.call("inspect")["revision"], 1)
+
+    def test_context_incremental_and_apply(self):
+        start = self.call("context")
+        token = start["cursor"]
+        self.assertTrue(self.call("context", since=token)["unchanged"])
+        for bad in ("../", "f"*24):
+            with self.assertRaises(ValueError):
+                self.call("context", since=bad)
+        with self.assertRaises(ValueError):
+            self.call("context", self.alt, since=token)
+        known = start["fingerprint"]
+        self.assertEqual(self.call("inspect", ifFingerprint=known), {"unchanged": True, "revision": 0})
+        edits = [dict(op="trim", target="layer:one", end=2.48)]
+        with self.assertRaises(ValueError):
+            self.call("apply", edits=edits, revision=0)
+        with self.assertRaises(ValueError):
+            self.call("apply", edits=edits+[dict(op="delete", target="layer:missing")],
+                      revision=0, fingerprint=known)
+        self.assertFalse(self.call("inspect", summary=True)["canUndo"])
+        updated = self.call("apply", edits=edits, revision=0, fingerprint=known)
+        self.assertEqual(updated["before"], token)
+        self.assertEqual(updated["revision"], 1)
+        self.assertNotIn("unchanged", self.call("inspect", ifFingerprint=known))
+        self.assertTrue(self.call("inspect", ifFingerprint=updated["fingerprint"])["unchanged"])
+        delta = self.call("context", since=token)
+        self.assertEqual(delta["changes"], {"layer:one":"changed"})
+        self.assertEqual(updated["cursor"], delta["cursor"])
+        self.assertNotIn("brief", delta)
+        with self.assertRaises(ValueError):
+            self.call("apply", edits=edits, revision=0, fingerprint=known)
+        self.call("undo", revision=1)
+        self.assertTrue(self.call("context", since=token)["unchanged"])
+        (self.spec.parent.parent / "00-brief.md").write_text("## 当前接手状态\n改字幕", encoding="utf-8")
+        delta = self.call("context", since=token)
+        self.assertIn("00-brief.md", delta["notes"])
+        self.assertIn("改字幕", delta["brief"])
+
+    def test_replaced_media_invalidates_context(self):
+        from motionforge.studio.agent_context import affected_times
+        token = self.call("context")["cursor"]
+        with (self.spec.parent / "test.cube").open("a", encoding="utf-8") as stream:
+            stream.write("# file changed\n")
+        result = self.call("context", since=token)
+        self.assertIn("mediaFiles", result["sections"])
+        self.assertIsNone(affected_times(self.spec, read_spec(self.spec), token, 8))
+
+    def test_quick_and_discovery(self):
+        import io
+        from contextlib import redirect_stdout
+        from motionforge import __main__ as cli
+        with patch.dict("os.environ", MOTIONFORGE_MCP_FULL="0"):
+            slim = mcp_server.advertised_tools()
+            self.assertLess(len(json.dumps(slim)), len(json.dumps(mcp_server.TOOLS)))
+        with patch.dict("os.environ", MOTIONFORGE_MCP_FULL="1"):
+            self.assertEqual(mcp_server.advertised_tools(), mcp_server.TOOLS)
+        self.assertIn("extend", self.call("describe", topic="schema")["properties"]["action"]["enum"])
+        with redirect_stdout(io.StringIO()) as buf:
+            self.assertEqual(cli.main(["quick", "status", "--port", str(self.port)]), 0)
+        self.assertTrue(json.loads(buf.getvalue())["running"])
+        self.call("edit", revision=0, edits=[dict(op="trim", target="layer:one", end=2.48)])
+        with redirect_stdout(io.StringIO()) as buf:
+            self.assertEqual(cli.main(["quick", "undo", "cut", "--port", str(self.port)]), 0)
+        self.assertTrue(json.loads(buf.getvalue())["canRedo"])
 
     def test_selection_changed_during_commit(self):
         ws, sid, snap = self.tab()
@@ -206,6 +315,20 @@ class AgentSessions(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "409"):
             self.call("reviewChange", change=change)
 
+    def test_lightweight_project_probe(self):
+        from motionforge import __main__ as cli
+        url = f"http://127.0.0.1:{self.port}/?project=cut"
+        code, brief = cli._http_json(url.replace("/?", "/api/project?brief=1&"))
+        self.assertEqual(code, 200)
+        self.assertNotIn("spec", brief)
+        self.assertEqual(brief["revision"], 0)
+        result = dict(url=url, action="started", projectId="cut",
+                      validation=dict(project=str(self.spec), valid=True), health={"pid":1})
+        with patch.object(cli, "ensure_studio", return_value=result):
+            self.assertTrue(mcp_server._call_tool("wsmotion_studio_start", {})["apiReady"])
+            self.assertIn("health", mcp_server._call_tool("wsmotion_studio_start", {"details":True}))
+        self.assertFalse(self.call("inspect", summary=True)["canUndo"])
+
     def test_schema_and_diagnostics(self):
         schema = mcp_server.TOOLS[0]["inputSchema"]["properties"]["request"]["properties"]
         self.assertEqual(set(schema["action"]["enum"]), set(cut_agent.ACTIONS))
@@ -230,7 +353,7 @@ class AgentSessions(unittest.TestCase):
         self.addCleanup(proc.stdin.close)
 
         def rpc(request=None):
-            args = dict(port=self.port, project="cut")
+            args = dict(port=self.port, project="cut") if request else dict(port=self.port, details=True)
             if request:
                 args.update(request=request)
             name = "wsmotion_cut" if request else "wsmotion_studio_status"
@@ -245,6 +368,15 @@ class AgentSessions(unittest.TestCase):
                               "--port", str(self.port), "--request", '{"action":"sessions"}'],
                              cwd=self.root, encoding="utf-8", capture_output=True, check=True, timeout=30)
         self.assertEqual(json.loads(cli.stdout), {"sessions":[]})
+        def handoff(*options):
+            result = subprocess.run([sys.executable, "-X", "utf8", "-m", "motionforge",
+                                     "handoff", self.alt, *options], cwd=self.root, encoding="utf-8",
+                                    capture_output=True, check=True, timeout=30)
+            return json.loads(result.stdout)
+        saved = handoff("--checkpoint")
+        self.assertEqual(saved["projectId"], self.alt)
+        self.assertTrue(handoff("--since", saved["cursor"])["unchanged"])
+        self.assertTrue(rpc(dict(action="context", since=rpc(dict(action="context"))["cursor"]))["unchanged"])
         first = rpc()["mcp"]
         self.assertEqual(first, rpc()["mcp"])
         rpc(dict(action="inspect", summary=True))
@@ -255,7 +387,7 @@ class AgentSessions(unittest.TestCase):
         source.write_text(code.replace('return {"actions": ACTIONS', 'return {"updated": True, "actions": ACTIONS'),
                           encoding="utf-8")
         second = rpc()["mcp"]
-        self.assertTrue(rpc(dict(action="describe"))["updated"])
+        self.assertTrue(rpc(dict(action="describe", details=True))["updated"])
         self.assertNotEqual(first["pid"], second["pid"])
         self.assertEqual(second, rpc()["mcp"])
         self.assertNotEqual(first["loadedSignature"], second["loadedSignature"])

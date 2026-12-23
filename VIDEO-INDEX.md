@@ -180,6 +180,8 @@ $batch = '替换为本批次ID'
 
 ## 检索与验收
 
+`next` 和 `find` 默认每次取 6 项。用 `--offset 6 --limit 6` 继续，或用 `--fields visual,tags` 精简字段。定位信息和片段核实状态仍会返回。未查完所有页时不能据此断定没有其他候选。
+
 ```powershell
 # 独立执行，不需要先开 Studio
 .\.venv\Scripts\python.exe -X utf8 scripts/video_index.py find 示例项目 航拍 --limit 5

@@ -2,6 +2,37 @@
 
 操作已打开的页面或处理用户当前选区时，先查[实时会话、定向控制与版本诊断](studio-agent-control.md)。
 
+## 精简输出
+
+- `wsmotion_cut` 的 `request` 与 CLI cut 的 JSON 相同。仅生成直达链接用 view。平时不附 URL、样例 key 或画质列表，`details:true` 恢复元数据。完整读工程仍须遵守大型工程限制。
+- summary 按分组分页。bin、sources、evidence、versions、review、exports 和 luts 的列表默认各取 12 项，`page.totals` 提示截断的集合及总数，用 `limit/offset` 续读，evidence 的 page 在 evidence 内。警告完整保留。列表传 `details:true` 可取全量。reviewChange 默认只回本次意见和新版本信息。
+- edit 试算保留 changed、deleted 和改动路径。仅 set 时预览所改字段，超过 12 项时标记 omittedProposed。需要检查省略内容时在提交前用 `full:true` 重新试算。离线 edit 用 `--full`。
+- 续作先用 handoff 看当前状态。若 briefTruncated 或上下文不足，再加 `--compact` 或 `--full`。离线 spec 过滤结果默认 12 行，按 `--limit/--offset` 续读。
+
+## 增量接力和一步剪辑
+
+所有示例都是 `wsmotion_cut` 的 request，外层 project 用完整版本 ID。CLI `python -m motionforge cut "<ID>" --request '<JSON>'` 复用相同参数。读取接口可单独使用，无需依次执行以下全部操作。
+
+| 目的 | 请求 |
+| --- | --- |
+| 离线接力，记录当前版本快照 | `{"action":"context"}` |
+| 只读上次快照以来的变动 | `{"action":"context","since":"上次 cursor","offset":0,"limit":12}` |
+| 确认文档是否变化 | `{"action":"inspect","summary":true,"ifFingerprint":"上次 fingerprint"}` |
+| 直接延长已选片段 12 帧并核对刷新 | `{"action":"extend","frames":12}` |
+| 对确定的目标试算并提交一次 | `{"action":"apply","revision":0,"fingerprint":"当前 fingerprint","edits":[{"op":"trim","target":"layer:one","end":2.48}]}` |
+
+- `ifFingerprint` 仅比较当前工程文档。相同时返回 unchanged 和最新 revision。只在同版本、同查询已掌握结果时用，修改前不得复用旧 revision。Studio 更新后还会在服务端跳过重复的工程序列化。
+- `handoff "<ID>" --checkpoint` 与 `--since <cursor>` 对应 context。首次返回接力摘要，之后返回变化的稳定 key、全局章节、资料文件或 unchanged。简报、任务记录、问答、审阅变化时重给摘要。媒体、字体和 LUT 使用项目内路径、文件大小、修改时间和文件标识检测，无法保证识别保留全部属性的替换。没有缓存或版本不符时重新获取 context，不猜测。
+- 版本快照存在 `project/.cache/agent-context/`，每个版本最多保留 24 份，仅存摘要和指纹。成功的 Agent 剪辑及撤销重做会更新 last-edit.json，handoff 在文档指纹匹配时显示最近一次操作及变化 key。它不读取聊天记录、不替换人工 brief。清除缓存不影响工程。
+- extend 和 apply 均直接写入。仅用户要求执行修改时调用。单纯试算仍用 extendSelected 或 edit 加 dryRun。extend 只接受唯一暂停且无冲突的剪辑台选区，多页指定 sessionId。工具内部先试算，页面再次确认后写一次，检查工程指纹与刷新回执。ok 为真但 refreshed 为假表示已经提交，勿重复写入。apply 在内存核对补丁、源片和模型，锁内复核 revision 与 fingerprint，提交一次，返回变更、before 和 cursor。apply 不需要页面，页面回执仅适用于 extend。
+- 直接使用本机命令 `python -m motionforge quick <操作> "<ID>"` 无需模型。快捷操作见仓库 README。
+
+## 只看改动的画面
+
+- `wsmotion_project_contact_sheet` 可传 `since`（修改前 cursor 或 apply 结果的 before），从新旧片段范围选代表帧。等效 CLI 为 `contact-sheet <工程路径> --since <cursor>`。不可与 times、start、end 混用。全局改动回退全片采样，纯音频片段改动或画面文档未变返回 output=null。抽样不能证明片段内每一帧都一致。
+- `region:[0,0.7,1,1]` 或 `--region 0 0.7 1 1` 只输出底部 30%，四项是归一化左、上、右、下坐标。渲染仍按原构图进行。
+- 修改前后用相同时间、尺寸和区域传 `autoCrop:true` 或 `--auto-crop`。首次写入本版本的本地无损样本，返回 baseline。下一次仅返回出现像素差异的采样帧并裁到变化范围，完全相同返回 identicalSamples 和 output=null。样本布局改变会建立新基线，每版保留一张参考拼图。对素材或渲染器有疑问时直接指定 times 复查，不能把已跳过的帧算作已验收。
+
 ## 剪辑开工
 
 按本次成片对原声的依赖选择 `intake --mode`，用户明确要求优先。建筑展示、航拍、配乐混剪默认 `visual`，只验画面。访谈、口播或对白主导用 `dialogue`，核实有声原片，准备新段加 `--audio`。混合片用 `mixed`，选镜后用可重复的 `--sound-key` 指定保留同期声的段。模式写在任务 brief，不修改共享素材库的事实记录。
@@ -46,7 +77,7 @@ $id = '20261220-2211-zhonghuan-talk/versions/原片剪辑台'
 
 | 用途 | 原生调用 |
 | --- | --- |
-| 发现与回读 | `{"action":"describe"}` 列出动作、命令字段、曲线预设和视图参数。`inspect` 默认精简字段，支持 `summary:true` 输出分组与轨道大纲、`fields:[...]` 按需选键、`limit/offset` 分页及 `full:true` 全量；未筛选且超过 80 条时自动截断并附分组大纲。离线查询（无需启动 Studio）可用 `python -m motionforge spec <工程> --summary/--group/--track/--type/--range/--fields/--assets`；离线校验写入可用 `python -m motionforge edit <工程> --dry-run --request/--file`；接力摘要可用 `python -m motionforge handoff <项目> --compact`。`document` 返回工程原文与路径，`evidence` 读取脚本、对白、原片与核对警告。 |
+| 发现与回读 | `{"action":"describe"}` 列出动作和命令，`topic:"trim"` 等查单项，`details:true` 返回完整说明。无条件 `inspect` 只返回版本、帧率、时长和各轨计数。剪辑前用 `summary:true` 取分组、轨道、revision 和指纹，再用 target、fields 和 limit/offset 定位。默认每页 12 项，`full:true` 才展开完整片段。离线查询（无需启动 Studio）可用 `python -m motionforge spec <工程> --summary/--group/--track/--type/--range/--fields/--assets`；离线校验写入可用 `python -m motionforge edit <工程> --dry-run --request/--file`；接力摘要可用 `python -m motionforge handoff <项目> --compact`。`document` 返回工程原文与路径，`evidence` 读取脚本、对白、原片与核对警告。 |
 | 选择 | target 支持 `"layer:story17"`、`"audio:voice1"`、`"fx:details"`、键数组，或 `{"track":"video","at":80.44}`。选择器支持 `before`、`after`、`search`、`group`（空串匹配未分组）、`type`（图层类型、`audio` 或 `fx` kind）和 `range:[start,end]`（半开区间重叠）。轨道为 video、caption、graphic、music、sound、lut、neural。 |
 | 素材与替换 | sources 列出原片和可用 asset ID。source 指定 source 和 at 抽原片帧。import 指定 file 和 revision 登记本机媒体，可加 start。replace 使用 target、asset、sourceIn，默认继承，inherit=false 重置。insert、append 使用 asset、sourceIn、sourceOut，前者另传 start。 |
 | 时间轴 | split、left、right 使用 target 和 at，对应分割、删左、删右。delete 删除。trim 用 start/end，move 用 start，shift 用 target 和 delta 批量相对平移（含内部关键帧），clone 用 target 复制图层/音轨/效果（支持 id/delta/values/index），addLayer/addAudio 直接新增图层或音轨，setMeta 合并 meta（含同步 main.duration），roll 给前镜头和新剪点 at，reorder 给 target 和 to。pack 明确收拢主画面空隙。可为新片段传 id，方便同批后续命令引用。 |

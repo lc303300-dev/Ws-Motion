@@ -130,6 +130,19 @@ def _timeline(spec):
     }
 
 
+def quick_handoff(query, *, brief_limit=None, tasks=TASKS):
+    """Current task and actionable constraints only. Full records stay available via handoff."""
+    data = handoff(query, tasks, compact=True, brief_limit=320 if brief_limit is None else brief_limit)
+    if data["result"] != "found":
+        return data
+    result = {k: data[k] for k in ("result", "projectId", "currentVersion", "confirmedIntake",
+                                    "brief", "briefTruncated", "issues", "lastEdit") if data.get(k)}
+    project = data.get("project") or {}
+    result["project"] = {k: project[k] for k in ("title", "duration", "fps", "renderCanvas", "tracks") if k in project}
+    result["versionCount"] = len(data["versions"])
+    return result
+
+
 def handoff(query: str, tasks: Path = TASKS, *, brief_limit: int | None = None, compact: bool = False):
     """Return either one task's context or a list of matches requiring disambiguation."""
     if brief_limit is not None and (type(brief_limit) is not int or brief_limit <= 0):
@@ -262,6 +275,11 @@ def handoff(query: str, tasks: Path = TASKS, *, brief_limit: int | None = None, 
         "briefTruncated": brief_truncated,
         "issues": issues,
     }
+    if spec and (spec_path.parent / ".cache/agent-context").is_dir():
+        from motionforge.studio.agent_context import last_edit
+        receipt = last_edit(spec_path, spec)
+        if receipt:
+            result["lastEdit"] = receipt
     if compact and isinstance(exports, list) and len(exports) > len(recorded_exports):
         result["totalExports"] = len(exports)
     if compact and isinstance(ae_exports, list) and len(ae_exports) > len(recorded_ae):

@@ -184,6 +184,11 @@ def cmd_inspect(psd_path: str, json_out: str) -> int:
     if json_out:
         os.makedirs(os.path.dirname(os.path.abspath(json_out)), exist_ok=True)
         json.dump(out, open(json_out, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+    if json_out and __package__:
+        from motionforge.agent_output import COMMAND, compact
+        if COMMAND.get():
+            print(compact({"canvas":[w,h], "layerCount":len(layers), "output":str(json_out)}))
+            return 0
     print(f"PSD {w}x{h}, {len(layers)} layers:")
     for lyr in layers:
         print(f"  #{lyr['index']:02d} {'[vis]' if lyr['visible'] else '[hid]'} {lyr['name']}: bbox={lyr['bbox']} size={lyr['size']}")

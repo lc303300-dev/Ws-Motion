@@ -1,5 +1,6 @@
 """Browser-free CLI and MCP entry point for the version currently served by Studio."""
 import base64
+from collections import Counter
 import json
 import struct
 import subprocess
@@ -16,10 +17,12 @@ COMPACT_ITEM_FIELDS = (
     "type", "group", "name", "text", "assetId", "enabled", "comment",
     "mediaStart", "playbackRate", "amount",
 )
-DEFAULT_INSPECT_CAP = 80
+DEFAULT_INSPECT_CAP = 12
+LIST_ACTIONS = {"evidence", "bin", "sources", "exports", "versions", "review", "luts"}
 
 ACTIONS = {
-    "inspect": "target full summary fields limit offset", "document": "", "sources": "", "source": "source at", "evidence": "", "luts": "file",
+    "context": "since limit offset", "extend": "frames sessionId", "apply": "edits revision fingerprint",
+    "inspect": "target full summary fields limit offset ifFingerprint", "document": "", "sources": "", "source": "source at", "evidence": "", "luts": "file",
     "import": "revision fingerprint file start",
     "bin": "", "binImport": "file folder", "binEdit": "op folder name key",
     "edit": "edits dryRun revision fingerprint full", "undo": "revision fingerprint", "redo": "revision fingerprint",
@@ -28,8 +31,11 @@ ACTIONS = {
     "sessions": "", "state": "sessionId", "control": "sessionId seq commandId op value",
     "extendSelected": "sessionId seq key frames revision fingerprint dryRun previewId",
     "versions": "", "saveVersion": "revision fingerprint name", "review": "", "reviewChange": "change",
-    "diagnostics": "", "describe": "",
+    "diagnostics": "", "describe": "topic",
 }
+for _action in LIST_ACTIONS:
+    ACTIONS[_action] = (ACTIONS[_action] + " limit offset").strip()
+
 VIEW = {
     "at": "seconds", "zoom": "1–64", "quality": "eighth|quarter|half|sharp",
     "engine": "gpu|skia", "ai": "smart|exact|manual|off", "tab": "shot|grade|lut|neural|speed",
@@ -57,12 +63,16 @@ def dry_run_preview(updated, edits, changed, *, full=False):
         if isinstance(e, dict) and e.get("op") in ("set", "clone") and isinstance(e.get("values"), dict)
         for k in e["values"]
     }
+    rows = select(updated, changed)
     if full:
-        proposed = select(updated, changed)
+        proposed = rows
     else:
-        keep = list(set(COMPACT_ITEM_FIELDS) | extra_fields)
-        proposed = [_project_row(r, fields=keep) for r in select(updated, changed)]
+        only_set = all(e.get("op") == "set" for e in edits)
+        keep = list(extra_fields if only_set else set(COMPACT_ITEM_FIELDS) | extra_fields)
+        proposed = [_project_row(r, fields=keep) for r in rows[:DEFAULT_INSPECT_CAP]]
     preview = {"proposed": proposed}
+    if len(rows) > len(proposed):
+        preview["omittedProposed"] = len(rows) - len(proposed)
     if any(isinstance(e, dict) and e.get("op") == "setMeta" for e in edits):
         preview["meta"] = updated["meta"]
     return preview
@@ -70,19 +80,86 @@ def dry_run_preview(updated, edits, changed, *, full=False):
 
 def describe():
     return {"actions": ACTIONS, "commands": COMMANDS, "tracks": TRACKS, "presets": PRESETS, "view": VIEW,
+            "context": "Offline checkpoint. Pass previous cursor as since to get changes or unchanged.",
+            "extend": "Commit once. Read one paused selection, dry-run positive frames, verify, extend and refresh.",
+            "apply": "Commit edits once after validation and internal dry-run. Requires current revision and fingerprint.",
             "control": "Use state.sessionId and seq, unique commandId. op: seek (frame), select (keys[]), panel (tab), zoom (1-64), play, pause, refresh. Check ok and state.",
             "extendSelected": "One selected video key, positive frames, state sessionId/seq, revision/fingerprint. dryRun:true first, then dryRun:false with previewId.",
             "reviewChange": "change: review revision, fingerprint, action add/edit/resolve/reopen/delete, id, optional text/frame",
             "target": "layer:id, audio:id, fx:id, list of keys, or {track,at,before,after,search,group,type,range:[start,end]}. Times in seconds.",
-            "inspect": "Use summary:true for group/track outline, fields:[...] for selective keys, limit/offset for paging; bare inspect auto-caps at 80 rows.",
+            "inspect": "Use summary:true for group/track outline, fields:[...] for selective keys, limit/offset for paging; bare inspect returns counts. Use limit/offset for rows, details:true for expanded metadata.",
             "preview": "mode main, grade, auto, exact, live or render. live/render accept count up to 120.",
             "set": "Recursive values object, e.g. grade, finishMix, transform, gainDb, text, enabled, settings, amount.",
             "example": {"action": "edit", "revision": 0, "dryRun": True,
                         "edits": [{"op": "speed", "target": "layer:story17", "rate": 2}]}}
 
 
+def help_for(topic=None):
+    if topic is None:
+        return {"actions": " ".join(ACTIONS), "commands": " ".join(COMMANDS),
+                "help": "topic: action or edit op. details:true for full output."}
+    if not isinstance(topic, str):
+        raise ValueError("topic 需要操作名")
+    if topic == "schema":
+        from .mcp_server import TOOLS
+        return TOOLS[0]["inputSchema"]["properties"]["request"]
+    if topic in COMMANDS:
+        return {"op": topic, "fields": COMMANDS[topic]}
+    if topic not in ACTIONS:
+        raise ValueError("未知 topic，请先 describe")
+    result = {"action": topic, "fields": ACTIONS[topic]}
+    detail = describe().get(topic)
+    if detail:
+        result["usage"] = detail
+    if topic == "edit":
+        result["commands"] = COMMANDS
+    return result
+
+
+def page_bounds(request):
+    offset = request.get("offset", 0)
+    limit = request.get("limit")
+    if type(offset) is not int or offset < 0:
+        raise ValueError("offset 需要非负整数")
+    if limit is not None and (type(limit) is not int or limit <= 0):
+        raise ValueError("limit 需要正整数")
+    return offset, limit
+
+
+def paged(data, request):
+    """Bound top-level inventories only. Never slice nested clip or note data."""
+    offset, limit = page_bounds(request)
+    if limit is None and not (request.get("details") or request.get("full")):
+        limit = DEFAULT_INSPECT_CAP
+    totals = {}
+    for name in ("groups", "items", "removed", "folders", "sources", "exports", "versions", "deleted", "notes", "luts", "clips", "cues"):
+        values = data.get(name)
+        if isinstance(values, dict) and name == "sources":
+            keys = list(values)[offset:offset + limit] if limit else list(values)[offset:]
+            if len(keys) != len(values):
+                totals[name] = len(values)
+                data[name] = {k: values[k] for k in keys}
+        elif isinstance(values, list):
+            page = values[offset:offset + limit] if limit else values[offset:]
+            if len(page) != len(values):
+                totals[name] = len(values)
+            data[name] = page
+    if totals:
+        data["page"] = {"offset": offset, "limit": limit, "totals": totals}
+    return data
+
+
+def outline(doc, selected, *, details=False):
+    out = summarize(doc, selected)
+    if not details:
+        out["meta"] = {k: doc["meta"][k] for k in ("fps", "duration", "renderCanvas") if k in doc["meta"]}
+        for group in out["groups"]:
+            group.pop("sampleKeys", None)
+    return out
+
+
 class Studio:
-    def __init__(self, project, port, *, page=False):
+    def __init__(self, project, port, *, page=False, known=None):
         from motionforge.__main__ import resolve_studio_target, _port_open, ensure_studio
         if not project or not 1 <= port <= 65535:
             raise ValueError("请指定工程版本及有效端口")
@@ -94,7 +171,7 @@ class Studio:
             return
         if not _port_open(port):
             ensure_studio(project, port=port, open_terminal=True)
-        self.state = self.call("project")
+        self.state = self.call("project", ifFingerprint=known) if known else self.call("project")
         if self.state.get("externalError") or Path(self.state["path"]).resolve() != self.path.resolve():
             raise ValueError("Studio 加载的工程路径不符或源文件不可用，请核对版本和端口")
 
@@ -239,6 +316,8 @@ class Studio:
 
     def run(self, request):
         s = self.state
+        if request.get("ifFingerprint") == s.get("fingerprint") and s.get("fingerprint"):
+            return {"unchanged": True, "revision": s["revision"]}
         doc = s["spec"]
         action = request.get("action", "inspect")
         base = {k: s[k] for k in ("projectId", "revision", "fingerprint", "canUndo", "canRedo")}
@@ -247,37 +326,43 @@ class Studio:
             view = {"at": request["target"]["at"]}
         if action == "preview":
             view = {"at": request.get("at", 0), "quality": request.get("quality", "half")}
-        base["url"] = self.url(view)
+        details = request.get("details") or request.get("full")
+        if details or action == "view":
+            base["url"] = self.url(view)
         if action in ("versions", "review"):
             return self.call(action, project=s["projectId"])
         if action == "reviewChange":
-            return self.call("review", request["change"], project=s["projectId"])
+            change = request["change"]
+            sheet = self.call("review", change, project=s["projectId"])
+            if details:
+                return sheet
+            note = next((n for n in sheet["notes"] if n["id"] == change["id"]), None)
+            return {k: sheet[k] for k in ("projectId", "revision", "fingerprint")} | {"id": change["id"], "note": note}
         if action == "document":
             return {**base, "spec": doc, "path": s["path"], "fontWarnings": s["fontWarnings"]}
         if action == "inspect":
             selected = select(doc, request.get("target"))
             if request.get("summary"):
-                return {**base, **summarize(doc, selected)}
+                return paged({**base, **outline(doc, selected, details=details)}, request)
+            if not details and not request.keys() & {"target", "limit", "offset", "fields"}:
+                return {"projectId": s["projectId"], "revision": s["revision"],
+                        "fps": doc["meta"]["fps"], "duration": doc["meta"]["duration"],
+                        "tracks": dict(Counter(r["track"] for r in selected))}
             total = len(selected)
-            offset = request.get("offset", 0)
-            limit = request.get("limit")
-            if type(offset) is not int or offset < 0:
-                raise ValueError("offset 需要非负整数")
-            if limit is not None and (type(limit) is not int or limit <= 0):
-                raise ValueError("limit 需要正整数")
-            auto_capped = False
-            if request.get("target") is None and not request.get("full") and limit is None and total > DEFAULT_INSPECT_CAP:
+            offset, limit = page_bounds(request)
+            auto_capped = limit is None and not request.get("full") and total > DEFAULT_INSPECT_CAP
+            if auto_capped:
                 limit = DEFAULT_INSPECT_CAP
-                auto_capped = True
             page = selected[offset:offset + limit] if limit is not None else selected[offset:]
             projected = [_project_row(r, full=bool(request.get("full")), fields=request.get("fields")) for r in page]
-            out = {**base, "meta": doc["meta"], "rows": projected, "qualities": s["previewQualities"]}
+            out = {**base, "rows": projected, "meta": {k: doc["meta"][k] for k in ("fps", "duration")}}
+            if details:
+                out.update(meta=doc["meta"], qualities=s["previewQualities"])
             if offset > 0 or len(projected) < total:
                 out["totalRows"] = total
                 out["omittedRows"] = max(0, total - len(projected))
             if auto_capped:
-                out["groups"] = summarize(doc, selected)["groups"]
-                out["hint"] = "Use summary:true, target:{group,track,type,range,at,search}, fields:[...], or limit/offset"
+                out["nextOffset"] = offset + len(page) if offset + len(page) < total else None
             return out
         if action == "view":
             return base
@@ -359,7 +444,9 @@ class Studio:
             if options.keys()-{"format", "fps", "resolution", "bitrateMbps", "engine"}:
                 raise ValueError("导出参数不支持")
             return self.call("export", {**options, **payload})
-        if action == "edit":
+        if action in ("edit", "apply"):
+            if action == "apply" and not request.get("fingerprint"):
+                raise ValueError("apply requires revision and fingerprint")
             from motionforge.core.cut_color import cube_path, read_cube
             from motionforge.core.font_registry import FontRegistry
             from motionforge.schema.project import resolve_asset
@@ -388,13 +475,19 @@ class Studio:
                 if item.get("lut"):
                     read_cube(*cube_path(self.path.parent, item["lut"]))
             base.update(changed=changed, deleted=deleted, sections=[op["path"] for op in ops])
+            payload["fingerprint"] = s["fingerprint"]
+            if action == "apply":
+                # Validate the actual generated IDs/ops once, including clone and split.
+                from .state import apply_patch
+                if apply_patch(doc, ops) != updated:
+                    raise ValueError("试算与提交内容不一致")
             if context:
                 result = self.call("agent/patch", {"context": context, "patch": {"operations": ops}},
                                    project=s["projectId"])
                 if context["dryRun"]:
                     base["previewId"] = result["previewId"]
             if request.get("dryRun"):
-                return {**base, "dryRun": True, **dry_run_preview(updated, edits, changed, full=bool(request.get("full")))}
+                return {**base, "dryRun": True, **dry_run_preview(updated, edits, changed, full=bool(details))}
             if not ops:
                 return base
             if not context:
@@ -404,8 +497,61 @@ class Studio:
         else:
             if not s["canUndo" if action == "undo" else "canRedo"]:
                 raise ValueError("没有可恢复的历史")
-            result = self.call(action, payload)
+            result = self.call(action, dict(payload, fingerprint=s["fingerprint"]))
+        if self.key != "." and result.get("spec") and result["revision"] != s["revision"]:
+            from .agent_context import record_change
+            operation = "extend" if context else action
+            if action in ("apply", "edit") and not context:
+                operation = list(dict.fromkeys(e["op"] for e in edits))[:12]
+            receipt = record_change(self.path, doc, result["spec"], operation)
+            if details or action == "apply" or context or "cacheWarning" in receipt:
+                base.update(receipt)
         return {**base, **{k: result[k] for k in ("revision", "fingerprint", "canUndo", "canRedo")}}
+
+
+def extend_once(project, port, request):
+    """One Agent call. Only the final guarded patch writes. Never retry a write."""
+    client = Studio(project, port, page=True)
+    target = {"project": client.key}
+    if "sessionId" in request:
+        target["sessionId"] = request["sessionId"]
+    state = client.call("agent/state", **target)
+    if (state["mode"] != "cut" or state["playing"] or state["busy"] or len(state["selected"]) != 1):
+        raise ValueError("请暂停并在剪辑台选中一个视频")
+    client.state = client.call("project")
+    if (client.state.get("externalError") or client.state["projectId"] != client.key
+            or Path(client.state["path"]).resolve() != client.path.resolve()):
+        raise ValueError("工程版本不匹配")
+    args = {k:state[k] for k in ("sessionId", "seq", "revision", "fingerprint")}
+    args.update(key=state["selected"][0], frames=request["frames"], action="extendSelected")
+    trial = client.run(dict(args, dryRun=True))
+    if trial["changed"] != [args["key"]] or trial["deleted"]:
+        raise ValueError("未产生单个片段的延长，已取消")
+    result = client.run(dict(args, dryRun=False, previewId=trial["previewId"]))
+    out = dict(ok=True, key=args["key"], frames=args["frames"], revision=result["revision"],
+               undo=result["canUndo"], refreshed=False)
+    if request.get("details"):
+        out.update(result)
+    if "cacheWarning" in result:
+        out["cacheWarning"] = result["cacheWarning"]
+    try:
+        target["sessionId"] = args["sessionId"]
+        page = client.call("agent/state", **target)
+        if page["revision"] == state["revision"]:
+            if page["seq"] != state["seq"]+1 or page["selected"] != state["selected"]:
+                raise ValueError("page changed")
+            reply = client.call("agent/control", dict(sessionId=args["sessionId"], seq=page["seq"],
+                                op="refresh", commandId=uuid4().hex), project=client.key)
+            if not reply["ok"]:
+                raise ValueError(reply["reason"])
+            page = reply["state"]
+        out["refreshed"] = (page["revision"] == result["revision"]
+                            and page["fingerprint"] == result["fingerprint"])
+    except (ValueError, OSError, KeyError, TypeError) as err:
+        out["reason"] = str(err)[:180]
+    if not out["refreshed"]:
+        out["warning"] = "已提交，页面同步未确认，勿重复提交"
+    return out
 
 
 def execute(project, request=None, port=8765):
@@ -413,8 +559,18 @@ def execute(project, request=None, port=8765):
     if not isinstance(request, dict):
         raise ValueError("请提供 JSON 请求对象")
     action = request.get("action", "inspect")
-    if not isinstance(action, str) or action not in ACTIONS or request.keys()-{"action", *ACTIONS[action].split()}:
+    if "details" in request and type(request["details"]) is not bool:
+        raise ValueError("details 需要布尔值")
+    if not isinstance(action, str) or action not in ACTIONS or request.keys()-{"action", "details", *ACTIONS[action].split()}:
         raise ValueError("未知操作或字段，请调用 describe 查看命令")
+    if action == "context":
+        from motionforge.__main__ import resolve_studio_target
+        from .agent_context import checkpoint
+        if not project:
+            raise ValueError("请指定工程版本")
+        path, key, _ = resolve_studio_target(project)
+        offset, limit = page_bounds(request)
+        return checkpoint(path, key, request.get("since"), offset=offset, limit=limit or DEFAULT_INSPECT_CAP)
     if action == "diagnostics":
         import sys
         from .build_id import LOADED, PACKAGE, studio_signature
@@ -426,20 +582,28 @@ def execute(project, request=None, port=8765):
         return dict(python=sys.executable, root=str(PACKAGE.parent), loadedSignature=LOADED,
                     diskSignature=studio_signature(), studio=health)
     if action == "describe":
-        return describe()
+        return describe() if request.get("details") else help_for(request.get("topic"))
     try:
         if action in ("sessions", "state", "control"):
             client = Studio(project, port, page=True)
-            params = {k: v for k, v in request.items() if k != "action"}
+            params = {k: v for k, v in request.items() if k not in ("action", "details")}
             route = "agent/" + action
             if action == "control":
                 return client.call(route, params, project=client.key)
             return client.call(route, project=client.key, **params)
+        if action == "extend":
+            return extend_once(project, port, request)
         if action == "extendSelected":
             from motionforge.__main__ import _port_open
             if not _port_open(port):
                 raise ValueError("Studio disconnected")
-        return Studio(project, port).run(request)
+        if action in LIST_ACTIONS:
+            page_bounds(request)
+        result = Studio(project, port, known=request.get("ifFingerprint")).run(request)
+        if action == "evidence":
+            paged(result["evidence"], request)
+            return result
+        return paged(result, request) if action in LIST_ACTIONS else result
     except (KeyError, TypeError, AttributeError, IndexError) as err:
         raise ValueError(f"请检查 {action} 请求参数 {err}") from err
 

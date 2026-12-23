@@ -79,7 +79,7 @@ def dynamic_reference(case, catalog=CATALOG):
     return None
 
 
-def _brief_record(result):
+def brief_record(result):
     keep = ("type", "id", "score", "matched", "title", "title_zh", "aspect", "duration", "fps", "summary", "use_for", "preview")
     out = {k: result[k] for k in keep if k in result}
     if "tags" in result and isinstance(result["tags"], list):
@@ -129,7 +129,7 @@ def search(query, limit, root=ROOT, *, dynamic=False, brief=False):
             result["preview"] = dynamic_reference(result["id"])
         if dynamic and not result.get("preview"):
             continue
-        results.append(_brief_record(result) if brief else result)
+        results.append(brief_record(result) if brief else result)
         if len(results) == limit:
             break
     return results

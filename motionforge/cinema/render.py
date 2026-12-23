@@ -221,7 +221,9 @@ def _encode(a, stage, tmp: Path, output: Path):
                 pixels = stage.frame(draw, a.start+(i+.5)/a.fps, a.fps, a.samples, a.shutter)
                 p.stdin.write(nr.apply(pixels, channels=3) if nr else pixels)
                 if i % a.fps == 0:
-                    print(i, '/', count, round(time.monotonic()-start, 2), flush=True, file=sys.stderr)
+                    from motionforge.agent_output import progress
+                    if progress(i, count, a.fps):
+                        print(i, '/', count, round(time.monotonic()-start, 2), flush=True, file=sys.stderr)
                     if (err := stage.ctx.error) != 'GL_NO_ERROR':
                         raise RuntimeError(err)
             p.stdin.close()

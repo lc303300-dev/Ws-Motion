@@ -520,7 +520,9 @@ def main():
             sub.add_argument("root", type=Path)
             sub.add_argument("--reference", action="append", help="相对根目录的参考片目录或文件，可重复")
         if action in {"find", "next"}:
-            sub.add_argument("--limit", type=int, default=10)
+            sub.add_argument("--limit", type=int, default=6)
+            sub.add_argument("--offset", type=int, default=0)
+            sub.add_argument("--fields", help="逗号分隔的返回字段；find 的 segment 始终保留核实状态")
             sub.add_argument("--role", choices=("source", "reference", "proxy", "all"),
                              default="source" if action == "find" else "all")
         if action == "find":
@@ -556,9 +558,20 @@ def main():
     if a.action in {"find", "next"}:
         folders = sorted(p.parent for p in BASE.glob("*/manifest.json")) if (
             a.action == "find" and a.name == "ALL") else [folder]
-        return list(islice((match for p in folders for match in lookup(
+        if a.offset < 0 or a.limit <= 0:
+            parser.error("offset >= 0, limit > 0")
+        matches = (match for p in folders for match in lookup(
             p, read(p / "manifest.json"), a.action, a.role, getattr(a, "terms", []),
-            getattr(a, "fresh", False), getattr(a, "need", None))), a.limit))
+            getattr(a, "fresh", False), getattr(a, "need", None)))
+        page = list(islice(matches, a.offset, a.offset + a.limit))
+        if a.fields:
+            fields = {v.strip() for v in a.fields.split(",")} | {"library","key","id","start","end","role","prior"}
+            for i, item in enumerate(page):
+                page[i] = {k:v for k,v in item.items() if k in fields}
+                if "segment" in item and "segment" not in fields:
+                    keep = fields | {"picture","sound","uncertain","missing"}
+                    page[i]["segment"] = {k:v for k,v in item["segment"].items() if k in keep}
+        return page
     data = read(folder / "manifest.json")
     if a.action in {"dedupe", "prepare", "split", "check", "accept"}:
         if __package__:
@@ -601,4 +614,4 @@ def main():
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
-    print(json.dumps(main(), ensure_ascii=False, indent=2))
+    print(json.dumps(main(), ensure_ascii=False, separators=(",", ":")))

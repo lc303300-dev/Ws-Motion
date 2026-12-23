@@ -150,13 +150,22 @@ class TokenEfficiencyTests(unittest.TestCase):
             self.assertEqual(len(sm["groups"]), 6)
             self.assertNotIn("rows", sm)
 
-            # auto-cap at 80 rows on bare inspect
-            capped = run("inspect")
-            self.assertEqual(len(capped["rows"]), 80)
+            # Counts by default. Fetch bounded rows or request expanded metadata explicitly.
+            counts = run("inspect")
+            self.assertEqual(sum(counts["tracks"].values()), 102)
+            self.assertNotIn("rows", counts)
+            self.assertLess(len(json.dumps(counts)), 240)
+            capped = run("inspect", fields=["group"])
+            self.assertEqual(len(capped["rows"]), 12)
             self.assertEqual(capped["totalRows"], 102)
-            self.assertEqual(capped["omittedRows"], 22)
-            self.assertIn("groups", capped)
-            self.assertIn("hint", capped)
+            self.assertEqual(capped["omittedRows"], 90)
+            self.assertEqual(capped["nextOffset"], 12)
+            self.assertIn("fingerprint", capped)
+            self.assertNotIn("url", capped)
+            self.assertIn("url", run("inspect", details=True))
+            self.assertEqual(len(run("inspect", full=True)["rows"]), 102)
+            self.assertEqual(run("describe", topic="trim")["fields"], "target start end")
+            self.assertIn("presets", run("describe", details=True))
 
             # paging + fields projection
             page = run("inspect", offset=75, limit=10, fields=["group"])
@@ -251,11 +260,40 @@ class TokenEfficiencyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             cli.render_contact_sheet(sheet_spec, start=6.0, end=4.0, output=out_capped)
 
+    def test_visual_delta_scope(self):
+        from motionforge.studio.agent_context import save, snapshot
+        doc = read_spec(server.TASKS / "_template/project/spec.json")
+        doc["meta"].update(fps=25, duration=6.0)
+        doc["meta"]["renderCanvas"] = {"width": 640, "height": 360}
+        doc["meta"]["designCanvas"] = {"width": 640, "height": 360}
+        doc["compositions"]["main"].update(width=640, height=360, duration=6, layers=[
+            {"id":"bg", "type":"solid", "fill":"#112233", "width":640, "height":360, "out":6},
+            {"id":"box", "type":"solid", "fill":"#EE9988", "width":80, "height":80, "in":2, "out":4}])
+        atomic_json(self.spec, doc)
+        token = save(self.spec, snapshot(self.spec, doc))
+        sheet = cli.render_contact_sheet
+        self.assertIsNone(sheet(self.spec, since=token)["output"])
+        raw = sheet(self.spec, times=[1,3,5], scale=1, auto_crop=True)
+        self.assertEqual(raw["scope"], "baseline")
+        self.assertEqual(sheet(self.spec, times=[1,3,5], scale=1, auto_crop=True)["scope"], "identicalSamples")
+        doc["compositions"]["main"]["layers"][1]["fill"] = "#11CC99"
+        atomic_json(self.spec, doc)
+        diff = sheet(self.spec, times=[1,3,5], scale=1, auto_crop=True)
+        self.assertEqual(diff["times"], [3])
+        self.assertLess(diff["tileSize"]["width"], raw["tileSize"]["width"])
+        changed = sheet(self.spec, since=token, region=[0,0,.5,.5], scale=1)
+        self.assertEqual(changed["tileSize"], dict(width=320, height=180))
+        self.assertTrue(all(2 <= t < 4 for t in changed["times"]))
+        with self.assertRaises(ValueError):
+            sheet(self.spec, region=[0,0,2,1])
+        with self.assertRaises(ValueError):
+            sheet(self.spec, times=[2], since=token)
+
     def test_mcp_compact_output_tool_names_and_status_limit(self):
         names = [t["name"] for t in mcp_server.TOOLS]
-        self.assertEqual(len(names), 9)
+        self.assertEqual(len(names), 10)
         self.assertEqual(set(names), {
-            "wsmotion_cut",
+            "wsmotion_cut", "wsmotion_workspace",
             "wsmotion_api_settings_read",
             "wsmotion_api_settings_update",
             "wsmotion_project_validate",
@@ -273,7 +311,8 @@ class TokenEfficiencyTests(unittest.TestCase):
         with patch.object(mcp_server.importlib, "reload", side_effect=lambda mod: mod), \
                 patch.object(mcp_server.studio_server, "task_projects", return_value=fake_projects), \
                 patch.object(mcp_server.mf_main, "_port_open", return_value=False):
-            status_default = mcp_server._call_tool("wsmotion_studio_status", {})
+            self.assertEqual(mcp_server._call_tool("wsmotion_studio_status", {}), {"running": False})
+            status_default = mcp_server._call_tool("wsmotion_studio_status", {"details": True})
             self.assertEqual(status_default["projectCount"], 30)
             self.assertEqual(len(status_default["projects"]), 20)
             self.assertEqual(status_default["omittedProjects"], 10)
@@ -295,9 +334,71 @@ class TokenEfficiencyTests(unittest.TestCase):
         self.assertNotIn("\n  ", text)
         self.assertEqual(len(json.loads(text)["projects"]), 5)
 
+    def test_one_call_start_preserves_existing_history(self):
+        health = dict(service="motionforge-studio", tasksRoot=str(server.TASKS),
+                      initialSpec=str(self.spec), foreground=True, pythonExecutable=str(cli._studio_python()),
+                      signature="outdated", canRestart=True)
+        state = dict(projectId=".", path=str(self.spec), revision=7)
+        validation = dict(valid=True, project=str(self.spec), fontWarnings=[])
+        with patch.object(cli, "resolve_studio_target", return_value=(self.spec, ".", server.TASKS)), \
+                patch.object(cli, "_port_open", return_value=True), \
+                patch.object(cli, "validate_project", return_value=validation), \
+                patch.object(cli, "_http_json", side_effect=[(200, health), (200, state)]) as http:
+            response = mcp_server._call_tool("wsmotion_studio_start", {})
+        self.assertEqual(response, dict(apiReady=True, action="reused", studioOutdated=True,
+                                       url="http://127.0.0.1:8765/"))
+        self.assertEqual([c.args[0].split("/api/")[1] for c in http.call_args_list], ["health", "project?brief=1"])
+        self.assertTrue(all(not c.kwargs for c in http.call_args_list))
+        for bad in (dict(revision=0, projectId="other"), dict(state, externalError="invalid"),
+                    dict(state, path=str(self.root/"other.json"))):
+            with patch.object(cli, "_http_json", return_value=(200, bad)):
+                self.assertFalse(cli.studio_ready(dict(response, projectId=".", validation=validation)))
+
+    def test_compact_inventory_and_validation(self):
+        rows = {str(i):i for i in range(25)}
+        data = cut_agent.paged(dict(sources=rows, cues=list(rows), warnings=["preserve"]), {"offset": 12})
+        self.assertEqual(data["page"]["totals"], {"sources":25, "cues":25})
+        self.assertEqual(list(data["sources"]), list(rows)[12:24])
+        self.assertEqual(data["cues"], list(rows)[12:24])
+        self.assertEqual(data["warnings"], ["preserve"])
+        self.assertEqual(cut_agent.paged(dict(items=list(rows)), {"details":True})["items"], list(rows))
+        validation = dict(valid=False, canvasIssues=["odd"], fontWarnings=[{"missing":"字"}], title="film")
+        with patch.object(cli, "resolve_studio_target", return_value=(self.spec, "task", self.root)), \
+                patch.object(cli, "validate_project", return_value=validation):
+            report = mcp_server._call_tool("wsmotion_project_validate", {})
+            self.assertFalse(report["valid"])
+            self.assertEqual(report["canvasIssues"], ["odd"])
+            self.assertEqual(report["fontWarnings"], validation["fontWarnings"])
+            self.assertNotIn("title", report)
+            self.assertEqual(mcp_server._call_tool("wsmotion_project_validate", {"details":True})["title"], "film")
+        from pydantic import TypeAdapter, ValidationError
+        with self.assertRaises(ValidationError) as err:
+            TypeAdapter(list[int]).validate_python(["x"*500]*100)
+        self.assertIn("100 validation errors", cli.error_text(err.exception))
+        self.assertLess(len(cli.error_text(err.exception)), 500)
+
+    def test_inspire_file_keeps_detail_without_echo(self):
+        output = self.root / "search.json"
+        data = [{"id":"01", "title":"参考", "timing":"long"*500}]
+        with patch("motionforge.knowledge.search", return_value=data), redirect_stdout(io.StringIO()) as buf:
+            self.assertEqual(cli.main(["inspire", "--query", "参考", "--json", str(output)]), 0)
+        self.assertNotIn("timing", json.loads(buf.getvalue())["matches"][0])
+        self.assertEqual(json.loads(output.read_text(encoding="utf-8"))["matches"], data)
+
+    def test_bounded_batch_preview(self):
+        doc = self._large_doc(100)
+        keys = [f"layer:l{i:03d}" for i in range(100)]
+        edits = [dict(op="set", values=dict(fill="#112233"), target=keys)]
+        preview = cut_agent.dry_run_preview(doc, edits, keys)
+        self.assertEqual(len(preview["proposed"]), 12)
+        self.assertEqual(preview["omittedProposed"], 88)
+        self.assertEqual(len(cut_agent.dry_run_preview(doc, edits, keys, full=True)["proposed"]), 100)
+
     def test_prompt_and_skill_hygiene(self):
         agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
-        self.assertLessEqual(len(agents), 4800)
+        self.assertLessEqual(len(agents), 1000)
+        self.assertIn("wsmotion_studio_start", agents)
+        self.assertTrue((ROOT / "AGENT-WORKFLOWS.md").is_file())
         self.assertTrue((ROOT / "knowledge/guides/production-workflow.md").is_file())
 
         blender_doc = (ROOT / "BLENDER.md").read_text(encoding="utf-8")
@@ -311,7 +412,7 @@ class TokenEfficiencyTests(unittest.TestCase):
             ROOT / "dsh/skills/wsmotion-studio/SKILL.md",
         ]
         texts = [p.read_text(encoding="utf-8") for p in skill_paths]
-        self.assertLessEqual(len(texts[0]), 4500)
+        self.assertLessEqual(len(texts[0]), 750)
         self.assertEqual(texts[0], texts[1])
         self.assertEqual(texts[0], texts[2])
 
@@ -429,6 +530,11 @@ class TokenEfficiencyTests(unittest.TestCase):
             encoding="utf-8",
         )
 
+        from motionforge.handoff import quick_handoff
+        quick = quick_handoff("demo", tasks=tasks)
+        self.assertIn("只改开场标题节奏", quick["brief"])
+        self.assertNotIn("timeline", quick["project"])
+        self.assertNotIn("recentHistory", quick)
         full = handoff("demo", tasks)
         compact = handoff("demo", tasks, compact=True)
         self.assertEqual(compact["project"]["tracks"]["video"], 1)
@@ -535,6 +641,7 @@ class TokenEfficiencyTests(unittest.TestCase):
 
         active_docs = [
             ROOT / "AGENTS.md",
+            ROOT / "AGENT-WORKFLOWS.md",
             ROOT / "BLENDER.md",
             ROOT / "README.md",
             ROOT / "WINDOWS-DEPLOYMENT.md",

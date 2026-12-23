@@ -106,7 +106,9 @@ def render_script(args):
                 if message["type"]=="frame":
                     n=message["count"]
                     if n==plan["frames"] or n % max(1,round(plan["fps"]))==0:
-                        print(f"Three.js {n}/{plan['frames']}",file=sys.stderr,flush=True)
+                        from motionforge.agent_output import progress
+                        if progress(n, plan["frames"], max(1,round(plan["fps"]))):
+                            print(f"Three.js {n}/{plan['frames']}",file=sys.stderr,flush=True)
                 await ws.send_json(message)
         try:
             sidecar = await encode(Stream(),plan,output)
@@ -125,7 +127,10 @@ def render_script(args):
         config = uvicorn.Config(app,host=host,port=port,ws="websockets-sansio",
                                 ws_per_message_deflate=False,log_level="error")
         server = uvicorn.Server(config)
-        thread = threading.Thread(target=server.run,kwargs={"sockets":[sock]},daemon=True)
+        # Python 3.11 threads do not inherit the CLI output mode.
+        from contextvars import copy_context
+        thread = threading.Thread(target=copy_context().run, args=(server.run,),
+                                  kwargs={"sockets":[sock]}, daemon=True)
         thread.start()
         process = None
         try:

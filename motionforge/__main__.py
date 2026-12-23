@@ -22,11 +22,15 @@ def spec_path(location: Path):
     return (location / "spec.json" if location.is_dir() else location).resolve()
 
 
-def report(value, destination=None):
+def report(value, destination=None, *, display=None):
     if destination:
         rendered = json.dumps(value, ensure_ascii=False, indent=2)
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text(rendered + "\n", encoding="utf-8")
+    if display is not None:
+        value = display
+    from motionforge.agent_output import brief
+    value = brief(value)
     if os.environ.get("MOTIONFORGE_PRETTY") == "1":
         print(json.dumps(value, ensure_ascii=False, indent=2))
     else:
@@ -44,7 +48,8 @@ def render_command(args):
     project = load_project(path)
     warnings = Renderer(project, path.parent).registry.warnings()
     if warnings:
-        print(json.dumps({"fontWarnings": warnings}, ensure_ascii=False), file=sys.stderr)
+        from motionforge.agent_output import brief, compact
+        print(compact(brief({"fontWarnings": warnings})), file=sys.stderr)
     output = args.output or (delivery_for(path) / f"motion.{args.format or 'mp4'}")
     if args.format and output.suffix.lower() != f".{args.format}":
         raise ValueError("output extension does not match --format")
@@ -78,7 +83,7 @@ def _schema_changed():
 
 
 def _fresh_cli(*arguments):
-    result = subprocess.run([sys.executable, "-X", "utf8", "-m", "motionforge", *arguments],
+    result = subprocess.run([sys.executable, "-X", "utf8", "-m", "motionforge", "--raw", *arguments],
                             cwd=Path(__file__).resolve().parents[1], capture_output=True, encoding="utf-8")
     if not result.stdout.strip():
         raise ValueError(result.stderr.strip() or "MotionForge CLI returned no result")
@@ -96,6 +101,9 @@ def render_contact_sheet(
     end: float | None = None,
     max_edge: int | None = 1536,
     output: Path | None = None,
+    region=None,
+    since=None,
+    auto_crop=False,
 ):
     from PIL import Image, ImageDraw
 
@@ -112,8 +120,32 @@ def render_contact_sheet(
             args.extend(["-o", str(output.resolve())])
         if times:
             args.extend(["--times", *map(str, times)])
+        if auto_crop:
+            args.append("--auto-crop")
+        if region is not None:
+            args.extend(["--region", *map(str, region)])
+        if since is not None:
+            args.extend(["--since", since])
         return _fresh_cli(*args)
-    project = load_project(path)
+    if region is not None:
+        if (not isinstance(region, (list, tuple)) or len(region) != 4
+                or any(type(x) not in (int, float) for x in region)
+                or not (0 <= region[0] < region[2] <= 1 and 0 <= region[1] < region[3] <= 1)):
+            raise ValueError("region requires normalized left top right bottom")
+    scope = "timeline"
+    if since is not None:
+        if times is not None or start is not None or end is not None:
+            raise ValueError("since cannot be combined with times/start/end")
+        from motionforge.schema import Project, read_spec
+        from motionforge.studio.agent_context import affected_times
+        doc = read_spec(path)
+        project = Project.model_validate(doc)
+        times = affected_times(path, doc, since, count)
+        if times == []:
+            return {"output": None, "times": [], "scope": "noVisualSpecChanges"}
+        scope = "global" if times is None else "changed"
+    else:
+        project = load_project(path)
     duration = project.meta.duration
     fps = project.meta.fps
     if not 0 < scale <= 1:
@@ -151,7 +183,14 @@ def render_contact_sheet(
     with Renderer(project, path.parent) as renderer:
         pad, label_h = 8, 22
         effective_scale = scale
-        tw, th = renderer.size(effective_scale)
+        def layout(scale):
+            import math
+            w, h = renderer.size(scale)
+            x, y, r, b = region if region is not None else (0, 0, 1, 1)
+            box = (int(x*w), int(y*h), math.ceil(r*w), math.ceil(b*h))
+            return (w, h), box, box[2]-box[0], box[3]-box[1]
+
+        size, box, tw, th = layout(effective_scale)
         cap = int(max_edge) if max_edge is not None else 0
         if cap > 0:
             sheet_w = cols * (tw + pad) + pad
@@ -161,20 +200,30 @@ def render_contact_sheet(
                 avail_h = max(16, (cap - pad) // rows - pad - label_h)
                 ratio = min(avail_w / max(1, tw), avail_h / max(1, th))
                 effective_scale = max(0.05, scale * ratio)
-                tw, th = renderer.size(effective_scale)
+                size, box, tw, th = layout(effective_scale)
                 while max(cols * (tw + pad) + pad, rows * (th + pad + label_h) + pad) > cap and effective_scale > 0.05:
                     effective_scale = max(0.05, effective_scale * 0.98)
-                    tw, th = renderer.size(effective_scale)
+                    size, box, tw, th = layout(effective_scale)
         cell_w, cell_h = tw + pad, th + pad + label_h
         sheet = Image.new("RGB", (cols * cell_w + pad, rows * cell_h + pad), "#181A1F")
         draw = ImageDraw.Draw(sheet)
         for idx, t in enumerate(sampled):
             pixels = renderer.rgba(t, scale=effective_scale)
-            tile = Image.frombytes("RGBA", (tw, th), pixels).convert("RGB")
+            tile = Image.frombytes("RGBA", size, pixels)
+            if region is not None:
+                tile = tile.crop(box)
+            tile = tile.convert("RGB")
             x = pad + (idx % cols) * cell_w
             y = pad + (idx // cols) * cell_h
             sheet.paste(tile, (x, y))
             draw.text((x + 4, y + th + 4), f"{t:.2f}s  f{round(t * fps)}", fill="#E6E8EE")
+    crop = None
+    if auto_crop:
+        from motionforge.studio.sheet_delta import compare
+        sheet, sampled, (tw, th), scope, crop = compare(
+            path, sheet, sampled, fps, cols, (tw, th), pad, label_h, region)
+        if sheet is None:
+            return {"output": None, "times": [], "scope": scope}
     if out_path.suffix.lower() == ".png":
         sheet.save(out_path)
     else:
@@ -187,7 +236,7 @@ def render_contact_sheet(
         "fps": fps,
         "tileSize": {"width": tw, "height": th},
         "sheetSize": {"width": sheet.width, "height": sheet.height},
-        "times": sampled,
+        "times": sampled, "scope": scope, "region": region, "cropPixels": crop,
     }
 
 
@@ -202,7 +251,7 @@ def contact_sheet_command(args):
             start=args.start,
             end=args.end,
             max_edge=args.max_edge,
-            output=args.output,
+            output=args.output, region=args.region, since=args.since, auto_crop=args.auto_crop,
         )
     )
     return 0
@@ -211,8 +260,8 @@ def contact_sheet_command(args):
 def spec_command(args):
     """Offline token-efficient spec.json inspector (no Studio server required)."""
     from motionforge.schema.project import read_spec
-    from motionforge.studio.cut_agent import DEFAULT_INSPECT_CAP, _project_row
-    from motionforge.studio.cut_edits import select, summarize
+    from motionforge.studio.cut_agent import DEFAULT_INSPECT_CAP, _project_row, outline, paged
+    from motionforge.studio.cut_edits import select
 
     candidate = Path(args.project)
     if candidate.exists():
@@ -241,7 +290,8 @@ def spec_command(args):
 
     selected = select(doc, target)
     if args.summary or (target is None and not args.full and args.limit is None and not args.assets):
-        out = {"project": str(path), **summarize(doc, selected)}
+        out = paged({"project": str(path), **outline(doc, selected, details=args.full)},
+                    {"offset": args.offset, "limit": args.limit, "full": args.full})
         if args.assets:
             out["assets"] = doc.get("assets", {})
             out["fonts"] = doc.get("fonts", {})
@@ -256,7 +306,7 @@ def spec_command(args):
     if limit is not None and limit <= 0:
         raise ValueError("--limit must be > 0")
     auto_capped = False
-    if target is None and not args.full and limit is None and total > DEFAULT_INSPECT_CAP:
+    if not args.full and limit is None and total > DEFAULT_INSPECT_CAP:
         limit = DEFAULT_INSPECT_CAP
         auto_capped = True
     page = selected[offset:offset + limit] if limit is not None else selected[offset:]
@@ -270,8 +320,7 @@ def spec_command(args):
         "omittedRows": max(0, total - len(projected)),
     }
     if auto_capped:
-        out["groups"] = summarize(doc, selected)["groups"]
-        out["hint"] = "Use --summary, --group/--track/--type/--range/--at/--search, --fields, or --limit/--offset"
+        out["nextOffset"] = offset + len(page) if offset + len(page) < total else None
     if args.assets:
         out["assets"] = doc.get("assets", {})
         out["fonts"] = doc.get("fonts", {})
@@ -842,7 +891,11 @@ def ensure_studio(project=None, *, port: int = 8765, replace: bool = False, open
             foreground = info.get("foreground") is True
             same_initial = project_id != "." or info.get("initialSpec") == str(target)
             same_python = Path(info.get("pythonExecutable", "")) == _studio_python()
-            if foreground and same_initial and same_python and info.get("signature") == studio_signature() and not replace:
+            if not replace:
+                if not (foreground and same_initial and same_python):
+                    raise RuntimeError(f"端口 {port} 的 Studio 环境不匹配，请指定备用端口。")
+                if info.get("signature") != studio_signature():
+                    details["studioOutdated"] = True
                 return {"action": "reused", **details, "health": info}
             if foreground and same_initial and same_python and info.get("canRestart"):
                 code, response = _http_json(f"{base_url}/api/restart", method="POST")
@@ -865,6 +918,18 @@ def ensure_studio(project=None, *, port: int = 8765, replace: bool = False, open
     return {"action": "started", **details, "health": health}
 
 
+def studio_ready(studio):
+    """Check the served version once. Old servers may ignore brief and send a spec."""
+    base, _, query = studio["url"].partition("?")
+    try:
+        code, data = _http_json(f"{base}api/project?brief=1" + ("&" + query if query else ""))
+    except OSError:
+        return False
+    return bool(code == 200 and isinstance(data, dict) and not data.get("externalError")
+                and data.get("projectId") == studio["projectId"] and type(data.get("revision")) is int
+                and data.get("path") and Path(data["path"]).resolve() == Path(studio["validation"]["project"]).resolve())
+
+
 def studio_command(args):
     from motionforge.studio.server import create_app, is_foreground_terminal
 
@@ -872,6 +937,13 @@ def studio_command(args):
         raise RuntimeError("Studio Lite 需要在可见终端中运行。请打开终端，或使用 MCP 启动工具。")
     if not args.serve:
         result = ensure_studio(args.project, port=args.port, replace=args.replace, open_terminal=args.detach)
+        if args.detach:
+            if not studio_ready(result):
+                raise RuntimeError("Studio 工程未就绪，请核对版本与端口")
+            print(result["url"], flush=True)
+            if result.get("studioOutdated"):
+                print("Studio 仍在运行旧代码，已保留撤销历史。", file=sys.stderr)
+            return 0
         if result["action"] == "reused":
             print(f"Studio Lite 已在可见终端运行：{result['url']}", flush=True)
             return 0
@@ -953,12 +1025,18 @@ def batch_command(args):
 
 
 def inspire_command(args):
-    from motionforge.knowledge import lookup, search
+    from motionforge.knowledge import brief_record, lookup, search
 
     if args.id:
         report({"id": args.id, "match": lookup(args.id)}, args.json)
     else:
-        report({"query": args.query, "matches": search(args.query, args.top, dynamic=args.dynamic, brief=args.brief)}, args.json)
+        hits = search(args.query, args.top, dynamic=args.dynamic, brief=args.brief)
+        display = None
+        if not args.full:
+            display = {"query": args.query, "matches": [brief_record(hit) for hit in hits]}
+            if args.json:
+                display["output"] = str(args.json)
+        report({"query": args.query, "matches": hits}, args.json, display=display)
     return 0
 
 
@@ -1035,7 +1113,15 @@ def dreamina_guides_command(args):
         if not body.startswith(AGENT_TEMPLATE) or not body[len(AGENT_TEMPLATE):].strip():
             raise ValueError(f"请检查 Agent 模板标记和正文 {path}")
         guides.append(body)
-    print("\n".join(guides))
+    text = "\n".join(guides)
+    if args.receipt or args.if_read:
+        from motionforge.agent_output import digest
+        token = digest(text)
+        if args.if_read == token:
+            report({"unchanged":True})
+            return 0
+        print(f"[guideId={token}]")
+    print(text)
     return 0
 
 
@@ -1080,9 +1166,21 @@ def version_command(args):
 
 
 def handoff_command(args):
-    from motionforge.handoff import handoff
+    from motionforge.handoff import handoff, quick_handoff
 
-    result = handoff(args.project, brief_limit=args.brief_limit, compact=args.compact)
+    if args.since or args.checkpoint:
+        from motionforge.studio.cut_agent import execute
+        found = quick_handoff(args.project)
+        if found["result"] != "found":
+            report(found)
+            return 1 if found["result"] == "not_found" else 2
+        result = execute(found["projectId"], {"action":"context", "since":args.since})
+        report(result)
+        return 0
+    if args.full or args.compact:
+        result = handoff(args.project, brief_limit=args.brief_limit, compact=args.compact)
+    else:
+        result = quick_handoff(args.project, brief_limit=args.brief_limit)
     report(result)
     return {"found": 0, "not_found": 1, "ambiguous": 2}[result["result"]]
 
@@ -1097,9 +1195,56 @@ def blender_command(args):
     return command(args)
 
 
+def quick_command(args):
+    """Local shortcuts. Never infer a target for writes or page controls."""
+    from motionforge.studio.cut_agent import execute, Studio
+    op = args.operation
+    if op in ("open", "status"):
+        from motionforge.studio.mcp_server import _call_tool
+        name = "wsmotion_studio_" + ("start" if op == "open" else "status")
+        result = _call_tool(name, dict(project=args.project, port=args.port))
+        report(result)
+        return int(op == "open" and not result["apiReady"])
+    if not args.project:
+        raise ValueError("请指定完整工程或版本 ID")
+    if op in ("undo", "redo"):
+        if not _port_open(args.port):
+            raise ValueError("Studio disconnected")
+        client = Studio(args.project, args.port)
+        result = client.run(dict(action=op, revision=client.state["revision"],
+                                 fingerprint=client.state["fingerprint"]))
+        report({k:result[k] for k in ("revision", "canUndo", "canRedo")})
+        return 0
+    request = {"action": op}
+    if args.session:
+        request["sessionId"] = args.session
+    if op in ("extend", "seek"):
+        if args.frames is None:
+            raise ValueError("请指定帧数 --frames")
+        request["frames" if op == "extend" else "value"] = args.frames
+    if op in ("seek", "pause", "play", "refresh"):
+        from uuid import uuid4
+        state = execute(args.project, {k:v for k,v in dict(request, action="state").items() if k != "value"}, args.port)
+        request.update(action="control", op=op, seq=state["seq"], sessionId=state["sessionId"], commandId=uuid4().hex)
+    result = execute(args.project, request, args.port)
+    report(result)
+    return int(result.get("ok") is False)
+
+
 def parser():
     app = argparse.ArgumentParser(prog="motionforge", description=__doc__)
+    app.add_argument("--raw", action="store_true", help="Preserve full CLI output for automation")
     commands = app.add_subparsers(dest="command", required=True)
+    from motionforge.workspace import add_command as add_workspace
+    add_workspace(commands)
+    quick = commands.add_parser("quick", help="Local Studio shortcuts without an Agent")
+    quick.add_argument("operation", choices=("open", "status", "state", "sessions", "seek", "play",
+                                            "pause", "refresh", "extend", "undo", "redo", "context"))
+    quick.add_argument("project", nargs="?")
+    quick.add_argument("--session")
+    quick.add_argument("--port", type=int, default=8765)
+    quick.add_argument("--frames", type=int)
+    quick.set_defaults(handler=quick_command)
     from motionforge.cinema import add_command
     add_command(commands)
     from motionforge.studio.local_apps import live_command, mj_command
@@ -1220,7 +1365,11 @@ def parser():
 
     resume = commands.add_parser("handoff", help="Find a task by project name and read its handoff context")
     resume.add_argument("project", help="Project name, alias, or task ID")
-    resume.add_argument("--compact", action="store_true", help="Return only current status, relative paths, and latest exports")
+    handoff_mode = resume.add_mutually_exclusive_group()
+    handoff_mode.add_argument("--checkpoint", action="store_true", help="Save version snapshot and return cursor")
+    handoff_mode.add_argument("--since", help="Compare against version snapshot cursor")
+    handoff_mode.add_argument("--full", action="store_true", help="Include history, paths, timeline and exports")
+    handoff_mode.add_argument("--compact", action="store_true", help="Return only current status, relative paths, and latest exports")
     resume.add_argument("--brief-limit", type=int, help="Override brief character cap")
     resume.set_defaults(handler=handoff_command)
     render = commands.add_parser("render", help="Render MP4, ProRes 4444 MOV, or VP9 Alpha WebM")
@@ -1302,6 +1451,9 @@ def parser():
     sheet.add_argument("project", type=Path)
     sheet.add_argument("-o", "--output", type=Path)
     sheet.add_argument("--times", type=float, nargs="+")
+    sheet.add_argument("--region", type=float, nargs=4, metavar=("LEFT", "TOP", "RIGHT", "BOTTOM"))
+    sheet.add_argument("--auto-crop", action="store_true", help="Compare matching samples with previous local baseline")
+    sheet.add_argument("--since", help="Sample visual changes since context cursor")
     sheet.add_argument("--start", type=float, help="Optional window start in seconds")
     sheet.add_argument("--end", type=float, help="Optional window end in seconds")
     sheet.add_argument("--count", type=int, default=8)
@@ -1364,7 +1516,9 @@ def parser():
     inspire_pick.add_argument("--id", help="Lookup a single recipe or storyboard record by exact ID")
     inspire.add_argument("--top", type=int, default=5)
     inspire.add_argument("--dynamic", action="store_true", help="Only return cases with a playable OpenMotion demo")
-    inspire.add_argument("--brief", action="store_true", help="Return compact shortlist cards without full timing tables")
+    inspire_mode = inspire.add_mutually_exclusive_group()
+    inspire_mode.add_argument("--full", action="store_true", help="Print full search results")
+    inspire_mode.add_argument("--brief", action="store_true", help="Return compact shortlist cards without full timing tables")
     inspire.add_argument("--json", type=Path, help="Save the shortlist to a task's working directory")
     inspire.set_defaults(handler=inspire_command)
 
@@ -1404,6 +1558,8 @@ def parser():
     guides = commands.add_parser("dreamina-guides", help="只读即梦提示词总则和适用分册，仅供 Agent 阅读")
     guides.add_argument("sections", nargs="+", choices=("ad", "drama", "pickup"),
                         help="广告实景 ad、人物戏 drama、补拍 pickup，可组合")
+    guides.add_argument("--receipt", action="store_true", help="Print guide ID with complete instructions")
+    guides.add_argument("--if-read", help="Reuse only instructions already read in this conversation")
     guides.set_defaults(handler=dreamina_guides_command)
 
     prompt = commands.add_parser("dreamina-prompt", help="本地预览即梦镜头提示词，不上传或生成视频")
@@ -1424,17 +1580,36 @@ def parser():
     return app
 
 
+def error_text(error):
+    """Avoid echoing large model inputs and hundreds of repeated schema errors."""
+    from pydantic import ValidationError
+    cause = error if isinstance(error, ValidationError) else error.__cause__
+    if not isinstance(cause, ValidationError):
+        return str(error)
+    issues = cause.errors(include_url=False, include_input=False, include_context=False)
+    lines = [".".join(map(str, row["loc"])) + ": " + row["msg"][:240] for row in issues[:3]]
+    return f"{len(issues)} validation errors ({cause.title}): " + " | ".join(lines)
+
+
 def main(argv=None):
     os.environ["PYTHONUTF8"] = "1"
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
     args = parser().parse_args(argv)
+    from motionforge.agent_output import COMMAND
+    # These commands already have explicit paging or a protocol/text contract.
+    direct = {"workspace", "cut", "spec", "edit", "handoff", "quick", "studio",
+              "dreamina-guides", "dreamina-prompt", "inspire"}
+    raw = args.raw or os.environ.get("MOTIONFORGE_RAW") == "1" or args.command in direct
+    token = COMMAND.set(None if raw else args.command)
     try:
         return args.handler(args)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-        print(f"motionforge: {error}", file=sys.stderr)
+        print(f"motionforge: {error_text(error)}", file=sys.stderr)
         return 1
+    finally:
+        COMMAND.reset(token)
 
 
 if __name__ == "__main__":

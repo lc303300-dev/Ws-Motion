@@ -34,13 +34,7 @@ SERVER_VERSION = _server_version()
 TOOLS = [
     {
         "name": "wsmotion_cut",
-        "description": (
-            "Agent-native Studio timeline for an explicit version. Start with {action:'inspect',summary:true} "
-            "to get group/track outline before reading details via target:{group,track,type,range,at,search}, "
-            "fields:[...], or limit/offset. Use edit with revision, edits (incl. shift/addLayer/clone/addAudio/setMeta), and optional dryRun "
-            "for atomic undoable changes. For open tabs use sessions, state, control, extendSelected (dryRun first). "
-            "See describe for versions, review and diagnostics. Export only on explicit user request. No browser required."
-        ),
+        "description": "Explicit version. inspect summary:true then target/fields. edit dryRun before commit. describe topic for help. Export only on request.",
         "inputSchema": {
             "type": "object", "required": ["project"], "additionalProperties": False,
             "properties": {
@@ -62,69 +56,62 @@ TOOLS = [
     },
     {
         "name": "wsmotion_api_settings_read",
-        "description": "Discover the local Dreamina CLI and read the workspace API pool and per-provider enabled flags. Returns key presence, never key values.",
+        "description": "Check provider enabled and available. No secrets.",
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
         "name": "wsmotion_api_settings_update",
-        "description": (
-            "Manage the same API settings as Studio Lite. Save creates a profile without id or updates a profile by id. "
-            "Only the user can enable providers in Studio. Test checks enabled providers only. Delete removes by id. "
-            "Direct users to Studio Settings to enter private keys. Omit apiKey to keep an existing key."
-        ),
+        "description": "Save, test enabled or delete by id. Only users enable providers and enter keys in Studio.",
         "inputSchema": {
             "type": "object",
             "required": ["action"],
             "additionalProperties": False,
             "properties": {
                 "action": {"enum": ["save", "test", "delete"]},
-                "id": {"type": ["string", "null"], "description": "Pool profile identifier."},
-                "name": {"type": "string", "description": "Display name for save."},
-                "kind": {"enum": ["atlas", "http"], "description": "Provider type for save."},
-                "categories": {"type": "array", "items": {"enum": list(CATEGORIES)}, "description": "Supported categories for save."},
+                "id": {"type": ["string", "null"]},
+                "name": {"type": "string"},
+                "kind": {"enum": ["atlas", "http"]},
+                "categories": {"type": "array", "items": {"enum": list(CATEGORIES)}},
                 "baseUrl": {"type": "string", "description": "HTTPS base URL for a custom HTTP provider."},
-                "testPath": {"type": "string", "description": "Read-only GET path under the base URL for a custom HTTP provider."},
-                "apiKey": {"type": "string", "description": "Optional for save. An empty string clears the stored key."},
+                "testPath": {"type": "string", "description": "Read-only GET path"},
+                "apiKey": {"type": "string", "description": "Empty clears key"},
             },
         },
     },
     {
         "name": "wsmotion_project_validate",
-        "description": (
-            "Agent-first project check: validate spec.json schema, asset files, and FontRegistry coverage "
-            "and return project metadata without launching a browser."
-        ),
+        "description": "Validate schema, media and fonts.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "project": {
                     "type": "string",
-                    "description": "Task ID (e.g. 20261204-1421-shishan-jinmao) or project path; defaults to latest task.",
+                    "description": "ID or path, default latest",
                 },
             },
         },
     },
     {
         "name": "wsmotion_project_contact_sheet",
-        "description": (
-            "Agent-first visual review: render a labeled multi-timestamp Skia contact sheet image "
-            "into the project .cache directory so the Agent can inspect motion and layout directly with read_file "
-            "instead of opening Studio Lite in a browser."
-        ),
+        "description": "Render preview sheet. Use start/end in seconds to limit range.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "project": {
                     "type": "string",
-                    "description": "Task ID (e.g. 20261204-1421-shishan-jinmao) or project path; defaults to latest task.",
+                    "description": "ID or path, default latest",
                 },
+                "autoCrop": {"type": "boolean", "description": "Compare previous sampled pixels"},
+                "since": {"type": "string", "description": "context cursor for changed frames"},
+                "region": {"type": "array", "items": {"type": "number"}, "minItems":4, "maxItems":4,
+                           "description": "Normalized left, top, right, bottom"},
                 "times": {
                     "type": "array",
                     "items": {"type": "number"},
-                    "description": "Optional explicit timestamps in seconds.",
+                    "description": "Seconds",
                 },
-                "start": {"type": "number", "description": "Optional window start in seconds when times omitted."},
-                "end": {"type": "number", "description": "Optional window end in seconds when times omitted."},
+                "start": {"type": "number"},
+                "end": {"type": "number"},
                 "count": {"type": "integer", "default": 8},
                 "columns": {"type": "integer", "default": 4},
                 "scale": {"type": "number", "default": 0.35},
@@ -134,17 +121,13 @@ TOOLS = [
     },
     {
         "name": "wsmotion_studio_start",
-        "description": (
-            "Start MotionForge Studio Lite in a visible terminal or reuse its existing foreground instance, "
-            "verify target project loadability via API, and return the user delivery URL. "
-            "Do NOT open this URL in a browser unless modifying Studio Web UI code."
-        ),
+        "description": "Open Studio once. Return url if apiReady. No preflight or browser.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "project": {
                     "type": "string",
-                    "description": "Optional task ID (e.g. 20261204-1421-shishan-jinmao) or project path.",
+                    "description": "ID or path, default latest",
                 },
                 "port": {"type": "integer", "default": 8765},
                 "replace": {"type": "boolean", "default": False},
@@ -153,7 +136,7 @@ TOOLS = [
     },
     {
         "name": "wsmotion_studio_restart",
-        "description": "Restart Studio Lite with the latest code in its visible terminal.",
+        "description": "Restart Studio. Clears undo history.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -164,18 +147,18 @@ TOOLS = [
     },
     {
         "name": "wsmotion_studio_status",
-        "description": "Check Studio Lite server health, signature, and recent task projects without opening a browser.",
+        "description": "Running state only",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "port": {"type": "integer", "default": 8765},
-                "limit": {"type": "integer", "default": 20, "description": "Max project IDs to return; 0 returns all."},
+                "limit": {"type": "integer", "minimum": 0, "description": "Include diagnostics and N project IDs, 0 for all."},
             },
         },
     },
     {
         "name": "wsmotion_studio_stop",
-        "description": "Gracefully stop the Studio Lite server.",
+        "description": "Stop Studio.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -186,17 +169,30 @@ TOOLS = [
 ]
 
 
+TOOLS.append({
+    "name": "wsmotion_workspace",
+    "description": "Read any workspace area. Start with areas. Drill into JSON path, page, compare since cursor.",
+    "inputSchema": {"type": "object", "additionalProperties": False, "properties": {
+        **{k:{"type":"string"} for k in ("area","project","path","since","query","resultId")},
+        **{k:{"type":"integer"} for k in ("offset","limit","port")},
+        "fields":{"type":"array","items":{"type":"string"}}
+    }},
+})
+
+
 def _cut_schema():
     from motionforge.studio.cut_agent import ACTIONS
     props = TOOLS[0]["inputSchema"]["properties"]["request"]["properties"]
     props["action"]["enum"] = sorted(ACTIONS)
     for kind, names in {
-        "string": "source file folder name key fingerprint quality mode layer job sessionId commandId previewId",
+        "string": "since ifFingerprint source file folder name key fingerprint quality mode layer job sessionId commandId previewId",
         "integer": "seq frames count", "number": "at seconds start",
         "object": "options view change",
     }.items():
         for name in names.split():
             props[name] = {"type": kind}
+    props["topic"] = {"type": "string", "description": "describe one action or edit op"}
+    props["details"] = {"type": "boolean", "description": "Expanded output"}
     props["solo"] = {}
     props["value"] = {"description": "Frame number, selection keys, zoom factor or panel name"}
     props["op"] = {"type": "string", "description": "Bin operation or seek/select/panel/zoom/play/pause/refresh"}
@@ -213,23 +209,58 @@ def _cut_schema():
 _cut_schema()
 
 
+for _tool in TOOLS:
+    if _tool["name"] in {"wsmotion_studio_start", "wsmotion_studio_restart", "wsmotion_studio_status",
+                         "wsmotion_project_validate", "wsmotion_project_contact_sheet", "wsmotion_api_settings_read"}:
+        _tool["inputSchema"]["properties"]["details"] = {"type": "boolean"}
+
+
+def advertised_tools():
+    # A single open JSON request works for clients that support maps. Strict
+    # clients can opt into the fully typed schema without a separate server.
+    if os.environ.get("MOTIONFORGE_MCP_FULL") == "1":
+        return TOOLS
+    tool = TOOLS[0]
+    schema = tool["inputSchema"]
+    props = dict(schema["properties"], request={"type": "object", "additionalProperties": True})
+    cut = dict(tool, inputSchema=dict(schema, properties=props),
+               description="Versioned JSON request. inspect summary:true, context since, extend frames, edit dryRun. "
+                           "Discover actions via {action:'describe',topic:'schema'} or topic:<action>. Export only on request.")
+    return [cut, *TOOLS[1:]]
+
+
+def _validation(data):
+    keep = ("valid", "canvasIssues", "canvasAdvisories", "fontWarnings")
+    from motionforge.agent_output import brief
+    return brief({key: data[key] for key in keep if key in data and (key == "valid" or data[key])}, "validate")
+
+
 def _call_tool(name: str, args: dict):
+    if name == "wsmotion_workspace":
+        from motionforge.workspace import inspect
+        return inspect(**args)
     if name == "wsmotion_cut":
         from motionforge.studio.cut_agent import execute
         return execute(args["project"], args.get("request"), int(args.get("port", 8765)))
     if name == "wsmotion_api_settings_read":
-        return APISettings().read()
+        data = APISettings().read()
+        if args.get("details"):
+            return data
+        keys = ("id", "name", "kind", "categories", "enabled", "available", "hasKey")
+        return {"pool": [{k: row[k] for k in keys if k in row} for row in data["pool"]]}
     if name == "wsmotion_api_settings_update":
         return APISettings().execute(args)
     port = int(args.get("port", 8765))
     if name == "wsmotion_project_validate":
         target, project_id, _ = mf_main.resolve_studio_target(args.get("project"), for_test=True)
-        return {"projectId": project_id, **mf_main.validate_project(target)}
+        validation = mf_main.validate_project(target)
+        return {"projectId": project_id, **(validation if args.get("details") else _validation(validation))}
     if name == "wsmotion_project_contact_sheet":
         target, project_id, _ = mf_main.resolve_studio_target(args.get("project"), for_test=True)
         result = mf_main.render_contact_sheet(
             target,
-            times=args.get("times"),
+            times=args.get("times"), region=args.get("region"), since=args.get("since"),
+            auto_crop=args.get("autoCrop", False),
             count=int(args.get("count") or 8),
             columns=int(args.get("columns") or 4),
             scale=float(args.get("scale") or 0.35),
@@ -237,6 +268,9 @@ def _call_tool(name: str, args: dict):
             end=args.get("end"),
             max_edge=1536 if args.get("maxEdge") is None else int(args.get("maxEdge")),
         )
+        if not args.get("details"):
+            return {"projectId": project_id, "output": result["output"], "times": result["times"],
+                    **({"scope": result["scope"]} if args.get("since") or args.get("autoCrop") else {})}
         return {"projectId": project_id, **result}
     if name in {"wsmotion_studio_start", "wsmotion_studio_restart"}:
         studio = mf_main.ensure_studio(
@@ -245,14 +279,15 @@ def _call_tool(name: str, args: dict):
             replace=name == "wsmotion_studio_restart" or bool(args.get("replace", False)),
             open_terminal=True,
         )
-        base_url, separator, query = studio["url"].partition("?")
-        api_ready = False
-        try:
-            code, payload = mf_main._http_json(f"{base_url}api/project{separator}{query}")
-            api_ready = code == 200 and isinstance(payload, dict) and "spec" in payload
-        except OSError:
-            pass
-        return {**studio, "apiReady": api_ready}
+        ready = mf_main.studio_ready(studio)
+        if args.get("details"):
+            return {**studio, "apiReady": ready}
+        out = {k: studio[k] for k in ("url", "action", "studioOutdated") if k in studio}
+        if not ready:
+            out["error"] = "Project not ready or mismatched. Check version and port."
+        if not studio["validation"]["valid"]:
+            out["validation"] = _validation(studio["validation"])
+        return {**out, "apiReady": ready}
     if name == "wsmotion_studio_status":
         running = mf_main._port_open(port)
         health = None
@@ -263,6 +298,12 @@ def _call_tool(name: str, args: dict):
                     health = info
             except OSError:
                 pass
+        if not args.get("details") and args.get("limit") is None:
+            if not running:
+                return {"running": False}
+            if not isinstance(health, dict) or health.get("service") != "motionforge-studio":
+                return {"running": False, "portBusy": True}
+            return {"running": True, "studioOutdated": health.get("signature") != LOADED}
         all_projects = sorted(studio_server.task_projects(studio_server.TASKS).keys(), reverse=True)
         limit = 20 if args.get("limit") is None else int(args.get("limit"))
         projects = all_projects if limit <= 0 else all_projects[:limit]
@@ -380,7 +421,7 @@ def serve(lines):
             elif method == "ping":
                 _send({"jsonrpc": "2.0", "id": msg_id, "result": {}})
             elif method == "tools/list":
-                _send({"jsonrpc": "2.0", "id": msg_id, "result": {"tools": TOOLS}})
+                _send({"jsonrpc": "2.0", "id": msg_id, "result": {"tools": advertised_tools()}})
             elif method == "tools/call":
                 tool_name = params.get("name", "")
                 tool_args = params.get("arguments") or {}
@@ -399,7 +440,7 @@ def serve(lines):
                         "jsonrpc": "2.0",
                         "id": msg_id,
                         "result": {
-                            "content": [{"type": "text", "text": str(error)}],
+                            "content": [{"type": "text", "text": mf_main.error_text(error)}],
                             "isError": True,
                         },
                     })

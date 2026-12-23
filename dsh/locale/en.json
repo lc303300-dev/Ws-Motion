@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Ws-Motion",
-    "description": "Runs the MotionForge engine as a local MCP server, giving the agent nine tools to inspect, preview and apply timeline edits by version, validate a project's spec.json, assets, and font coverage; render a labeled multi-timestamp Skia contact sheet for frame review without opening a browser; read and manage the workspace's video, image, and audio API pool (it reports only whether a key is configured, never the key itself); and start, restart, inspect, or stop the background Studio Lite server that serves the human editing UI. Requires the Ws-Motion repository and its Python virtual environment on this machine. The bundle stores no paths: it locates the repository at startup from WSMOTION_ROOT or from its own parent directories. The connection is local stdio with no network traffic and no model requests beyond the tool calls themselves. Turn the bundle off to remove all nine tools.",
+    "description": "Ten local MCP tools for focused workspace queries, editing, validation, frame review, API settings and Studio control over stdio. Requires the WsMotion repository and its Python environment. Located via WSMOTION_ROOT or parent directories.",
     "detail": "docs/DETAIL.md"
   }
 }

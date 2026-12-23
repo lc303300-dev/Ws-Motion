@@ -126,6 +126,14 @@ class ProjectStore:
         with self.lock:
             return self.document, self.project, self.revision, bool(self.undo), bool(self.redo), self.external_error
 
+    def digest(self):
+        from .review import fingerprint
+        with self.lock:
+            if getattr(self, "_digest_revision", None) != self.revision:
+                self._digest = fingerprint(self.document)
+                self._digest_revision = self.revision
+            return self._digest
+
     def _commit(self, updated, checked):
         atomic_json(self.path, updated)
         self.document, self.project = updated, checked

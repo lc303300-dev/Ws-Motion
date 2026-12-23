@@ -59,6 +59,8 @@ class VideoIndexTest(unittest.TestCase):
         self.cli("scan", "甲", self.root)
         self.cli("scan", "乙", self.root)
         a, b = self.cli("next", "甲")
+        page = self.cli("next", "甲", "--offset", "1", "--limit", "1", "--fields", "path")
+        self.assertEqual([(r["key"],r["start"]) for r in page], [(b["key"],b["start"])])
         self.assertEqual((a["start"], a["end"], b["start"], b["end"]), (0, 20, 20, 21.5))
         row = dict(start=0, end=20, visual="园林", tags=["树木"], picture="reviewed", sound="pending",
                    evidence=["frames"], step=0.5, missing="未听原声")
@@ -70,6 +72,9 @@ class VideoIndexTest(unittest.TestCase):
         self.assertEqual((result["pending"], result["soundPending"]), (1, 2))
         self.assertEqual([r["key"] for r in self.cli("next", "甲")], [b["key"]])
         self.assertEqual([r["key"] for r in self.cli("next", "甲", "--fresh")], [b["key"]])
+        hit = self.cli("find", "甲", "树木", "--fields", "visual")[0]["segment"]
+        self.assertEqual((hit["visual"],hit["picture"],hit["sound"]), ("园林","reviewed","pending"))
+        self.assertNotIn("tags",hit)
         row.pop("missing")
         row.update(sound="reviewed", audio="风声", evidence=["frames", "audio"])
         self.assertEqual(submit()["pending"], 1)

@@ -48,8 +48,11 @@ def execute(operation, options):
         scripts[operation] = f"batch/{operation}.mjs"
     if operation in ("mcp", "doctor") and options:
         raise ValueError("此操作不接受额外参数。")
-    return subprocess.run([HOME / "bun.exe", scripts[operation], *options], cwd=HOME,
-                          encoding="utf-8").returncode
+    command = [HOME / "bun.exe", scripts[operation], *options]
+    if operation in ("plan", "offline", "review", "picks", "timing"):
+        from motionforge.agent_output import external_json
+        return external_json(command, cwd=HOME)
+    return subprocess.run(command, cwd=HOME, encoding="utf-8").returncode
 
 
 def mj_status(*, start=False):
