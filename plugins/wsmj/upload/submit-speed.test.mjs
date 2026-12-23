@@ -9,7 +9,8 @@ test('real submit handler builds V9 request through inherited context and switch
   const client={config,userId:async()=>id,request:async(url,{body})=>{
     assert.equal(url,'/api/submit-jobs')
     assert.match(body.prompt,/--v 9/)
-    modes.push(body.f.mode)
+    assert.equal(body.f.mode,'fast')
+    modes.push(body.prompt.endsWith(' --relax')?'relax':'fast')
     return modes.length===1?{success_jobs:[],failure_jobs:[{code:'FAST_HOURS_EXHAUSTED'}]}:{success_jobs:[{job_id:id}]}
   }}
   const tool=app.definition.tools.find(t=>t.name==='submit_imagine')
@@ -17,4 +18,8 @@ test('real submit handler builds V9 request through inherited context and switch
   assert.deepEqual(modes,['fast','relax'])
   assert.deepEqual(res.job_ids,[id])
   assert.equal(res.speed,'relax')
+  assert.match(res.prompt_sent,/ --relax$/)
+  const direct=await tool.handler({prompt:'concert stage',speed:'relax',confirm:true},Object.create({config,client}))
+  assert.match(direct.prompt_sent,/ --relax$/)
+  assert.deepEqual(modes,['fast','relax','relax'])
 })

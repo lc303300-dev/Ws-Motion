@@ -8,10 +8,10 @@ test('visible zero goes directly to Relax without a Fast submission',async()=>{
     assert.equal(visibleZero(label),false)
   const modes=[]
   const client={transport:{evaluateInPage:async()=>true},request:async(_,o)=>{
-    modes.push(o.body.f.mode)
+    modes.push(o.body.prompt.endsWith(' --relax')?'relax':o.body.f.mode)
     return {job_ids:['ok']}
   }}
-  const tool=withSpeed({name:'submit_imagine',handler:(_,c)=>c.client.request('/api/submit-jobs',{body:{f:{mode:'fast'}}})})
+  const tool=withSpeed({name:'submit_imagine',handler:(_,c)=>c.client.request('/api/submit-jobs',{body:{f:{mode:'fast'},prompt:'stage'}})})
   assert.equal((await tool.handler({},{client})).speed,'relax')
   assert.deepEqual(modes,['relax'])
 })
@@ -41,8 +41,8 @@ for(const name of ['imagine','submit_imagine','submit_architecture']){
   test(name+' switches once at submit only',async()=>{
     const modes=[]
     const ctx={client:{request:async(url,opts)=>{
-      modes.push(opts.body.f.mode)
-      assert.equal(opts.body.prompt,'stage')
+      assert.equal(opts.body.f.mode,'fast'); modes.push(opts.body.prompt.endsWith(' --relax')?'relax':'fast')
+      assert.match(opts.body.prompt,/^stage( --relax)?$/)
       if(modes.length===1)return rejected
       throw Error(message)
     }}}
@@ -55,7 +55,7 @@ for(const name of ['imagine','submit_imagine','submit_architecture']){
     modes.length=0
     await withSpeed(tool).handler({speed:'relax'},ctx)
     assert.deepEqual(modes,['relax'])
-    ctx.client.request=async(_,opts)=>opts.body.f.mode==='fast'?rejected:{job_ids:['ok']}
+    ctx.client.request=async(_,opts)=>!opts.body.prompt.endsWith(' --relax')?rejected:{job_ids:['ok']}
     assert.equal((await withSpeed(tool).handler({speed:'fast'},ctx)).speed,'relax')
   })
 }
