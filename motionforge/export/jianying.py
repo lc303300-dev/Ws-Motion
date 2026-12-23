@@ -18,7 +18,7 @@ from motionforge.schema import load_project
 from motionforge.schema.project import resolve_asset
 from motionforge.versions import delivery_for, version_name
 from motionforge.core import cut_color
-from motionforge.export.native_grade import attach_grades, register_sources, check_editable
+from motionforge.export.native_grade import attach_grades, bind_local_luts, register_sources, check_editable
 
 
 def us(t):
@@ -70,6 +70,9 @@ def install_new(source, library):
     cover = (source / "draft_cover.jpg").read_bytes()
     if hashlib.sha256(content).hexdigest() != receipt["contentSha256"]:
         raise ValueError("草稿内容已经变更")
+    data = json.loads(content)
+    if bind_local_luts(data):
+        content = json.dumps(data, ensure_ascii=False).encode("utf-8")
     dest.mkdir(exist_ok=False)
     for filename, payload in (("draft_content.json", content), ("draft_cover.jpg", cover),
                               ("draft_meta_info.json", json.dumps(meta, ensure_ascii=False).encode("utf-8"))):

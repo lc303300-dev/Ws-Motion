@@ -1,4 +1,6 @@
 """Source-linked Jianying color materials. Keep every adjustment segment-local."""
+import hashlib
+import json
 import os
 import time
 import uuid
@@ -36,6 +38,60 @@ def bundle_path():
         if found:
             return max(found, key=lambda p: p.stat().st_mtime_ns).as_posix()
     return ""
+
+
+def bind_local_luts(data):
+    """Only for local installs. Portable drafts must keep their own LUT files."""
+    effects = [e for e in data.get("materials", {}).get("effects", []) if e.get("type") == "lut"]
+    if not effects or not os.getenv("LOCALAPPDATA"):
+        return 0
+    library = Path(os.environ["LOCALAPPDATA"]) / "JianyingPro/User Data/Resources/Lut"
+    try:
+        entries = json.loads((library / "LutImportCfg.json").read_text(encoding="utf-8-sig"))
+    except (ValueError, OSError):
+        return 0
+    if not isinstance(entries, list):
+        return 0
+
+    def digest(path):
+        with path.open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").digest()
+
+    wanted = {}
+    for effect in effects:
+        if not isinstance(effect.get("path"), str):
+            continue
+        src = Path(effect["path"].partition(";")[0])
+        if src.is_absolute() and src.suffix.lower() == ".cube":
+            wanted.setdefault(src, []).append(effect)
+    by_hash = {}
+    for path, group in wanted.items():
+        try:
+            by_hash.setdefault(digest(path), []).extend(group)
+        except (OSError, ValueError):
+            continue
+    if not by_hash:
+        return 0
+    matched = 0
+    for entry in entries:
+        if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
+            continue
+        path = Path(entry["path"])
+        if path.suffix.lower() != ".cube" or not path.is_absolute() or ";" in str(path):
+            continue
+        try:
+            if not path.resolve().is_relative_to(library.resolve()):
+                continue
+            group = by_hash.pop(digest(path), [])
+        except (OSError, ValueError):
+            continue
+        for effect in group:
+            _, sep, bundle = effect["path"].partition(";")
+            effect.update(name=entry.get("title") or path.name, path=path.as_posix()+sep+bundle)
+            matched += 1
+        if not by_hash:
+            break
+    return matched
 
 
 def register_sources(meta, data, count):

@@ -151,6 +151,64 @@ class ExportPerfTests(unittest.TestCase):
         self.assertEqual(api["/api/exports"]()["exports"][0]["path"], str(result))
         self.assertTrue(result.with_suffix(".verify.json").is_file())
 
+    def test_handoff_excludes_video_and_rebinds_lut(self):
+        import zipfile
+        from scripts.jianying_handoff import payload, digest
+
+        folder = self.root / "draft"
+        folder.mkdir()
+        cube = self.root / "camera.cube"
+        cube.write_bytes(b"color")
+        cube.with_suffix(".jpeg").write_bytes(b"preview")
+        (folder / "draft_cover.jpg").write_bytes(b"cover")
+        material = dict(texts=[], videos=[dict(path=str(self.root / "raw.mp4"))], audios=[],
+                        effects=[dict(type="lut", path=str(cube)+";bundle", value=.52)])
+        content = folder / "draft_content.json"
+        content.write_text(json.dumps(dict(id="1", materials=material)), encoding="utf-8")
+        (folder / "draft_meta_info.json").write_text(
+            json.dumps(dict(draft_id="1", draft_materials=[])), encoding="utf-8")
+        receipt = dict(folder=str(folder), mode="originals", verified=True, id="1", contentSha256=digest(content))
+        (self.root / "verified.json").write_text(json.dumps(receipt), encoding="utf-8")
+        (self.root / "LutImportCfg.json").write_text(json.dumps([dict(path=str(cube))]), encoding="utf-8")
+        output = self.root / "payload.zip"
+        payload(folder, output, self.root)
+        with zipfile.ZipFile(output) as archive:
+            self.assertFalse(any(n.endswith(".mp4") for n in archive.namelist()))
+            self.assertEqual(archive.read("Resources/LUT/look-0.cube"), b"color")
+            fx = json.loads(archive.read("draft_content.json"))["materials"]["effects"][0]
+            self.assertEqual((fx["path"], fx["value"]), ("@PATH0@", .52))
+
+    def test_local_lut_registration_matches_bytes_not_name(self):
+        from motionforge.export.native_grade import bind_local_luts
+        library = self.root / "JianyingPro/User Data/Resources/Lut"
+        library.mkdir(parents=True)
+        source = self.root / "look-0.cube"
+        source.write_bytes(b"camera A")
+        wrong = library / source.name
+        wrong.write_bytes(b"camera B")
+        registered = library / "camera.cube"
+        registered.write_bytes(source.read_bytes())
+        cfg = library / "LutImportCfg.json"
+        effects = [dict(type="lut", name=source.name, path=source.as_posix()+";bundle", value=.8)
+                   for _ in range(2)]
+        data = {"materials": {"effects": effects}}
+        with patch.dict("os.environ", LOCALAPPDATA=str(self.root)):
+            self.assertEqual(bind_local_luts(data), 0)
+            entries = [dict(path=str(wrong)), dict(path=str(source)), dict(path=str(library/"missing.cube"))]
+            cfg.write_text(json.dumps(entries), encoding="utf-8")
+            self.assertEqual(bind_local_luts(data), 0)
+            self.assertEqual(effects[0]["path"], source.as_posix()+";bundle")
+            entries.append(dict(path=registered.as_posix(), title="camera.cube"))
+            cfg.write_text(json.dumps(entries), encoding="utf-8")
+            missing = dict(type="lut", path=(self.root / "missing.cube").as_posix())
+            data["materials"]["effects"] = effects + [missing, dict(type="lut", path=None)]
+            self.assertEqual(bind_local_luts(data), 2)
+            self.assertEqual(missing["path"], (self.root / "missing.cube").as_posix())
+            for effect in effects:
+                self.assertEqual(effect["name"], "camera.cube")
+                self.assertEqual(effect["path"], registered.as_posix()+";bundle")
+                self.assertEqual(effect["value"], .8)
+
     def test_originals_native_grades_and_pr(self):
         import importlib.util
         import xml.etree.ElementTree as ET
