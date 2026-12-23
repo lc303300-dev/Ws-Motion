@@ -270,7 +270,8 @@ def generate(plan, gfx_dir, work_dir, title, duration, fps, budget, *, project_a
     canvas = {}
 
     def cli(*args):
-        return run_json(["dreamina-canvas", "--non-interactive", *args], deadline)
+        from motionforge.studio.api_settings import APISettings
+        return run_json([APISettings().dreamina_command(), "--non-interactive", *args], deadline)
 
     def result(page, status, **data):
         return {"page": page, "status": status, **data}

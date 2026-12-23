@@ -67,7 +67,8 @@ class VideoPromptTests(unittest.TestCase):
         cli.assert_called_once()
 
     @patch.object(bg, "run_json", return_value={"confirmationRequired": False, "totalMaxCredits": 101})
-    def test_quote_and_resume(self, cli):
+    @patch("motionforge.studio.api_settings.APISettings.dreamina_command", return_value="dreamina-canvas")
+    def test_quote_and_resume(self, command, cli):
         folder = self.root / "gfx" / "p01"
         folder.mkdir(parents=True)
         bg.save_json(folder / "gfx.json", {})

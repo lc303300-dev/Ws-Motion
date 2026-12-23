@@ -14,6 +14,8 @@
 
 ## 核心硬约束
 
+- **API 池授权**：调用即梦 CLI、Atlas Cloud 或池中其他服务之前，先读取 API 池，限用用户已开启且可用的配置。关闭时提示用户在设置中开启，不自行修改开关或绕行。
+
 - **本机应用授权**：Blender、Ableton Live 和 WsMJ 仅在用户于 Studio 设置中开启对应开关后才能调用。关闭时提示用户开启，不自行更改开关或绕行外部命令。
 
 - **剪辑开工与素材预读**：从素材目录选镜前按 [VIDEO-INDEX.md](VIDEO-INDEX.md#剪辑开工) 运行只读 `python scripts/video_index.py intake "<素材根目录>" --mode visual|dialogue|mixed`（建筑/航拍/混剪默认 `visual`，访谈/口播用 `dialogue` 并加 `--audio`，混合片用 `mixed` + `--sound-key`）。缺索引时把返回的 `handoff` 原文交给用户转发给 DSH 或轻量模型窗口；主剪窗口不自动全量看片、不自动派单。索引只写可复核视听事实，严禁写入审美、评分或选段决策。

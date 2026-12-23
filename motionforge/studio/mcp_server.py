@@ -58,14 +58,14 @@ TOOLS = [
     },
     {
         "name": "wsmotion_api_settings_read",
-        "description": "Discover the local Dreamina CLI and read the workspace API pool and video/image/audio selections. Returns key presence, never key values.",
+        "description": "Discover the local Dreamina CLI and read the workspace API pool and per-provider enabled flags. Returns key presence, never key values.",
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
         "name": "wsmotion_api_settings_update",
         "description": (
             "Manage the same API settings as Studio Lite. Save creates a profile without id or updates a profile by id. "
-            "Select uses a compatible pool id, or null to clear. Test checks read-only connectivity by id. Delete removes by id. "
+            "Only the user can enable providers in Studio. Test checks enabled providers only. Delete removes by id. "
             "Direct users to Studio Settings to enter private keys. Omit apiKey to keep an existing key."
         ),
         "inputSchema": {
@@ -73,12 +73,11 @@ TOOLS = [
             "required": ["action"],
             "additionalProperties": False,
             "properties": {
-                "action": {"enum": ["save", "select", "test", "delete"]},
+                "action": {"enum": ["save", "test", "delete"]},
                 "id": {"type": ["string", "null"], "description": "Pool profile identifier."},
                 "name": {"type": "string", "description": "Display name for save."},
                 "kind": {"enum": ["atlas", "http"], "description": "Provider type for save."},
                 "categories": {"type": "array", "items": {"enum": list(CATEGORIES)}, "description": "Supported categories for save."},
-                "category": {"enum": list(CATEGORIES), "description": "Category for select."},
                 "baseUrl": {"type": "string", "description": "HTTPS base URL for a custom HTTP provider."},
                 "testPath": {"type": "string", "description": "Read-only GET path under the base URL for a custom HTTP provider."},
                 "apiKey": {"type": "string", "description": "Optional for save. An empty string clears the stored key."},

@@ -5,7 +5,7 @@ const editor = $("provider-dialog");
 const removal = $("remove-dialog");
 const checkboxes = [...$("provider-form").querySelectorAll('[name="categories"]')];
 const results = new Map();
-let state = { pool: [], selected: {} };
+let state = { pool: [] };
 let current = null;
 let removeId = null;
 
@@ -18,7 +18,7 @@ async function request(data) {
   const response = await fetch("/api/settings", options);
   const payload = await response.json().catch(() => null);
   if (!response.ok || !payload) {
-    throw new Error(typeof payload?.detail === "string" ? payload.detail : "无法读取 API 设置，请重试。");
+    throw new Error(typeof payload?.detail === "string" ? payload.detail : "无法读取 API 池，请重试。");
   }
   return payload;
 }
@@ -37,18 +37,6 @@ function button(label, handler) {
 }
 
 function render() {
-  for (const category of Object.keys(categories)) {
-    const select = $(category);
-    const chosen = state.selected[category];
-    select.replaceChildren(new Option("未指定", ""));
-    for (const row of state.pool) {
-      if (!row.categories.includes(category)) continue;
-      const option = new Option(row.available ? row.name : `${row.name}（未检测到）`, row.id);
-      option.disabled = !row.available;
-      select.add(option);
-    }
-    select.value = chosen ?? "";
-  }
   const list = $("pool-list");
   list.replaceChildren();
   if (!state.pool.length) {
@@ -77,7 +65,16 @@ function render() {
     if (!row.managed) {
       actions.append(button("编辑", () => openEditor(row)), button("删除", () => confirmRemoval(row)));
     }
-    entry.append(info, actions);
+    const toggle = button("", () => withControls("正在保存开关…", async () => {
+      state = await request({action: "toggle", id: row.id, enabled: !row.enabled});
+      return row.name + (row.enabled ? " 已关闭。" : " 已开启。");
+    }));
+    toggle.className = "app-switch";
+    toggle.setAttribute("role", "switch");
+    toggle.setAttribute("aria-label", "允许 Agent 调用 " + row.name);
+    toggle.setAttribute("aria-checked", String(row.enabled));
+    toggle.disabled = !row.available && !row.enabled;
+    entry.append(info, actions, toggle);
     if (results.has(row.id)) {
       const result = results.get(row.id);
       const report = document.createElement("p");
@@ -105,7 +102,7 @@ async function withControls(message, operation) {
 }
 
 function load() {
-  return withControls("正在读取 API 设置…", async () => {
+  return withControls("正在读取 API 池…", async () => {
     state = await request();
     results.clear();
     return "";
@@ -122,7 +119,7 @@ function test(row) {
 
 function confirmRemoval(row) {
   removeId = row.id;
-  $("remove-description").textContent = `确定删除「${row.name}」？使用此配置的分类会恢复为未指定。`;
+  $("remove-description").textContent = `确定删除「${row.name}」？`;
   removal.returnValue = "";
   removal.showModal();
 }
@@ -214,16 +211,6 @@ $("provider-form").addEventListener("submit", async (event) => {
     $("save").disabled = $("cancel").disabled = false;
   }
 });
-
-for (const category of Object.keys(categories)) {
-  $(category).addEventListener("change", (event) => {
-    const id = event.target.value || null;
-    withControls("正在保存分类选择…", async () => {
-      state = await request({ action: "select", category, id });
-      return `${categories[category]}分类已保存。`;
-    });
-  });
-}
 
 async function checkApp(name, action = "") {
   const row = $(name);

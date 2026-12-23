@@ -44,10 +44,10 @@ class SaveProvider(Command):
     apiKey: SecretStr | None = Field(default=None, max_length=4096)
 
 
-class SelectProvider(Command):
-    action: Literal["select"]
-    category: Category
-    id: str | None
+class ToggleProvider(Command):
+    action: Literal["toggle"]
+    enabled: bool = Field(strict=True)
+    id: str
 
 
 class ProviderAction(Command):
@@ -55,7 +55,7 @@ class ProviderAction(Command):
     id: str
 
 
-COMMAND = TypeAdapter(Annotated[SaveProvider | SelectProvider | ProviderAction, Field(discriminator="action")])
+COMMAND = TypeAdapter(Annotated[SaveProvider | ToggleProvider | ProviderAction, Field(discriminator="action")])
 
 
 def dreamina_executable() -> str | None:
@@ -165,9 +165,11 @@ def _public(doc, cli):
     pool = [{**{key: value for key, value in row.items() if key != "apiKey"},
              "hasKey": bool(_api_key(row)), "hasStoredKey": bool(row["apiKey"]), "managed": False, "available": True}
             for row in doc["pool"].values()]
-    if cli or DREAMINA_ID in doc["selected"].values():
+    if cli or DREAMINA_ID in doc["enabled"]:
         pool.insert(0, _dreamina_provider(bool(cli)))
-    return {"pool": pool, "selected": doc["selected"]}
+    for row in pool:
+        row["enabled"] = row["id"] in doc["enabled"]
+    return {"pool": pool}
 
 
 class APISettings:
@@ -190,31 +192,51 @@ class APISettings:
     @staticmethod
     def _load(connection):
         row = connection.execute("SELECT document FROM settings WHERE id = 1").fetchone()
-        return json.loads(row[0]) if row else {"pool": {}, "selected": dict.fromkeys(CATEGORIES)}
+        doc = json.loads(row[0]) if row else {"pool": {}}
+        if "enabled" not in doc:
+            old = doc.pop("selected", {})
+            # Most recently enabled wins. Preserve the old music provider.
+            doc["enabled"] = list(dict.fromkeys(old[k] for k in ("audio", "video", "image") if old.get(k)))
+        return doc
 
     def read(self):
         with closing(self._connect()) as connection:
             return _public(self._load(connection), dreamina_executable())
 
+    def dreamina_command(self):
+        with closing(self._connect()) as connection:
+            if DREAMINA_ID not in self._load(connection)["enabled"]:
+                raise SettingsError("请先在设置的 API 池中开启即梦 CLI。")
+        cli = dreamina_executable()
+        if not cli:
+            raise SettingsError("未检测到即梦 CLI。")
+        return cli
+
     def atlas_audio_key(self) -> SecretStr:
-        """Resolve the selected Atlas credential for server-side audio requests."""
         with closing(self._connect()) as connection:
             doc = self._load(connection)
-        provider = doc["pool"].get(doc["selected"]["audio"])
-        if not provider or provider["kind"] != "atlas" or "audio" not in provider["categories"]:
-            raise SettingsError("当前音频分类没有选用 Atlas Cloud。")
+        provider = next((row for key in doc["enabled"] if (row := doc["pool"].get(key))
+                         and row["kind"] == "atlas" and "audio" in row["categories"]), None)
+        if not provider:
+            raise SettingsError("请先在设置的 API 池中开启支持音频的 Atlas Cloud。")
         key = _api_key(provider)
         if not key:
             raise SettingsError("所选 Atlas Cloud 配置缺少模型 API Key。")
         return SecretStr(key)
 
-    def execute(self, data):
+    def execute(self, data, *, studio=False):
         try:
             command = COMMAND.validate_python(data)
         except ValidationError:
             raise SettingsError("API 设置参数有误。请检查字段和格式。") from None
         cli = dreamina_executable()
+        if not studio and command.action == "toggle":
+            raise SettingsError("请由用户在设置的 API 池中操作开关。")
         if command.action == "test":
+            if not studio:
+                with closing(self._connect()) as connection:
+                    if command.id not in self._load(connection)["enabled"]:
+                        raise SettingsError("该服务未开启。")
             if command.id == DREAMINA_ID:
                 return _probe_dreamina(cli)
             with closing(self._connect()) as connection:
@@ -231,13 +253,15 @@ class APISettings:
 
     @staticmethod
     def _update(doc, command, cli):
-        pool, selected = doc["pool"], doc["selected"]
+        pool, enabled = doc["pool"], doc["enabled"]
         provider_id = command.id
-        if command.action == "select":
-            row = _dreamina_provider(True) if cli and provider_id == DREAMINA_ID else pool.get(provider_id)
-            if provider_id is not None and (not row or command.category not in row["categories"]):
-                raise SettingsError("请选择 API 池中支持此分类的配置。")
-            selected[command.category] = provider_id
+        if command.action == "toggle":
+            if provider_id not in pool and not (provider_id == DREAMINA_ID and (cli or provider_id in enabled)):
+                raise SettingsError("找不到该 API 配置。")
+            if provider_id in enabled:
+                enabled.remove(provider_id)
+            if command.enabled:
+                enabled.insert(0, provider_id)
             return provider_id
         if provider_id == DREAMINA_ID:
             raise SettingsError("即梦 CLI 由本机自动检测。")
@@ -245,7 +269,8 @@ class APISettings:
             raise SettingsError("找不到该 API 配置。")
         if command.action == "delete":
             del pool[provider_id]
-            categories = []
+            if provider_id in enabled:
+                enabled.remove(provider_id)
         else:
             base, path = _http_address(command)
             provider_id = provider_id or uuid4().hex
@@ -260,7 +285,4 @@ class APISettings:
             categories = list(dict.fromkeys(command.categories))
             pool[provider_id] = {"id": provider_id, "name": command.name, "kind": command.kind,
                                  "categories": categories, "baseUrl": base, "testPath": path, "apiKey": key}
-        for category, chosen in selected.items():
-            if chosen == provider_id and category not in categories:
-                selected[category] = None
         return provider_id

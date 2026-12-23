@@ -49,7 +49,7 @@ whenToUse: >-
 ## 工作区 API 池
 
 - 确认生成 BGM 用 `python -m motionforge music <任务目录> --prompt "..."`（Atlas Cloud Suno Chirp 纯器乐，核对 `https://www.atlascloud.ai/docs/models/audio`）。
-- `wsmotion_api_settings_read` 查看 API 池与 `dreamina-cli` 状态（永不回密钥）；`wsmotion_api_settings_update` 支持 `action: save|select|test|delete`。需要手填 Key 时引导打开 `<Studio URL>/settings`。
+- `wsmotion_api_settings_read` 查看 API 池，每次调用前确认对应配置的 enabled 和 available 均为 true。关闭时请用户在设置中开启，不自行授权或绕行。更新工具支持 save、test、delete，测试仅限已开启的服务。需要手填 Key 时引导打开 `<Studio URL>/settings`。
 
 ## 禁区
 

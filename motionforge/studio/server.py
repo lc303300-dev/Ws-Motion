@@ -1027,7 +1027,7 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
         except ValueError:
             raise HTTPException(400, "无效的 API 设置请求。") from None
         try:
-            return await run_in_threadpool(api_settings.execute, data)
+            return await run_in_threadpool(api_settings.execute, data, studio=True)
         except SettingsError as error:
             raise HTTPException(400, str(error)) from None
 
