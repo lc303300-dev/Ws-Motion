@@ -5,6 +5,7 @@ import { architectureTool } from './architecture.mjs'
 import { diagnose } from './diagnose.mjs'
 import { trayContext } from '../tray/session.mjs'
 import { allowed } from './config.mjs'
+import {withSpeed} from './speed.mjs'
 
 const files = z.array(z.string().min(1)).min(1).max(4)
   .describe('Paths under this project’s references/ folder. PNG, JPEG or WebP, up to 12 MiB each. Order is preserved.')
@@ -87,6 +88,7 @@ export function withReferences(tool, resolve = resolveHandle) {
 }
 
 const tools=[...upstream.definition.tools.map(t=>withReferences(t)), ...additions].filter(t=>allowed.includes(t.name))
+  .map(t=>withSpeed(t,process.env.WSMJ_BATCH_SPEED==='1'))
 for(const tool of tools){
   const generation=['imagine','submit_imagine','submit_architecture'].includes(tool.name)
   if(tool.risk==='destructive'||Boolean(tool.spends)!==generation||(generation&&!tool.requireConfirm))

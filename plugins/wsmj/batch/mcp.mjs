@@ -6,7 +6,7 @@ import {resolve} from 'node:path'
 export const scrub = value => String(value).replace(/https?:\/\/[^\s"']+/gi,'[link]').slice(0,700)
 export async function connect({downloadOnly=false}={}){
   const entry=resolve('upload/server.mjs')
-  const env={...process.env,...environment}
+  const env={...process.env,...environment,WSMJ_BATCH_SPEED:'1'}
   const child=spawn(process.execPath,[entry],{windowsHide:true,stdio:['pipe','pipe','ignore'],env})
   const lines=createInterface({input:child.stdout})[Symbol.asyncIterator]()
   let id=0

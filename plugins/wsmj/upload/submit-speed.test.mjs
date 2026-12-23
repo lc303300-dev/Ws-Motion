@@ -1,0 +1,20 @@
+import {test} from 'node:test'
+import assert from 'node:assert/strict'
+import {app} from './app.mjs'
+
+test('real submit handler builds V9 request through inherited context and switches once',async()=>{
+  const modes=[]
+  const config={defaultVersion:'9',defaultSpeed:'fast',refreshView:false}
+  const id='11111111-1111-4111-8111-111111111111'
+  const client={config,userId:async()=>id,request:async(url,{body})=>{
+    assert.equal(url,'/api/submit-jobs')
+    assert.match(body.prompt,/--v 9/)
+    modes.push(body.f.mode)
+    return modes.length===1?{success_jobs:[],failure_jobs:[{code:'FAST_HOURS_EXHAUSTED'}]}:{success_jobs:[{job_id:id}]}
+  }}
+  const tool=app.definition.tools.find(t=>t.name==='submit_imagine')
+  const res=await tool.handler({prompt:'concert stage',speed:'fast',confirm:true},Object.create({config,client}))
+  assert.deepEqual(modes,['fast','relax'])
+  assert.deepEqual(res.job_ids,[id])
+  assert.equal(res.speed,'relax')
+})
