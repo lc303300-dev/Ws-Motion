@@ -20,11 +20,19 @@ def _stream_has_alpha(pix_fmt: str | None, metadata: dict) -> bool:
 
 def probe_video_size(source: Path) -> tuple[int, int] | None:
     """Return the native (width, height) of the first video stream, if available."""
+    return probe_video_metadata(source)[0]
+
+
+def probe_video_metadata(source: Path) -> tuple[tuple[int, int] | None, float | None]:
+    """Read dimensions and the usable video span together, without decoding."""
     with av.open(str(source)) as container:
         stream = container.streams.video[0]
         width = stream.codec_context.width or stream.width
         height = stream.codec_context.height or stream.height
-    return (width, height) if width > 0 and height > 0 else None
+        duration = (float(stream.duration * stream.time_base) if stream.duration and stream.time_base
+                    else (container.duration or 0) / av.time_base)
+    size = (width, height) if width > 0 and height > 0 else None
+    return size, duration if duration > 0 else None
 
 
 def _has_alpha(source: Path) -> bool:

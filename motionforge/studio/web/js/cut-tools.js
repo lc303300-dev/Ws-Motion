@@ -237,6 +237,13 @@ export function cutTools({commit,pause,jump,preview,message,active,playing}){
     if(!on(magnet)||d.fx)return d.ops;
     return magneticDrag(project.spec,d.ops);
   }
-  return {update,align,guide,dragOps,stopHover};
+  return {update,align,guide,dragOps,stopHover,
+    state:()=>({selected:[...selected],tool:mode}),
+    selectKeys(keys){
+      if(keys.some(k=>!rows.has(k)))throw Error("unknown timeline key");
+      selected=new Set(keys);
+      paint();
+    }
+  };
 }
 

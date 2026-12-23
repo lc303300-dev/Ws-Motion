@@ -40,6 +40,13 @@ class EditorialTests(unittest.TestCase):
         self.assertEqual(len({x["id"] for x in rows}), 2)
         self.assertEqual(rows, source_library.inventory(self.spec.with_name("spec.v-剪辑.json")))
         self.assertEqual(editorial.evidence(ProjectStore(self.spec))["sources"], {})
+        from motionforge.studio import source_bin
+        key = rows[0]["id"]
+        source_bin.organize(self.spec, dict(op="remove", key=key))
+        self.assertEqual(len(source_bin.inventory(self.spec)["items"]), 1)
+        self.assertIn(key, source_library.files(self.spec))
+        source_bin.organize(self.spec, dict(op="restore", key=key))
+        self.assertEqual(len(source_bin.inventory(self.spec)["items"]), 2)
 
     def test_source_bin_import_organize_and_reopen(self):
         import asyncio
@@ -90,6 +97,18 @@ class EditorialTests(unittest.TestCase):
         updated, _, _, _ = compile_edits(self.doc, [dict(op="append", asset=video, sourceIn=0, sourceOut=.4)],
                                          bin_assets={video:entry})
         self.assertEqual(updated["compositions"]["main"]["layers"][-1]["assetId"], video)
+        edit(op="remove",key=video)
+        self.assertNotIn(video, {r["id"] for r in read()["items"]})
+        self.assertEqual(inventory(self.spec.with_name("spec.v-副本.json"))["removed"], [row])
+        edit(op="restore",key=video)
+        self.assertIn(row, read()["items"])
+        edit(op="remove",key=key)
+        edit(op="delete",folder="走访/场景")
+        self.assertFalse(upload(path.name,"新目录",data)["duplicate"])
+        self.assertEqual(read()["removed"], [])
+        self.assertEqual(next(r["folder"] for r in read()["items"] if r["id"]==key),"新目录")
+        with self.assertRaises(HTTPException):
+            edit(op="remove", key="../bad")
         self.assertEqual((self.spec.parent / updated["assets"][video]["src"]).read_bytes(),movie.read_bytes())
         self.assertEqual(read_spec(self.spec), self.doc)
 

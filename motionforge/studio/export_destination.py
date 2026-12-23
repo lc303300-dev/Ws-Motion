@@ -13,7 +13,7 @@ DEVICE = re.compile(r"^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\..*)
 def export_name(title, kind=None):
     name = title.strip().rstrip(". ")
     if kind:
-        suffix = "." + {"jianying": "zip", "ae": "aep"}.get(kind, kind)
+        suffix = "." + {"jianying": "zip", "premiere": "xml", "ae": "aep"}.get(kind, kind)
         if name.lower().endswith(suffix):
             name = name[:-len(suffix)].rstrip(". ")
         if not name or name.startswith(".") or INVALID.search(name) or DEVICE.fullmatch(name):

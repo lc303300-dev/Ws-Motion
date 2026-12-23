@@ -95,7 +95,7 @@ class PreviewGpuApiTests(unittest.TestCase):
             },
             "assets": {
                 "card-img": {"type": "image", "src": "assets/card.png"},
-                "bg-vid": {"type": "video", "src": "assets/bg.mp4", "fps": 10, "duration": 0.4},
+                "bg-vid": {"type": "video", "src": "assets/bg.mp4", "fps": 10},
                 "alpha-vid": {"type": "video", "src": "assets/stroke.mov", "fps": 10, "duration": 0.3},
             },
             "compositions": {
@@ -195,6 +195,8 @@ class PreviewGpuApiTests(unittest.TestCase):
         vid = project_data["assets"]["bg-vid"]
         self.assertIn("proxyUrl", vid)
         self.assertEqual((vid["width"], vid["height"]), (160, 90))
+        self.assertAlmostEqual(vid["duration"], 0.4)
+        self.assertIsNone(project_data["spec"]["assets"]["bg-vid"].get("duration"))
 
         with urllib.request.urlopen(f"{base}{vid['proxyUrl']}", timeout=5) as resp:
             self.assertEqual(resp.status, 200)

@@ -19,7 +19,7 @@ from motionforge.export.ffmpeg_pipe import _stream_frames, render_project
 from motionforge.export.verify import verify
 from motionforge.renderer.skia_engine import Renderer
 from motionforge.schema.project import load_project
-from motionforge.studio.server import Export, create_app, export_canvas
+from motionforge.studio.server import Export, Patch, create_app, export_canvas
 
 
 def _write_png(path: Path, width: int = 200, height: int = 120):
@@ -151,6 +151,45 @@ class ExportPerfTests(unittest.TestCase):
         self.assertEqual(api["/api/exports"]()["exports"][0]["path"], str(result))
         self.assertTrue(result.with_suffix(".verify.json").is_file())
 
+    def test_originals_native_grades_and_pr(self):
+        import importlib.util
+        import xml.etree.ElementTree as ET
+        from motionforge.export.premiere import export_xml
+        size = dict(width=160,height=90)
+        shot = dict(type="video",assetId="clip",fit="cover",**size)
+        lut = "assets/color.cube"
+        (self.root/lut).write_text("LUT_3D_SIZE 2\n"+"1 0 0\n"*8,encoding="utf-8")
+        spec = self._write_spec({
+            "schemaVersion":"1.0", "meta":dict(title="Native", designCanvas=size,renderCanvas=size,fps=10,duration=.4),
+            "assets":{"clip":dict(type="video",src="assets/clip.mp4")},
+            "compositions":{"main":dict(**size,duration=.4,layers=[
+                dict(shot,id="a",mediaStart=.1,out=.2,playbackRate=.5,grade=dict(inputLut=lut,contrast=30)),
+                dict(shot,id="b",mediaStart=.2,out=.4,grade=dict(inputLut=lut,enabled=False),**{"in":.2})])}})
+        project = load_project(spec)
+        target = self.root/"edit.xml"
+        export_xml(spec, project, target, lambda:None,lambda:None)
+        tree = ET.parse(target)
+        self.assertEqual(len(tree.findall(".//pathurl")),1)
+        self.assertEqual(tree.findtext(".//effect[effectid='timeremap']/parameter[parameterid='speed']/value"),"50.0")
+        if not importlib.util.find_spec("pyJianYingDraft"):
+            self.skipTest("optional Jianying dependency")
+        from motionforge.export.jianying import create_draft
+        result = create_draft(spec,delivery=self.root/"out")
+        folder = Path(result["folder"])
+        data = json.loads((folder/"draft_content.json").read_text(encoding="utf-8"))
+        a,b = data["tracks"][0]["segments"]
+        self.assertEqual(a["material_id"],b["material_id"])
+        self.assertEqual(a["source_timerange"],dict(start=100000,duration=100000))
+        self.assertEqual(a["target_timerange"]["duration"],200000)
+        self.assertEqual(a["speed"],.5)
+        self.assertTrue(a["enable_adjust"] and a["enable_lut"])
+        self.assertFalse(b["enable_adjust"] or b["enable_lut"])
+        effects = {e["type"]:e for e in data["materials"]["effects"] if e["id"] in a["extra_material_refs"]}
+        self.assertEqual(effects["contrast"]["value"],.3)
+        self.assertIn("color.cube",effects["lut"]["path"])
+        meta = json.loads((folder/"draft_meta_info.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(meta["draft_materials"][0]["value"]),1)
+
     def test_portable_draft_uses_snapshot_and_relative_media(self):
         import importlib.util
         import zipfile
@@ -167,7 +206,13 @@ class ExportPerfTests(unittest.TestCase):
         })
         app = create_app(spec, tasks=self.root)
         api = {r.path: r.endpoint for r in app.routes if hasattr(r, "endpoint")}
-        job = api["/api/export"](Export(format="jianying", neural=False, outputName="交接包"))
+        from fastapi import HTTPException
+        for kind in ("jianying", "premiere"):
+            with self.assertRaises(HTTPException) as error:
+                api["/api/export"](Export(format=kind, neural=False))
+            self.assertEqual(error.exception.status_code, 422)
+        api["/api/spec/patch"](Patch(revision=0,operations=[dict(op="add",path="/adjustments/0/enabled",value=False)]))
+        job = api["/api/export"](Export(format="jianying", outputName="交接包"))
         for _ in range(300):
             state = api["/api/export/{job_id}"](job["jobId"])
             if state["status"] in ("done", "failed"):
@@ -176,7 +221,7 @@ class ExportPerfTests(unittest.TestCase):
         self.assertEqual(state["status"], "done", state)
         self.assertEqual(state["render"]["neuralShots"], 0)
         self.assertEqual(Path(state["render"]["output"]).name, "交接包.zip")
-        self.assertTrue(load_project(spec).adjustments[0].enabled)
+        self.assertFalse(load_project(spec).adjustments[0].enabled)
         self.assertTrue(any(e["format"] == "jianying" for e in api["/api/exports"]()["exports"]))
         with zipfile.ZipFile(state["render"]["output"]) as z:
             name = next(n for n in z.namelist() if n.endswith("/draft_content.json"))

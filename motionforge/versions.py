@@ -72,8 +72,15 @@ def versions(main):
 
 
 def version_entries(base, main):
-    return [{"id": version_key(base, name), "name": name or "主版本", "path": str(path)}
-            for name, path in versions(main)]
+    entries = []
+    for name, path in versions(main):
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            mtime = None
+        entries.append({"id": version_key(base, name), "name": name or "主版本",
+                        "path": str(path), "mtime": mtime})
+    return entries
 
 
 def create_version(source, name, *, document=None):

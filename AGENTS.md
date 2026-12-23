@@ -8,6 +8,8 @@
 
 ## Token 极简与 Agent 优先
 
+- **Studio 主要服务于 Agent**。默认通过 MCP、CLI 和本地 API 读取状态、执行操作和验收，优先用无浏览器回归测试。开发新功能时同步提供 Agent 可调用的入口。避免通过截图、鼠标点击或模拟拖拽操作 Studio。仅在用户明确要求，或必须核验界面特有的交互且无法通过接口或测试验证时，才做最小范围的界面检查。
+
 - **严禁整文件读取大型 `spec.json`**：先用 `handoff`、离线 `python -m motionforge spec <工程> --summary`，或 `wsmotion_cut` 的 `{"action":"inspect","summary":true}` 获取分组与轨道大纲；再按 `target:{group,track,type,range,at,search}`、`fields:[...]` 或 `limit/offset` 精查目标片段。
 - **增量编辑与统一入口**：按稳定 ID 试算（`dryRun:true`）并提交，批量平移优先用 `shift`，通过同一 Studio 历史撤销/重做。新增剪辑操作同步维护 `python -m motionforge cut`、`wsmotion_cut`、参数说明和无浏览器回归。试听、独奏、分屏与视图设置不应改写成片。
 - **低成本验帧**：用 `contact-sheet`（局部修改传 `--start`/`--end` 窗口，默认长边上限 `1536` px）出拼图后 `read_file` 看图，严禁常规制片开浏览器。

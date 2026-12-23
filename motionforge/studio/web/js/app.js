@@ -2,9 +2,9 @@ import { ViewportSocket, api, projectId } from "./ws.js?v=9";
 import { reviewMode } from "./review.js?v=1";
 import { Gizmo, inverseVector } from "./gizmo.js?v=2";
 import { alignDelta, canMove, canvasBox, references } from "./alignment.js";
-import { Timeline } from "./timeline.js?v=18";
+import { Timeline } from "./timeline.js?v=19";
 import { motionNeural } from "./motion-neural.js";
-import { cutDesk, cutting } from "./cut.js?v=8";
+import { cutDesk, cutting } from "./cut.js?v=9";
 import { editedValue, inspector, transformAt, transformPatch } from "./inspector.js?v=6";
 import { RAMPlayer } from "./ram_player.js?v=4";
 import { GPUPlayer, precisionReason } from "./gpu_player.js?v=13";
@@ -12,6 +12,7 @@ import { audition } from "./cut-tracks.js";
 import { view as cutView, choice } from "./cut-view.js";
 import { SourceInspector } from "./media.js?v=5";
 import { confirmDelete } from "./confirm.js";
+import { versionTime } from "./version-time.js";
 
 const $ = id => document.getElementById(id);
 const stage = $("stage"), canvas = $("preview"), ctx = canvas.getContext("2d");
@@ -36,7 +37,7 @@ function activeQuality(){
 }
 let selectedAudio = null, comparisonTime = null;
 let settle, previewTimer, seekTimer, lastPreview = 0, editing, lastSeek = 0, socket;
-let chain = Promise.resolve();
+let chain = Promise.resolve(), saving = 0, navigating = false;
 let cachedRanges = [];
 const precache = { timer: null, requestId: null, startFrame: 0 };
 // Only settled Skia seeks own these bitmaps. Playback and temporary patches
@@ -264,7 +265,9 @@ const connectViewport = () => new ViewportSocket({
       bitmap.close();
     } catch (error) { status(error.message, true); }
   },
-  reload: ({ revision }) => {
+  reload: async ({ revision }) => {
+    // Our own save may notify the socket before its HTTP response arrives.
+    await chain;
     if (project && revision !== project.revision) void load("已同步外部修改");
   },
   done: message => {
@@ -785,6 +788,7 @@ async function load(message = "已保存") {
 }
 
 function queueEdit(request, { selection, rethrow = false, message = "已保存" } = {}) {
+  saving++;
   const pending = chain.then(async () => {
     status("正在保存…");
     try {
@@ -801,7 +805,7 @@ function queueEdit(request, { selection, rethrow = false, message = "已保存" 
       if (rethrow) throw error;
     }
   });
-  chain = pending.catch(() => {});
+  chain = pending.catch(() => {}).finally(() => saving--);
   return pending;
 }
 
@@ -1027,6 +1031,7 @@ async function openVersion(id, replace = false) {
   const view = timeline.audioOnly ? "view-audio" : timeline.cut ? "view-cut" : "view-layers";
   const url = "/?" + new URLSearchParams({ project: id, t: comparisonTime ?? time, view, zoom: timeline.zoom,
     ...(cutting ? {mode: "cut"} : {}) });
+  navigating = true;
   if (replace) location.replace(url);
   else location.assign(url);
 }
@@ -1042,6 +1047,21 @@ async function removeVersion(item) {
   }, loadVersions);
 }
 
+function versionLabel(item) {
+  const label = document.createElement("span");
+  label.className = "version-label";
+  label.append(item.name);
+  const stamp = versionTime(item);
+  if (stamp) {
+    const time = document.createElement("time");
+    time.dateTime = new Date(item.mtime * 1000).toISOString();
+    time.title = "最后更新 · 本地时间";
+    time.textContent = stamp;
+    label.append(time);
+  }
+  return label;
+}
+
 function versionRow(item) {
   const row = document.createElement("div");
   row.className = "version-row";
@@ -1055,7 +1075,7 @@ function versionRow(item) {
     tags.push("当前版本");
   }
   if (item.archived) tags.push("已归档");
-  open.append(item.name);
+  open.append(versionLabel(item));
   if (tags.length) {
     const note = document.createElement("small");
     note.textContent = tags.join(" · ");
@@ -1085,7 +1105,7 @@ function deletedVersions(items, expanded) {
     const row = document.createElement("div"), label = document.createElement("span");
     row.className = "version-row";
     label.className = "version-removed";
-    label.textContent = item.name;
+    label.append(versionLabel(item));
     const restore = document.createElement("button");
     restore.type = "button";
     restore.className = "quiet version-restore";
@@ -1112,6 +1132,8 @@ async function loadVersions() {
   const request = ++versionRequest;
   const list = $("version-list");
   try {
+    await chain;
+    if (!manager.open || request !== versionRequest) return;
     const data = await api("versions");
     if (!manager.open || request !== versionRequest) return;
     $("version-count").textContent = data.versions.length;
@@ -1153,4 +1175,56 @@ versionForm.onsubmit = async event => {
     versionsDialog.oncancel = null;
   }
 };
+import { connectAgent } from "./agent.js";
+let pointerDown = false;
+addEventListener("pointerdown", () => pointerDown = true, true);
+for (const name of ["pointerup","pointercancel","blur"])
+  addEventListener(name, () => pointerDown = false, true);
+
+connectAgent(() => {
+  if (!ready || !project) return null;
+  const {projectId, revision, fingerprint} = project;
+  const fps = project.spec.meta.fps;
+  const {editing, ...details} = desk?.agent.state() ?? {
+    selected:selectedAudio != null ? ["audio:"+selectedAudio] : selected ? ["layer:"+selected] : [],
+    tool:"select", panel:"motion"
+  };
+  const focus = document.activeElement;
+  const busy = !!(review.active || editing || saving || navigating || pointerDown || gizmo.drag || timeline.drag ||
+    document.querySelector("dialog[open]") || focus?.isContentEditable ||
+    focus?.matches("textarea,select,input:not([type=button]):not([type=checkbox])"));
+  return {projectId, revision, fingerprint, mode:cutting?"cut":"motion", fps,
+    frame:Math.round(time*fps), zoom:timeline.zoom, playing:!!(gpu.session || ram.session),
+    focused:document.hasFocus(), busy, ...details};
+}, async ({op,value}) => {
+  const {duration,fps} = project.spec.meta;
+  switch (op) {
+    case "verify": break;
+    case "seek":
+      if (value < 0 || value >= Math.ceil(duration*fps)) throw Error("frame outside timeline");
+      timeline.callbacks.seek(value/fps,true);
+      break;
+    case "panel":
+    case "select":
+      if (!desk) throw Error("cut mode required");
+      desk.agent[op](value);
+      break;
+    case "zoom": timeline.setZoom(value); break;
+    case "pause": stop(); break;
+    case "play":
+      if (!gpu.session && !ram.session) startPlayback(time);
+      for (let i=0; i<60; ++i) {
+        const session = gpu.session || ram.session;
+        if (!session) throw Error("playback failed or ended");
+        if (session.clockStart != null) return;
+        await new Promise(done => setTimeout(done,50));
+      }
+      throw Error("playback not confirmed");
+    case "refresh":
+      if (ram.session || gpu.session) stop();
+      hydrate(await api("project"), "已同步外部修改");
+      break;
+    default: throw Error("unsupported command");
+  }
+});
 void load();

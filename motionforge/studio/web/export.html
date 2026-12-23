@@ -36,8 +36,10 @@
             <button type="button" id="reset-folder" class="quiet" hidden>恢复默认位置</button>
           </div>
           <label for="format">导出格式</label>
-          <select id="format"><option value="mp4">MP4</option><option value="mov">MOV（透明）</option><option value="aep">AEP</option><option value="jianying">导出至剪映 · 工程 ZIP</option></select>
-          <p data-export-for="jianying" class="minor" hidden>跟随项目画布和帧率。包含选用镜头、分轨音频、可编辑对白字幕和素材重连工具。调色、变速及开启的增强写入镜头，图文转为分组图片。</p>
+          <select id="format"><option value="mp4">MP4</option><option value="mov">MOV（透明）</option><option value="aep">AEP</option><option value="jianying">剪映 · 原片工程 ZIP</option><option value="premiere">Premiere Pro · XML</option></select>
+          <p id="native-block" class="minor" hidden>神经增强已开启。请先回到时间线关闭所有神经增强图层，再导出剪映或 Pr 工程。</p>
+          <p data-export-for="jianying" class="minor" hidden>打包完整原片，每个源文件仅保存一次。保留剪点、恒定变速、片段调节、字幕和分轨音频。LUT 随包提供，图文转为分组静帧。请预留足够的磁盘空间。</p>
+          <p data-export-for="premiere" class="minor" hidden>通过 XML 引用本机原片和音频，保留剪点、恒定变速和分轨音频。字幕和调色清单另存，需在 Pr 内复核速度与调色。</p>
           <label for="resolution">分辨率</label>
           <select id="resolution"><option value="native">项目分辨率</option><option value="720">720p（短边）</option><option value="1080">1080p（短边）</option><option value="1440">2K（短边 1440）</option><option value="2160">4K（短边 2160）</option></select>
           <label for="export-fps">帧率</label>

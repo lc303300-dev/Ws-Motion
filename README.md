@@ -148,7 +148,7 @@ Windows x64 上安装 Chrome，更新 WsMotion 并重启 Studio Lite，在「设
 
 ## 本地 CLI
 
-实拍访谈见 [脚本核对、剪辑、调色和剪映交接](knowledge/guides/interview-edit.md)。`python -m motionforge interview <spec>` 检查脚本关键词和时间线。加 `--jianying` 生成本地草稿，需安装可选依赖 `jianying`。默认由 Agent 先调色、按需增强，单主轨逐镜交接最终画面，图文、原生字幕、分组对白和配乐独立。仅明确要求双轨比较时加 `--neural-layer 70`。
+实拍访谈见 [脚本核对、剪辑、调色和剪映交接](knowledge/guides/interview-edit.md)。`python -m motionforge interview <spec>` 检查脚本关键词和时间线。加 `--jianying` 生成本地链接草稿，需安装可选依赖 `jianying`。原片剪辑台支持完整原片引用、恒定变速和片段调色。Studio 可以打包剪映原片 ZIP，或导出供 Pr 导入的 XML。两者都要求先在时间线上关闭神经增强。
 
 从仓库内的黄金样例规范复建含图片、视频和音频的验收工程。生成与导出前，用 `Get-Command ffmpeg,ffprobe` 确认两个程序都在客户端使用的 `PATH` 上。黄金样例的中文字族为微软雅黑（Microsoft YaHei），回退字族为 Noto Sans SC。
 

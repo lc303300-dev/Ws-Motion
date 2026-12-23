@@ -292,6 +292,9 @@ class SourceInk(Model):
 
 
 class ClipGrade(Model):
+    inputLut: Source | None = None
+    inputAmount: Unit = 1
+    enabled: bool = True
     exposure: float = Field(default=0, ge=-3, le=3)
     contrast: float = Field(default=0, ge=-100, le=100)
     saturation: float = Field(default=0, ge=-100, le=100)

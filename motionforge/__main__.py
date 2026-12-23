@@ -319,6 +319,9 @@ def edit_command(args):
             resolve_asset(path.parent, asset.src)
             if asset.inputLut:
                 read_cube(*cube_path(path.parent, asset.inputLut))
+    for layer in checked.compositions["main"].layers:
+        if layer.grade and layer.grade.inputLut:
+            read_cube(*cube_path(path.parent, layer.grade.inputLut))
     for item in updated.get("adjustments", []):
         if item.get("lut"):
             read_cube(*cube_path(path.parent, item["lut"]))
@@ -497,6 +500,9 @@ def validate_project(location: Path):
     from motionforge.schema.project import resolve_asset
 
     from motionforge.core.cut_color import original, read_cube, cube_path
+    for layer in project.compositions["main"].layers:
+        if layer.grade and layer.grade.inputLut:
+            read_cube(*cube_path(path.parent, layer.grade.inputLut))
     for fx in project.adjustments:
         if fx.lut:
             read_cube(*cube_path(path.parent, fx.lut))
@@ -1260,7 +1266,7 @@ def parser():
     frames_cli.add_argument("--columns", type=int, default=4)
     frames_cli.add_argument("--max-edge", type=int, default=1536, help="Cap sheet longest edge in px; 0 disables")
     frames_cli.set_defaults(handler=frames_command)
-    cut = commands.add_parser("cut", help="Agent timeline inspection, edits, monitoring and undo without a browser")
+    cut = commands.add_parser("cut", help="Agent timeline, live sessions/control, versions and review. Use describe for JSON actions")
     cut.add_argument("project", help="Task, explicit version ID or spec path")
     cut.add_argument("--port", type=int, default=8765)
     cut.add_argument("--at", type=float, help="Inspect a timeline position in seconds")
@@ -1272,7 +1278,7 @@ def parser():
     interview.add_argument("project", type=Path)
     interview.add_argument("--review", type=Path, help="Script checklist (default: 02-work/interview.json)")
     interview.add_argument("--jianying", action="store_true",
-                           help="Stage finished shots on one picture track, with separate graphics, captions and audio")
+                           help="Stage linked originals with editable trims, constant speeds, clip grades, captions and audio")
     interview.add_argument("--neural-layer", type=float, metavar="PERCENT",
                             help="Experimental A/B only: split graded and neural plates into tracks, with 0-100 opacity")
     interview.add_argument("--install-new", type=Path, metavar="LIBRARY",

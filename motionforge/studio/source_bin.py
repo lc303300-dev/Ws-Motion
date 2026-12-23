@@ -80,7 +80,9 @@ def inventory(spec):
         row["folder"] = data["locations"].get(key, "")
         if key in data["imports"]:
             row["src"] = f"assets/bin/{key}/{row['name']}"
-    return dict(folders=data["folders"], items=rows)
+    removed = set(data.get("removed", []))
+    return dict(folders=data["folders"], items=[r for r in rows if r["id"] not in removed],
+                removed=[r for r in rows if r["id"] in removed])
 
 
 def organize(spec, command):
@@ -92,11 +94,20 @@ def organize(spec, command):
         source = check_folder(command.get("folder", ""))
         if source and source not in folders:
             raise ValueError("文件夹已变更，请刷新")
-        if op == "move":
+        removed = set(data.get("removed", []))
+        if op in ("move", "remove", "restore"):
             key = command.get("key")
             if not isinstance(key, str) or key not in library.files(spec):
                 raise ValueError("素材不存在")
-            locations[key] = source
+            if op == "remove":
+                removed.add(key)
+            elif op == "restore":
+                removed.discard(key)
+            elif key in removed:
+                raise ValueError("素材已移除，请先恢复")
+            else:
+                locations[key] = source
+            data["removed"] = sorted(removed)
         elif op == "create":
             target = "/".join(filter(None, [source, part(command.get("name"))]))
             check_folder(target)
@@ -106,8 +117,9 @@ def organize(spec, command):
         elif source and op in ("rename", "delete"):
             inside = lambda path: path == source or path.startswith(source + "/")
             if op == "delete":
-                if any(inside(p) for p in locations.values()) or any(inside(p) and p != source for p in folders):
+                if any(inside(p) for k,p in locations.items() if k not in removed) or any(inside(p) and p != source for p in folders):
                     raise ValueError("只能删除空文件夹")
+                data["locations"] = {k:p for k,p in locations.items() if not inside(p)}
                 folders.remove(source)
             else:
                 target = source.rpartition("/")[0] + ("/" if "/" in source else "") + part(command.get("name"))
@@ -135,7 +147,13 @@ def commit(spec, temp, key, name, kind, folder):
     with _lock:
         data = read(spec)
         if key in data["imports"] and asset_path(spec, key, name).is_file():
-            return dict(id=key, duplicate=True, folder=data["locations"].get(key, ""))
+            if key not in data.get("removed", []):
+                return dict(id=key, duplicate=True, folder=data["locations"].get(key, ""))
+            data["removed"].remove(key)
+            data["folders"] = sorted(set(data["folders"]).union(parents(folder)))
+            data["locations"][key] = folder
+            atomic_json(manifest(spec), data)
+            return dict(id=key, duplicate=False, folder=folder)
         path = asset_path(spec, key, name)
         path.parent.mkdir(parents=True, exist_ok=True)
         if path.exists():

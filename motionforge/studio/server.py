@@ -3,7 +3,6 @@
 import asyncio
 import base64
 import gc
-import hashlib
 import importlib
 import io
 import json
@@ -25,6 +24,7 @@ from uuid import uuid4
 
 import skia
 from PIL import Image
+from motionforge.studio.build_id import LOADED, studio_signature
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
@@ -41,7 +41,7 @@ if not hasattr(_media_video, "generate_alpha_web_proxy"):
 generate_alpha_web_proxy = _media_video.generate_alpha_web_proxy
 generate_proxy = _media_video.generate_proxy
 needs_web_proxy = _media_video.needs_web_proxy
-probe_video_size = _media_video.probe_video_size
+probe_video_metadata = _media_video.probe_video_metadata
 from motionforge.core.render_plan import continuous_plate
 from motionforge.export.ffmpeg_pipe import frame_count, render_project
 from motionforge.export.verify import verify
@@ -123,6 +123,16 @@ class Revision(BaseModel):
     revision: int | None = None
 
 
+class SelectionContext(BaseModel):
+    sessionId: str
+    seq: int
+    key: str
+    revision: int
+    fingerprint: str
+    dryRun: bool
+    previewId: str | None = None
+
+
 class Patch(Revision):
     operations: list[dict] = Field(max_length=128)
 
@@ -130,7 +140,7 @@ class Patch(Revision):
 class Export(Revision):
     outputName: str | None = Field(default=None, max_length=160)
     outputDirectory: str | None = None
-    format: Literal["mp4", "mov", "aep", "ae", "jianying"]
+    format: Literal["mp4", "mov", "aep", "ae", "jianying", "premiere"]
     neural: bool | None = None
     resolution: Literal["native", "720", "1080", "1440", "2160"] = "native"
     fps: float | None = Field(default=None, ge=1, le=240)
@@ -165,6 +175,7 @@ class DeleteExport(BaseModel):
 
 class NewVersion(Revision):
     name: str
+    fingerprint: str | None = None
 
 
 class VersionTarget(BaseModel):
@@ -213,7 +224,7 @@ def list_exports(spec: Path):
                         n.endswith("/draft_content.json") for n in archive.namelist())
             except (OSError, zipfile.BadZipFile):
                 continue
-        if suffix not in {".mp4", ".mov"} and not draft:
+        if suffix not in {".mp4", ".mov", ".xml"} and not draft:
             continue
         try:
             stat = file.stat()
@@ -223,7 +234,7 @@ def list_exports(spec: Path):
             "relPath": file.relative_to(deliver).as_posix(),
             "path": str(file),
             "name": file.name,
-            "format": "jianying" if draft else suffix.lstrip("."),
+            "format": "jianying" if draft else "premiere" if suffix == ".xml" else suffix.lstrip("."),
             "mtime": stat.st_mtime,
             "size": stat.st_size,
         })
@@ -338,7 +349,7 @@ class StudioProject:
         self.bake_renderer = None
         self.bake_cache = OrderedDict()
         self.bake_bytes = 0
-        self.video_sizes = {}
+        self.video_metadata = {}
         self.verified_movies = {}
 
     def close_bake(self):
@@ -666,26 +677,11 @@ class Viewport:
         return metadata, binary
 
 
-def studio_signature():
-    package = Path(__file__).resolve().parents[1]
-    digest = hashlib.sha256()
-    digest.update((package / "versions.py").read_bytes())
-    for folder in ("studio", "renderer", "schema", "export", "core", "grading"):
-        root = package / folder
-        if not root.is_dir():
-            continue
-        for file in sorted(root.rglob("*")):
-            if file.is_file() and file.suffix in {".py", ".js", ".html", ".css"}:
-                stat = file.stat()
-                digest.update(f"{file.relative_to(package)}:{stat.st_mtime_ns}:{stat.st_size}\n".encode("utf-8"))
-    return digest.hexdigest()[:16]
-
-
 def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
     tasks = tasks.resolve()
     if regression_fixture_id(path, tasks):
         raise ValueError("仓库验收样例仅供回归测试，不能在 Studio 中打开。")
-    signature = studio_signature()
+    signature = LOADED
     initial = StudioProject(path)
     suffix = version_name(initial.store.path)
     main = initial.store.path.with_name("spec.json") if suffix else initial.store.path
@@ -809,12 +805,14 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
             entry = {"url": f"/media/{quote(name, safe='')}{query}", **asset.model_dump()}
             if asset.type == "video":
                 entry["proxyUrl"] = f"/media-proxy/{quote(name, safe='')}{query}"
-                if asset.src not in item.video_sizes:
+                if asset.src not in item.video_metadata:
                     try:
-                        item.video_sizes[asset.src] = probe_video_size(resolve_asset(item.root, asset.src))
+                        item.video_metadata[asset.src] = probe_video_metadata(resolve_asset(item.root, asset.src))
                     except Exception:
-                        item.video_sizes[asset.src] = None
-                size = item.video_sizes[asset.src]
+                        item.video_metadata[asset.src] = (None, None)
+                size, duration = item.video_metadata[asset.src]
+                if asset.duration is None:
+                    entry["duration"] = duration
                 if size is not None:
                     entry["width"], entry["height"] = size
             metadata[name] = entry
@@ -877,6 +875,12 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                 if job is None or job["status"] == "cancelled":
                     return
                 job.update(status="rendering", _started=time.monotonic())
+            if kind == "premiere":
+                from motionforge.export.premiere import export_xml
+                target = next_output(folder, name or "Premiere", ".xml")
+                result = export_xml(item.store.path, project, target, check_cancel, begin_publish)
+                stage(job_id, status="done", progress=1, render=result, verification={"pass": True, "kind": "xml"})
+                return
             if kind == "jianying":
                 from motionforge.export.jianying_zip import export_zip
                 target = next_output(folder, name, ".zip") if name else None
@@ -1033,7 +1037,7 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
 
     @app.get("/api/health")
     def health():
-        return {"service": "motionforge-studio", "pid": os.getpid(), "signature": signature,
+        return {"service": "motionforge-studio", "pid": os.getpid(), "signature": signature, "diskSignature": studio_signature(),
                 "tasksRoot": str(tasks), "initialSpec": str(initial.store.path), "isolatedDesktop": is_isolated_desktop(),
                 "hasConsole": has_console(), "foreground": is_foreground_terminal(), "canRestart": restart is not None,
                 "pythonExecutable": sys.executable,
@@ -1298,6 +1302,8 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
         try:
             with item.store.lock:
                 item.store._check(body.revision)
+                if body.fingerprint is not None and body.fingerprint != review.fingerprint(item.store.document):
+                    raise Conflict("document changed")
                 library.check_name(base, body.name)
                 create_version(item.store.path, body.name, document=item.store.document)
         except (Conflict, FileExistsError) as error:
@@ -1305,6 +1311,30 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
         except (OSError, ValueError) as error:
             raise HTTPException(422, str(error)) from error
         return {"id": version_key(base, body.name), "name": body.name}
+
+    from .sessions import install
+    guard_selection = install(app, workspace)
+
+    @app.post("/api/agent/patch")
+    async def selected_patch(project: str, context: SelectionContext, patch: Patch):
+        item = workspace(project)
+        result = await guard_selection(project, context.model_dump(), patch.operations)
+        if result:
+            return result
+
+        def commit():
+            with item.store.lock:
+                item.store._check(context.revision)
+                if review.fingerprint(item.store.document) != context.fingerprint:
+                    raise Conflict("document changed")
+                item.store.edit(patch.operations, context.revision)
+            return state(item, project)
+        try:
+            return await asyncio.to_thread(commit)
+        except Conflict as error:
+            raise HTTPException(409, str(error)) from error
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
 
     @app.post("/api/spec/patch")
     def edit(body: Patch, project: str | None = None):
@@ -1412,8 +1442,11 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                 export_name(document.meta.title) if body.outputDirectory else None)
         except (ValueError, OSError) as error:
             raise HTTPException(422, str(error)) from error
-        if kind == "jianying" and (body.fps is not None or body.resolution != "native"):
-            raise HTTPException(422, "剪映工程跟随项目画布和帧率")
+        if kind in ("jianying", "premiere"):
+            if body.fps is not None or body.resolution != "native":
+                raise HTTPException(422, "剪映和 Pr 工程跟随项目画布和帧率")
+            if body.neural or any(f.kind=="neural" and f.enabled for f in document.adjustments):
+                raise HTTPException(422, "请先在时间线上关闭神经增强，再导出剪映或 Pr 工程")
         if body.neural is not None and kind != "aep":
             document = document.model_copy(deep=True)
             for fx in document.adjustments:

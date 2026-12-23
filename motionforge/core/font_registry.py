@@ -175,6 +175,7 @@ class FontRegistry:
         self.entries = {name.casefold(): entry for name, entry in entries.items()}
         self.directory = directory
         self.selections = {}
+        self.font_sources = {}
 
     def lookup(self, name: str) -> Face | None:
         entry = self.entries.get(name.casefold())
@@ -194,26 +195,32 @@ class FontRegistry:
         primary = self.lookup(entry.aePostScriptName or entry.family)
         return primary or self.lookup(entry.family)
 
-    def selection(self, font_id: str, text: str, prefer_full: bool = False):
-        key = font_id, text, prefer_full
-        if key in self.selections:
-            return self.selections[key]
+    def _sources(self, font_id):
+        # Resolve paths once per font in this project snapshot, not once per subtitle.
+        if font_id in self.font_sources:
+            return self.font_sources[font_id]
         entry = self.project.fonts[font_id]
-        wanted = {ord(char) for char in text if is_drawable(char)}
         full = self.full_face(entry)
         subset = Face(resolve_asset(self.root, entry.subsetFile), 0) if entry.subsetFile else None
-        subset_missing = wanted - font_info(subset)[0] if subset else set()
-        use_full = bool(full and (prefer_full or subset_missing or subset is None))
-        first = full if use_full else subset
         fallback_names = (
             ("Noto Sans SC", "PingFang SC", "Hiragino Sans GB", "Songti SC", "STHeiti", "Arial Unicode MS", "Arial", "Helvetica")
             if sys.platform == "darwin"
             else ("Noto Sans SC", "Microsoft YaHei", "SimSun", "Arial")
         )
-        faces = list(dict.fromkeys(candidate for candidate in (
-            first, *(self.lookup(name) for name in entry.fallbacks),
-            *(self.lookup(name) for name in fallback_names),
-        ) if candidate))
+        fallbacks = tuple(self.lookup(name) for name in (*entry.fallbacks, *fallback_names))
+        self.font_sources[font_id] = full, subset, fallbacks
+        return self.font_sources[font_id]
+
+    def selection(self, font_id: str, text: str, prefer_full: bool = False):
+        key = font_id, text, prefer_full
+        if key in self.selections:
+            return self.selections[key]
+        wanted = {ord(char) for char in text if is_drawable(char)}
+        full, subset, fallbacks = self._sources(font_id)
+        subset_missing = wanted - font_info(subset)[0] if subset else set()
+        use_full = bool(full and (prefer_full or subset_missing or subset is None))
+        first = full if use_full else subset
+        faces = list(dict.fromkeys(candidate for candidate in (first, *fallbacks) if candidate))
         if not faces:
             raise ValueError(f"fonts.{font_id}: no usable local font for {entry.family}")
         covered = set()

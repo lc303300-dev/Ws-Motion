@@ -35,7 +35,7 @@ function status(text, error = false) {
   $("notice").dataset.error = String(error);
 }
 function savedExportOptions(format) {
-  if (format === "jianying") return { resolution: "native" };
+  if (["jianying","premiere"].includes(format)) return { resolution: "native" };
   const saved = exportPreferences[format] || {};
   const resolution = Array.from($("resolution").options).some(option => option.value === saved.resolution)
     ? saved.resolution : "native";
@@ -57,13 +57,13 @@ function loadExportOptions() {
   const format = exportFormat.value;
   const options = savedExportOptions(format);
   const bitrate = $("export-bitrate"), engine = $("export-engine");
-  const draft = format === "jianying";
-  $("export-options-title").textContent = draft ? "剪映工程" : `${format.toUpperCase()} 导出设置`;
-  $("export").textContent = draft ? "打包剪映工程" : "开始导出";
+  const draft = ["jianying","premiere"].includes(format);
+  $("export-options-title").textContent = format==="jianying" ? "剪映工程" : `${format.toUpperCase()} 导出设置`;
+  $("export").textContent = format==="jianying" ? "打包剪映工程" : "开始导出";
   for (const id of ["resolution", "export-fps"]) {
     $(id).hidden = document.querySelector(`label[for="${id}"]`).hidden = draft;
   }
-  $("neural-options").hidden = format === "aep";
+  $("neural-options").hidden = draft || format === "aep";
   for (const field of exportOptions.querySelectorAll("[data-export-for]")) field.hidden = field.dataset.exportFor !== format;
   $("resolution").value = options.resolution;
   $("export-fps").value = options.fps ?? "native";
@@ -225,7 +225,7 @@ function showExportJob(info) {
       return false;
     }
     const baked = info.render?.bakedLayers?.length;
-    const result = info.verification?.kind === "draft" ? `剪映包已校验 · ${info.render.shots} 镜 · ${info.render.neuralShots} 镜增强 · ` : info.verification?.kind === "structure"
+    const result = info.verification?.kind === "draft" ? `剪映包已校验 · ${info.render.shots} 镜 · ` : info.verification?.kind === "xml" ? "Pr XML 结构已校验 · " : info.verification?.kind === "structure"
       ? (baked ? `AEP 已导出 · ${baked} 个图层已转换为 PNG 序列 · ` : "AEP 已导出 · 结构校验通过 · ")
       : info.status === "done" ? "质检通过 · " : "质检发现差异 · ";
     const notice = info.warning && info.render?.aep ? `AE 工程已导出 · 对帧未通过 · ${info.warning} · `
@@ -243,7 +243,7 @@ function showExportJob(info) {
   const publishing = info.status === "publishing";
   const message = cancelling ? "正在取消导出…" : publishing ? "正在保存导出文件…"
     : info.format === "jianying" && phase === "rendering" && !info.total ? "正在准备镜头…"
-    : info.format === "jianying" && phase === "rendering" ? `逐镜处理 ${info.completed + 1}/${info.total} · ${percent}%`
+    : info.format === "jianying" && phase === "rendering" ? `正在打包原片 · ${percent}%`
     : info.format === "jianying" && phase === "finalizing" ? "正在打包剪映工程…"
     : `${exportLabels[phase] || phase} · ${percent}%`;
   if (exportMessage.textContent !== message) exportMessage.textContent = message;
@@ -334,6 +334,12 @@ $("export-options-form").addEventListener("submit", async event => {
 async function init() {
   try {
     project = await api("project");
+    const blocked=project.spec.adjustments?.some(f=>f.kind==="neural" && f.enabled!==false)??false;
+    $("native-block").hidden=!blocked;
+    for(const opt of exportFormat.options){
+      if(["jianying","premiere"].includes(opt.value))opt.disabled=blocked;
+    }
+    if(exportFormat.selectedOptions[0]?.disabled)exportFormat.value="mp4";
     outputName.value = project.outputName;
     setDirectory(project.outputDirectory);
     const meta = project.spec.meta, { width, height } = meta.renderCanvas;

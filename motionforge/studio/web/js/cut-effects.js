@@ -3,7 +3,8 @@ import { gradeMonitor } from "./cut-monitor.js?v=3";
 import { compareDivider } from "./compare-divider.js";
 import { liveFeed } from "./cut-live.js";
 import { playbackSurface } from "./cut-playback.js";
-import { cutTools } from "./cut-tools.js?v=2";
+import { cutTools } from "./cut-tools.js?v=3";
+import { dragBounds } from "./cut-bounds.js";
 import { sourcePlacement } from "./cut-place.js?v=5";
 import { speedPanel } from "./cut-speed.js?v=2";
 import { speedPoints } from "./cut-retime.js";
@@ -266,7 +267,9 @@ export function effectDesk(api,commit,pause,redraw,jump,skim) {
       message(visible?"AI 缓存":fast?"AI 缓冲中":"");
       return;
     }
-    const keep=!!hit&&enabled&&mode.value!=="off"&&surface.holds(frame);
+    // Only the grade monitor needs a bridge while its images load. A full
+    // playback canvas behind the still would mask the original under the wipe.
+    const keep=monitor.enabled&&!!hit&&enabled&&mode.value!=="off"&&surface.holds(frame);
     hide(keep);
     if(syncPlan())return;
     surface.prime(frame);
@@ -323,8 +326,29 @@ export function effectDesk(api,commit,pause,redraw,jump,skim) {
   function gradePanel() {
     if(!normal()) return panel.append("将播放头移到视频片段上");
     const l=shot.layer, path=layerPath(shot.item.i)+"/grade";
-    const input=p.spec.assets[l.assetId].inputLut;
-    panel.append(el("strong",l.name||l.id),el("small",input?"输入转换 · "+input.split("/").pop():"原始色彩"));
+    const input=l.grade?.inputLut||p.spec.assets[l.assetId].inputLut;
+    const enabled=l.grade?.enabled!==false;
+    const modify=changes=>write([patch(path,{...l.grade,...changes})]);
+    panel.append(el("strong",l.name||l.id),el("small",enabled?"片段调色":"片段调色已旁路"));
+    actions(button(enabled?"旁路片段调色":"启用片段调色",()=>modify({enabled:!enabled})));
+    const graded=p.spec.compositions.main.layers.map((layer,i)=>({layer,i}))
+      .filter(({layer})=>layer.type==="video"&&layer.enabled!==false&&layer.grade?.inputLut);
+    if(graded.length>1){
+      const applyAll=enabled=>write(graded.filter(({layer})=>(layer.grade.enabled!==false)!==enabled)
+        .map(({i})=>patch(layerPath(i)+"/grade/enabled",enabled)));
+      actions(button("全部启用片段调色",()=>applyAll(true),graded.every(({layer})=>layer.grade.enabled!==false)),
+        button("全部旁路",()=>applyAll(false),graded.every(({layer})=>layer.grade.enabled===false)));
+    }
+    const menu=el("select");
+    menu.setAttribute("aria-label","片段输入 LUT");
+    menu.style.maxWidth="100%";
+    menu.add(new Option("无输入 LUT",""));
+    for(const file of new Set([input,...luts].filter(Boolean)))menu.add(new Option(file.split("/").pop(),file));
+    menu.value=input||"";
+    menu.onchange=()=>modify({enabled:true,inputLut:menu.value||null,inputAmount:menu.value?1:0});
+    panel.append(menu);
+    if(input)slider("LUT 强度 %",Math.round(100*(l.grade?.inputAmount??1)),0,100,1,
+      v=>modify({inputAmount:v/100,enabled:true}));
     if(monitor.enabled) {
       if(p.gradeProject)actions(button("打开锁剪配方与参考片",openPlan));
       actions(button("基础调色",()=>{fine=false;draw();},!fine),
@@ -334,7 +358,7 @@ export function effectDesk(api,commit,pause,redraw,jump,skim) {
     for(const [key,title] of Object.entries({exposure:"曝光",temperature:"色温",tint:"色调",contrast:"对比度",
         highlights:"高光",shadows:"阴影",saturation:"饱和度"})) {
       const exp=key==="exposure", cap=exp?3:100;
-      const change=v=>({...l.grade,[key]:v});
+      const change=v=>({...l.grade,enabled:true,[key]:v});
       slider(title,l.grade?.[key]??0,-cap,cap,exp ? .05 : 1,v=>{
         resetDraft(); write([patch(path,change(v))]);
       },v=>{
@@ -342,7 +366,7 @@ export function effectDesk(api,commit,pause,redraw,jump,skim) {
         debounce=setTimeout(()=>{draftGrade(l.id,change(v));redraw();},55);
       });
     }
-    actions(button("重置",()=>write([patch(path,{})])),button("复制调色",()=>{
+    actions(button("重置",()=>write([patch(path,{inputLut:l.grade?.inputLut??null})])),button("复制调色",()=>{
       savedGrade={...l.grade};draw();
     }),button("粘贴",()=>write([patch(path,savedGrade)]),!savedGrade));
   }
@@ -486,10 +510,32 @@ export function effectDesk(api,commit,pause,redraw,jump,skim) {
       !list().some(a=>a.kind===fx.kind && a.id!==fx.id && a.start<x.end && a.end>x.start);
   }
   const timeline=$("timeline");
+  let savingDrag=false;
+  function placeBlock(block,start,end,duration){
+    block.style.left=start/duration*100+"%";
+    block.style.width=(end-start)/duration*100+"%";
+  }
+  function restoreNeighbor(d){
+    if(!d.neighbor)return;
+    const {block,left,width}=d.neighbor;
+    block.style.left=left;
+    block.style.width=width;
+    d.neighbor=null;
+  }
+  function previewNeighbor(d,other,start,end,duration){
+    if(d.neighbor?.other!==other){
+      restoreNeighbor(d);
+      const block=d.b.parentElement?.querySelector(`[data-id="${CSS.escape(other.id)}"]`);
+      if(!block)return;
+      d.neighbor={block,other,left:block.style.left,width:block.style.width};
+    }
+    placeBlock(d.neighbor.block,start,end,duration);
+  }
   sourcePlacement({timeline,project:()=>p,pause,commit,jump,message});
   timeline.addEventListener("pointerdown",e=>{
     const b=e.target.closest("[data-fx],.picture .cut-block");
     if(!b||e.button!==0)return;
+    if(savingDrag||drag)return;
     const fx=list().find(x=>x.id===b.dataset.fx);
     const i=p.spec.compositions.main.layers.findIndex(x=>x.id===b.dataset.id);
     const l=p.spec.compositions.main.layers[i];
@@ -499,7 +545,11 @@ export function effectDesk(api,commit,pause,redraw,jump,skim) {
     const edge=Math.min(8,rect.width*.28);
     const part=e.clientX-rect.left<edge?"start":rect.right-e.clientX<edge?"end":"body";
     drag={b,fx,l,i,part,x:e.clientX,w:b.parentElement.clientWidth,revision:p.revision,
+      left:b.style.left,width:b.style.width,
       start:fx?fx.start:l.in??0,end:fx?fx.end:l.out??p.spec.meta.duration};
+    drag.length=fx?null:p.spec.assets[l.assetId].duration??p.assets[l.assetId]?.duration;
+    drag.bounds=dragBounds(drag,p.spec,list(),drag.length);
+    e.preventDefault();
     b.setPointerCapture(e.pointerId);
   });
   function reorder(layers,d,delta) {
@@ -527,51 +577,95 @@ export function effectDesk(api,commit,pause,redraw,jump,skim) {
     const d=drag, duration=p.spec.meta.duration;
     if(!d.moved && Math.abs(e.clientX-d.x)<3)return;
     d.moved=true;
-    const delta=tools.align(d,snap((e.clientX-d.x)*duration/d.w),e.altKey);
+    const requested=tools.align(d,snap((e.clientX-d.x)*duration/d.w),e.altKey);
+    const [min,max]=d.bounds;
+    const layers=p.spec.compositions.main.layers;
+    let delta=requested, reorderOps=null;
+    if(requested<min||requested>max){
+      // A body drag may deliberately move to another gap or reorder shots.
+      const a=round(d.start+requested),b=round(d.end+requested);
+      const move=!d.fx&&d.part==="body"&&a>=0&&b<=duration;
+      const free=move&&!layers.some(l=>l!==d.l&&l.type==="video"&&l.enabled!==false&&
+        (l.in??0)<b&&(l.out??duration)>a);
+      if(move&&!free)reorderOps=reorder(layers,d,requested);
+      if(!free&&!reorderOps){
+        delta=Math.max(min,Math.min(max,requested));
+        tools.guide(d.part==="start"||d.part==="body"&&requested<0?d.start+delta:d.end+delta);
+      }
+    }
     let start=d.part==="end"?d.start:round(d.start+delta),end=d.part==="start"?d.end:round(d.end+delta);
     d.ops=null;
-    if(d.fx && valid(d.fx,{start,end})) {
+    let rolling=null;
+    if(!delta){
+      restoreNeighbor(d);
+      d.b.classList.remove("blocked");
+      d.b.style.left=d.start/duration*100+"%";
+      d.b.style.width=(d.end-d.start)/duration*100+"%";
+      message(requested?"已到可拖动边界":"");
+      return;
+    }
+    if(reorderOps)d.ops=reorderOps;
+    else if(d.fx && valid(d.fx,{start,end})) {
       d.ops=[patch("/adjustments",list().map(x=>x===d.fx?{...x,start,end}:x))];
     } else if(!d.fx) {
-      const layers=p.spec.compositions.main.layers;
       const path=layerPath(d.i);
       const rate=d.l.playbackRate??1;
       const media=round((d.l.mediaStart??0)+(d.part==="start"?delta*rate:0));
-      const length=p.spec.assets[d.l.assetId].duration;
+      const length=d.length;
       const others=layers.filter(l=>l!==d.l && l.type==="video" && l.enabled!==false);
       const overlaps=others.filter(l=>(l.in??0)<end && (l.out??duration)>start);
       const collision=overlaps.length>0;
       if(start>=0 && end<=duration && end-start>=1/fps-1e-8 && media>=0 &&
          (length==null?end<=d.end:media+(end-start)*rate<=length+1e-7) && !collision)
         d.ops=[patch(path+"/in",start),patch(path+"/out",end),patch(path+"/mediaStart",media)];
-      if(collision && d.part==="body") d.ops=reorder(layers,d,delta);
       if(overlaps.length===1 && d.part!=="body" && media>=0) {
         const other=overlaps[0],base=layerPath(layers.indexOf(other));
         if(!other.timeRemap && !other.loop && (other.playbackRate??1)>0) {
-          if(d.part==="start" && other.out===d.start && start-(other.in??0)>=1/fps-1e-8)
+          if(d.part==="start" && other.out===d.start && start-(other.in??0)>=1/fps-1e-8){
+            rolling=other;
             d.ops=[patch(base+"/out",start),patch(path+"/in",start),patch(path+"/mediaStart",media)];
+          }
           if(d.part==="end" && other.in===d.end && (other.out??duration)-end>=1/fps-1e-8 &&
-             length!=null && media+(end-start)*rate<=length+1e-7)
+             length!=null && media+(end-start)*rate<=length+1e-7){
+            rolling=other;
             d.ops=[patch(path+"/out",end),patch(base+"/in",end),
               patch(base+"/mediaStart",round((other.mediaStart??0)+delta*(other.playbackRate??1)))];
+          }
         }
       }
     }
     d.b.classList.toggle("blocked",!d.ops);
-    if(d.ops) {d.b.style.left=start/duration*100+"%";d.b.style.width=(end-start)/duration*100+"%";}
-    message(d.ops?start.toFixed(2)+" – "+end.toFixed(2)+" s":"与相邻片段重叠或超出余量");
+    if(rolling)previewNeighbor(d,rolling,d.part==="end"?end:rolling.in??0,
+      d.part==="start"?start:rolling.out??duration,duration);
+    else restoreNeighbor(d);
+    if(d.ops)placeBlock(d.b,start,end,duration);
+    message(d.ops?start.toFixed(2)+" – "+end.toFixed(2)+" s"+(delta!==requested?" · 已到边界":""):"与相邻片段重叠或超出余量");
   });
-  function finish(e) {
+  async function finish(e) {
     if(!drag)return;
     tools.guide(null);
     const d=drag;drag=null;
     d.b.classList.remove("blocked");
-    d.b.style.left=d.start/p.spec.meta.duration*100+"%";d.b.style.width=(d.end-d.start)/p.spec.meta.duration*100+"%";
-    if(e.type==="pointercancel")return;
-    if(d.moved) {
-      d.b.addEventListener("click",e=>e.stopPropagation(),{once:true});
-      if(d.ops)try{commit(tools.dragOps(d),d.revision);}catch(err){message(err.message);}
+    const cancelled=e.type==="pointercancel";
+    if(d.moved&&!cancelled)d.b.addEventListener("click",e=>e.stopPropagation(),{once:true});
+    if(d.moved){
+      try{
+        // Keep both sides of the cut painted until hydrate replaces the row.
+        if(!cancelled&&d.ops){
+          savingDrag=true;
+          await commit(tools.dragOps(d),d.revision);
+        }
+      }catch(err){message(err.message);}
+      finally{
+        savingDrag=false;
+        if(d.b.isConnected){
+          d.b.style.left=d.left;
+          d.b.style.width=d.width;
+          restoreNeighbor(d);
+        }
+      }
     }
+    if(cancelled)return;
     if(d.fx) {
       if(!d.moved && !active(d.fx,time))jump(d.fx.start);
       choose(d.fx.kind,d.fx.id);
@@ -582,7 +676,7 @@ export function effectDesk(api,commit,pause,redraw,jump,skim) {
   timeline.addEventListener("click",e=>{
     if(e.target.closest(".picture .cut-block") && !["shot","grade","speed"].includes(tab))choose(monitor.enabled?"grade":"shot");
   });
-  api("cut/luts").then(data=>{luts=data;if(p&&tab==="lut")draw();}).catch(e=>message(e.message));
+  api("cut/luts").then(data=>{luts=data;if(p&&["lut","grade"].includes(tab))draw();}).catch(e=>message(e.message));
   function update(project,current,t,sequence,scrubbing=false) {
     const changed=p!==project;
     seeking=scrubbing;
@@ -602,7 +696,14 @@ export function effectDesk(api,commit,pause,redraw,jump,skim) {
     if(changed||renderKey!==render) {renderKey=render;draw();}
   }
   addEventListener("pagehide",()=>{feed.stop();hide();});
-  return {update,hide(){
+  return {update,agent:{
+    state:()=>({...tools.state(),panel:tab,editing:!!drag||savingDrag}),
+    select:tools.selectKeys,
+    panel(kind){
+      if(!kinds.includes(kind))throw Error("unknown panel");
+      choose(kind);
+    }
+  },hide(){
     tools.stopHover();
     clearTimeout(timer);++serial;queued=false;
     presenting=false;

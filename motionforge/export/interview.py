@@ -90,16 +90,17 @@ def audit(path: Path, review=None):
             last = stop
             if seq is lines:
                 continue
-            if l.playbackRate != 1 or l.loop or l.timeRemap or l.reverseTrim:
-                issues.append(f"{l.id} 先将变速段转成等速底片")
+            if l.playbackRate <= 0 or l.loop or l.timeRemap or l.reverseTrim:
+                issues.append(f"{l.id} 仅支持正向恒定速度")
             if l.assetId not in lengths:
-                with av.open(str(resolve_asset(path.parent, project.assets[l.assetId].src))) as media:
+                from motionforge.core.cut_color import original
+                with av.open(str(original(path.parent, project.assets[l.assetId]))) as media:
                     if not media.streams.video:
                         raise ValueError(f"{l.id} 缺少视频流")
                     v = media.streams.video[0]
                     lengths[l.assetId] = float(v.duration * v.time_base if v.duration is not None
                                                else (media.duration or 0) / av.time_base)
-            if l.mediaStart + stop - l.start > lengths[l.assetId] + 1e-5:
+            if l.mediaStart + (stop - l.start)*l.playbackRate > lengths[l.assetId] + 1e-5:
                 issues.append(f"{l.id} 源视频不足")
     if (shots[-1].out or duration) != end:
         issues.append("主画面与片尾没有相接")

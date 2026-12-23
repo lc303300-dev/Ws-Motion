@@ -1,5 +1,6 @@
 import { api, projectId } from "./ws.js?v=8";
 import { confirmDelete } from "./confirm.js";
+import { versionTime } from "./version-time.js";
 
 const $ = id => document.getElementById(id);
 const editorURL = id => {
@@ -83,7 +84,8 @@ function card(item, matches) {
     const select = element("select");
     select.setAttribute("aria-label", item.title + " 的版本");
     for (const version of matches) {
-      select.add(new Option(version.name + (version.archived ? "（归档）" : ""), version.id));
+      const stamp = versionTime(version);
+      select.add(new Option(version.name + (stamp ? " · " + stamp : "") + (version.archived ? "（归档）" : ""), version.id));
     }
     select.value = selected.id;
     select.onchange = () => showCover(link, preview, select.value);

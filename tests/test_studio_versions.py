@@ -64,7 +64,10 @@ class StudioVersions(unittest.TestCase):
         key = make(server.NewVersion(name="更快 + 1", revision=0))["id"]
         alternate = self.spec.with_name("spec.v-更快 + 1.json")
         self.assertEqual(key, "cut/versions/更快 + 1")
-        self.assertEqual(self.routes["/api/versions", "GET"](key)["versions"][1]["id"], key)
+        versions = self.routes["/api/versions", "GET"](key)["versions"]
+        self.assertEqual(versions[1]["id"], key)
+        for version in versions:
+            self.assertEqual(version["mtime"], Path(version["path"]).stat().st_mtime)
         self.assertEqual(len(self.routes["/api/projects", "GET"]()["projects"]), 1)
         edit = server.Patch(revision=0, operations=[{"op": "replace", "path": "/meta/title", "value": "试剪"}])
         self.routes["/api/spec/patch", "POST"](edit, key)

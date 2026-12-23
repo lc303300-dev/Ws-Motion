@@ -12,6 +12,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 os.chdir(ROOT)
 
+import subprocess
+from motionforge.studio.build_id import LOADED, studio_signature
+
 import motionforge.__main__ as mf_main
 import motionforge.studio.server as studio_server
 from motionforge.studio.api_settings import APISettings, CATEGORIES
@@ -35,7 +38,8 @@ TOOLS = [
             "Agent-native Studio timeline for an explicit version. Start with {action:'inspect',summary:true} "
             "to get group/track outline before reading details via target:{group,track,type,range,at,search}, "
             "fields:[...], or limit/offset. Use edit with revision, edits (incl. shift/addLayer/clone/addAudio/setMeta), and optional dryRun "
-            "for atomic undoable changes. Export only on explicit user request. No browser required."
+            "for atomic undoable changes. For open tabs use sessions, state, control, extendSelected (dryRun first). "
+            "See describe for versions, review and diagnostics. Export only on explicit user request. No browser required."
         ),
         "inputSchema": {
             "type": "object", "required": ["project"], "additionalProperties": False,
@@ -182,6 +186,33 @@ TOOLS = [
 ]
 
 
+def _cut_schema():
+    from motionforge.studio.cut_agent import ACTIONS
+    props = TOOLS[0]["inputSchema"]["properties"]["request"]["properties"]
+    props["action"]["enum"] = sorted(ACTIONS)
+    for kind, names in {
+        "string": "source file folder name key fingerprint quality mode layer job sessionId commandId previewId",
+        "integer": "seq frames count", "number": "at seconds start",
+        "object": "options view change",
+    }.items():
+        for name in names.split():
+            props[name] = {"type": kind}
+    props["solo"] = {}
+    props["value"] = {"description": "Frame number, selection keys, zoom factor or panel name"}
+    props["op"] = {"type": "string", "description": "Bin operation or seek/select/panel/zoom/play/pause/refresh"}
+    for name, detail in {
+        "view": "Initial URL parameters per describe.view", "fingerprint": "Latest project fingerprint",
+        "key": "Bin key or stable selected timeline key", "file": "Local media or LUT path",
+        "folder": "Bin folder", "at": "Position in seconds", "seconds": "Listen duration up to 60 s",
+        "options": "Export format, fps, resolution, bitrateMbps, engine", "job": "Export job ID",
+        "change": "Review action with review revision, fingerprint, note id and optional frame/text",
+    }.items():
+        props[name]["description"] = detail
+
+
+_cut_schema()
+
+
 def _call_tool(name: str, args: dict):
     if name == "wsmotion_cut":
         from motionforge.studio.cut_agent import execute
@@ -190,10 +221,6 @@ def _call_tool(name: str, args: dict):
         return APISettings().read()
     if name == "wsmotion_api_settings_update":
         return APISettings().execute(args)
-    from motionforge import versions
-    importlib.reload(versions)
-    importlib.reload(studio_server)
-    importlib.reload(mf_main)
     port = int(args.get("port", 8765))
     if name == "wsmotion_project_validate":
         target, project_id, _ = mf_main.resolve_studio_target(args.get("project"), for_test=True)
@@ -243,7 +270,10 @@ def _call_tool(name: str, args: dict):
             "running": running,
             "port": port,
             "health": health,
-            "currentSignature": studio_server.studio_signature(),
+            "currentSignature": studio_signature(),
+            "mcp": {"pid": os.getpid(), "python": sys.executable, "root": str(ROOT),
+                    "loadedSignature": LOADED, "diskSignature": studio_signature()},
+            "studioOutdated": health.get("signature") != LOADED if health else None,
             "mcpIsolatedDesktop": studio_server.is_isolated_desktop(),
             "projectCount": len(all_projects),
             "projects": projects,
@@ -267,8 +297,60 @@ def _send(payload: dict):
     sys.stdout.buffer.flush()
 
 
+def _close_worker(worker):
+    try:
+        worker.stdin.close()
+    except BrokenPipeError:
+        pass
+    worker.wait(timeout=5)
+    worker.stdout.close()
+
+
 def main():
-    for raw in sys.stdin.buffer:
+    # Keep the client connection. A child handles all subsequent requests after drift.
+    worker = None
+    active = LOADED
+    try:
+        for raw in sys.stdin.buffer:
+            try:
+                msg = json.loads(raw.decode("utf-8"))
+                if not isinstance(msg, dict) or msg.get("id") is None:
+                    continue
+            except (ValueError, UnicodeError):
+                continue
+            try:
+                disk = studio_signature()
+                if disk != active:
+                    if worker:
+                        _close_worker(worker)
+                        worker = None
+                    worker = subprocess.Popen(
+                        # Avoid stale timestamp-based .pyc on same-size rapid edits.
+                        [sys.executable, "-B", "-X", "utf8", "-X", f"pycache_prefix={ROOT / 'tasks' / '_cache' / disk}",
+                         "-m", "motionforge.studio.mcp_server", "--worker"],
+                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=ROOT,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                    active = disk
+                if worker:
+                    worker.stdin.write(raw.rstrip() + b"\n")
+                    worker.stdin.flush()
+                    response = json.loads(worker.stdout.readline().decode("utf-8"))
+                    if response.get("id") != msg["id"]:
+                        raise ValueError("MCP response id mismatch")
+                    _send(response)
+                else:
+                    serve([raw])
+            except Exception as exc:
+                _send({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32603,
+                       "message": f"结果未知，请勿重放写入。重连 MCP 或用 python -m motionforge cut 核对工程: {exc}"}})
+                active = None
+    finally:
+        if worker:
+            _close_worker(worker)
+
+
+def serve(lines):
+    for raw in lines:
         line = raw.decode("utf-8", errors="replace").strip()
         if not line:
             continue
@@ -282,6 +364,8 @@ def main():
         if method == "notifications/initialized" or msg_id is None:
             continue
         try:
+            if studio_signature() != LOADED:
+                raise RuntimeError("代码更新中，重连 MCP 或用 python -m motionforge cut 核对工程")
             if method == "initialize":
                 version = params.get("protocolVersion") or "2024-11-05"
                 _send({
@@ -334,4 +418,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    serve(sys.stdin.buffer) if "--worker" in sys.argv else main()

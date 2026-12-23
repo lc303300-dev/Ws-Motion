@@ -25,7 +25,10 @@ ACTIONS = {
     "edit": "edits dryRun revision fingerprint full", "undo": "revision fingerprint", "redo": "revision fingerprint",
     "preview": "at quality mode layer count", "listen": "at seconds solo", "view": "view",
     "export": "revision fingerprint options", "exports": "", "exportStatus": "job", "cancelExport": "job",
-    "describe": "",
+    "sessions": "", "state": "sessionId", "control": "sessionId seq commandId op value",
+    "extendSelected": "sessionId seq key frames revision fingerprint dryRun previewId",
+    "versions": "", "saveVersion": "revision fingerprint name", "review": "", "reviewChange": "change",
+    "diagnostics": "", "describe": "",
 }
 VIEW = {
     "at": "seconds", "zoom": "1–64", "quality": "eighth|quarter|half|sharp",
@@ -67,6 +70,9 @@ def dry_run_preview(updated, edits, changed, *, full=False):
 
 def describe():
     return {"actions": ACTIONS, "commands": COMMANDS, "tracks": TRACKS, "presets": PRESETS, "view": VIEW,
+            "control": "Use state.sessionId and seq, unique commandId. op: seek (frame), select (keys[]), panel (tab), zoom (1-64), play, pause, refresh. Check ok and state.",
+            "extendSelected": "One selected video key, positive frames, state sessionId/seq, revision/fingerprint. dryRun:true first, then dryRun:false with previewId.",
+            "reviewChange": "change: review revision, fingerprint, action add/edit/resolve/reopen/delete, id, optional text/frame",
             "target": "layer:id, audio:id, fx:id, list of keys, or {track,at,before,after,search,group,type,range:[start,end]}. Times in seconds.",
             "inspect": "Use summary:true for group/track outline, fields:[...] for selective keys, limit/offset for paging; bare inspect auto-caps at 80 rows.",
             "preview": "mode main, grade, auto, exact, live or render. live/render accept count up to 120.",
@@ -76,12 +82,16 @@ def describe():
 
 
 class Studio:
-    def __init__(self, project, port):
+    def __init__(self, project, port, *, page=False):
         from motionforge.__main__ import resolve_studio_target, _port_open, ensure_studio
         if not project or not 1 <= port <= 65535:
             raise ValueError("请指定工程版本及有效端口")
         self.path, self.key, _ = resolve_studio_target(project)
         self.port = port
+        if page:
+            if not _port_open(port):
+                raise ValueError("Studio disconnected")
+            return
         if not _port_open(port):
             ensure_studio(project, port=port, open_terminal=True)
         self.state = self.call("project")
@@ -99,6 +109,8 @@ class Studio:
             conn.request("GET" if body is None else "POST", url, body, headers)
             response = conn.getresponse()
             payload = response.read()
+            if response.status == 404 and route.startswith("agent/"):
+                raise ValueError("Studio 不支持实时会话，请用 diagnostics 检查服务版本。重启会清空撤销历史。")
             if response.status != 200:
                 raise ValueError(f"Studio {response.status} {payload.decode('utf-8', 'replace')[:700]}")
             return payload if binary else json.loads(payload.decode("utf-8"))
@@ -236,6 +248,10 @@ class Studio:
         if action == "preview":
             view = {"at": request.get("at", 0), "quality": request.get("quality", "half")}
         base["url"] = self.url(view)
+        if action in ("versions", "review"):
+            return self.call(action, project=s["projectId"])
+        if action == "reviewChange":
+            return self.call("review", request["change"], project=s["projectId"])
         if action == "document":
             return {**base, "spec": doc, "path": s["path"], "fontWarnings": s["fontWarnings"]}
         if action == "inspect":
@@ -310,6 +326,23 @@ class Studio:
                 or request.get("fingerprint", s["fingerprint"]) != s["fingerprint"]):
             raise ValueError("需传入最新 revision，请先 inspect 核对工程再提交")
         payload = {"revision": s["revision"]}
+        if action == "saveVersion":
+            return self.call("versions", {**payload, "name": request["name"], "fingerprint": s["fingerprint"]})
+        context = None
+        if action == "extendSelected":
+            context = {k: request[k] for k in ("sessionId", "seq", "key", "revision", "fingerprint", "dryRun")}
+            context["previewId"] = request.get("previewId")
+            frames = request["frames"]
+            if type(frames) is not int or frames <= 0 or type(context["dryRun"]) is not bool:
+                raise ValueError("frames 需要正整数，dryRun 需要布尔值")
+            if not isinstance(context["key"], str) or not context["key"].startswith("layer:"):
+                raise ValueError("key 需要选中视频的 layer:id")
+            row, = select(doc, context["key"])
+            if row["track"] != "video" or doc["assets"][row["item"]["assetId"]].get("duration") is None:
+                raise ValueError("需要选中一个已知原片时长的视频")
+            end = row["end"] + frames / doc["meta"]["fps"]
+            request = dict(request, edits=[dict(op="trim", target=context["key"], end=end)])
+            action = "edit"
         if action == "import":
             path = Path(request["file"])
             if not path.is_file() or path.stat().st_size > 1024**3:
@@ -348,15 +381,24 @@ class Studio:
             if updated.get("fonts") != doc.get("fonts") or any(
                     r["item"].get("type") == "text" for r in select(updated, changed)):
                 base["fontWarnings"] = FontRegistry(checked, self.path.parent).warnings()
+            for layer in checked.compositions["main"].layers:
+                if layer.grade and layer.grade.inputLut:
+                    read_cube(*cube_path(self.path.parent, layer.grade.inputLut))
             for item in updated.get("adjustments", []):
                 if item.get("lut"):
                     read_cube(*cube_path(self.path.parent, item["lut"]))
             base.update(changed=changed, deleted=deleted, sections=[op["path"] for op in ops])
+            if context:
+                result = self.call("agent/patch", {"context": context, "patch": {"operations": ops}},
+                                   project=s["projectId"])
+                if context["dryRun"]:
+                    base["previewId"] = result["previewId"]
             if request.get("dryRun"):
                 return {**base, "dryRun": True, **dry_run_preview(updated, edits, changed, full=bool(request.get("full")))}
             if not ops:
                 return base
-            result = self.call("spec/patch", {**payload, "operations": ops})
+            if not context:
+                result = self.call("spec/patch", {**payload, "operations": ops})
             if result["fingerprint"] != fingerprint(updated):
                 raise ValueError("提交后工程又有更新，请重新 inspect，勿重复提交")
         else:
@@ -373,9 +415,30 @@ def execute(project, request=None, port=8765):
     action = request.get("action", "inspect")
     if not isinstance(action, str) or action not in ACTIONS or request.keys()-{"action", *ACTIONS[action].split()}:
         raise ValueError("未知操作或字段，请调用 describe 查看命令")
+    if action == "diagnostics":
+        import sys
+        from .build_id import LOADED, PACKAGE, studio_signature
+        from motionforge.__main__ import _http_json
+        try:
+            _, health = _http_json(f"http://127.0.0.1:{int(port)}/api/health")
+        except OSError:
+            health = None
+        return dict(python=sys.executable, root=str(PACKAGE.parent), loadedSignature=LOADED,
+                    diskSignature=studio_signature(), studio=health)
     if action == "describe":
         return describe()
     try:
+        if action in ("sessions", "state", "control"):
+            client = Studio(project, port, page=True)
+            params = {k: v for k, v in request.items() if k != "action"}
+            route = "agent/" + action
+            if action == "control":
+                return client.call(route, params, project=client.key)
+            return client.call(route, project=client.key, **params)
+        if action == "extendSelected":
+            from motionforge.__main__ import _port_open
+            if not _port_open(port):
+                raise ValueError("Studio disconnected")
         return Studio(project, port).run(request)
     except (KeyError, TypeError, AttributeError, IndexError) as err:
         raise ValueError(f"请检查 {action} 请求参数 {err}") from err

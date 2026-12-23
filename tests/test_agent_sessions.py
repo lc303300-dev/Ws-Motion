@@ -1,0 +1,261 @@
+"""Independent loopback Studio, simulated tabs and real stdio MCP."""
+import json
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import wave
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from unittest.mock import patch
+from urllib.parse import urlencode
+
+import uvicorn
+from websockets.sync.client import connect
+
+from motionforge.io import atomic_json
+from motionforge.schema import read_spec
+from motionforge.studio import cut_agent, server, sessions, mcp_server
+from motionforge.versions import create_version
+
+
+class AgentSessions(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(dir=server.TASKS / "_cache")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        tasks = self.root / "tasks"
+        self.spec = tasks / "cut/project/spec.json"
+        self.spec.parent.mkdir(parents=True)
+        doc = read_spec(server.TASKS / "_template/project/spec.json")
+        doc["meta"]["fps"] = 25
+        doc["fonts"] = dict(body=dict(family="Arial"))
+        doc["assets"] = dict(a=dict(type="video", src="a.mp4", duration=12),
+                             sound=dict(type="audio", src="music.wav"))
+        doc["compositions"]["main"]["layers"] = [
+            dict(id="one", type="video", assetId="a", out=2, mediaStart=3, grade=dict(inputLut="test.cube")),
+            {"id":"two", "type":"video", "assetId":"a", "in":3, "out":5},
+            dict(id="caption1", type="text", fontId="body", text="测试", group="字幕", out=4)]
+        doc["compositions"]["main"]["layers"][0]["in"] = 0
+        doc["audio"] = dict(tracks=[dict(id="bg", assetId="sound", dur=6, group="BGM")])
+        with wave.open(str(self.spec.parent/"music.wav"), "wb") as audio:
+            audio.setparams((1, 2, 44100, 0, "NONE", ""))
+            audio.writeframes(bytes(88200))
+        (self.spec.parent/"test.cube").write_text("LUT_3D_SIZE 2\n"+"0 0 0\n"*8, encoding="utf-8")
+        atomic_json(self.spec, doc)
+        create_version(self.spec, "副版", document=doc)
+        self.alt = "cut/versions/副版"
+        self.enterContext(patch.object(server, "TASKS", tasks))
+        app = server.create_app(self.spec, tasks=tasks)
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        self.port = sock.getsockname()[1]
+        svc = uvicorn.Server(uvicorn.Config(app, log_level="error", lifespan="off", ws="websockets-sansio"))
+        thread = threading.Thread(target=svc.run, kwargs={"sockets":[sock]}, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(setattr, svc, "should_exit", True)
+        for _ in range(200):
+            if svc.started:
+                break
+            time.sleep(.01)
+        self.assertTrue(svc.started)
+        self.pool = self.enterContext(ThreadPoolExecutor(3))
+
+    def call(self, action, project="cut", **kwargs):
+        return cut_agent.execute(project, dict(action=action, **kwargs), self.port)
+
+    def tab(self, project="cut"):
+        url = f"ws://127.0.0.1:{self.port}/ws/agent?" + urlencode(dict(project=project))
+        ws = self.enterContext(connect(url, proxy=None))
+        sid = json.loads(ws.recv(timeout=2))["sessionId"]
+        doc = self.call("inspect", project, summary=True)
+        state = dict(seq=1, revision=doc["revision"], fingerprint=doc["fingerprint"], mode="cut",
+                     frame=0, fps=25, selected=["layer:one"], tool="select", panel="shot",
+                     zoom=1, playing=False, focused=True, busy=False)
+        ws.send(json.dumps(dict(state=state)))
+        self.call("state", project, sessionId=sid)
+        return ws, sid, state
+
+    def test_selected_round_trip(self):
+        before = read_spec(self.spec)
+        ws, sid, snap = self.tab()
+        self.tab(self.alt)
+        self.tab()
+        self.assertEqual(len(self.call("sessions")["sessions"]), 2)
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            self.call("state")
+        with self.assertRaisesRegex(ValueError, "wrong version"):
+            self.call("state", self.alt, sessionId=sid)
+
+        def command(op, **params):
+            result = self.pool.submit(self.call, "control", sessionId=sid, seq=snap["seq"],
+                                      commandId=op, op=op, **params)
+            message = json.loads(ws.recv(timeout=2))
+            self.assertEqual(message["sessionId"], sid)
+            snap["seq"] += 1
+            if op == "seek":
+                snap["frame"] = message["value"]
+            else:
+                doc = self.call("inspect", summary=True)
+                snap.update(revision=doc["revision"], fingerprint=doc["fingerprint"])
+            ws.send(json.dumps(dict(commandId=op, ok=True, state=snap)))
+            ack = result.result(timeout=3)
+            self.assertTrue(ack["ok"])
+            return ack["state"]
+
+        self.assertEqual(command("seek", value=20)["frame"], 20)
+        state = self.call("state", sessionId=sid)
+        args = {k:state[k] for k in ("sessionId","seq","revision","fingerprint")}
+        args.update(key=state["selected"][0], frames=12)
+        preview = self.call("extendSelected", **args, dryRun=True)
+        self.assertEqual(preview["proposed"][0]["end"], 2.48)
+        self.assertEqual(read_spec(self.spec), before)
+        args.update(previewId=preview["previewId"], dryRun=False)
+        with self.assertRaises(ValueError):
+            self.call("extendSelected", **dict(args, frames=10))
+        pending = self.pool.submit(self.call, "extendSelected", **args)
+        verify = json.loads(ws.recv(timeout=2))
+        self.assertEqual(verify["op"], "verify")
+        snap["seq"] += 1
+        ws.send(json.dumps(dict(commandId=verify["commandId"], ok=True, state=snap)))
+        commit = pending.result(timeout=3)
+        self.assertEqual(command("refresh")["revision"], 1)
+        with self.assertRaises(ValueError):
+            self.call("extendSelected", **args)
+        changed = read_spec(self.spec)
+        self.assertEqual(changed["compositions"]["main"]["layers"][0].pop("out"), 2.48)
+        changed["compositions"]["main"]["layers"][0]["out"] = 2
+        self.assertEqual(changed, before)
+        self.assertEqual(self.call("inspect", self.alt, target="layer:one")["rows"][0]["end"], 2)
+        self.call("undo", revision=commit["revision"], fingerprint=commit["fingerprint"])
+        self.assertEqual(read_spec(self.spec), before)
+
+    def test_selection_changed_during_commit(self):
+        ws, sid, snap = self.tab()
+        args = dict(sessionId=sid, seq=1, key="layer:one", frames=12, revision=0, fingerprint=snap["fingerprint"])
+        preview = self.call("extendSelected", **args, dryRun=True)
+        pending = self.pool.submit(self.call, "extendSelected", **args, dryRun=False, previewId=preview["previewId"])
+        verify = json.loads(ws.recv(timeout=2))
+        snap.update(seq=2, selected=["layer:two"])
+        ws.send(json.dumps(dict(commandId=verify["commandId"], ok=False, state=snap)))
+        with self.assertRaisesRegex(ValueError, "409"):
+            pending.result(timeout=3)
+        self.assertFalse(self.call("inspect", summary=True)["canUndo"])
+
+    def test_disconnect_stale_timeout(self):
+        ws, sid, snap = self.tab()
+        args = dict(sessionId=sid, seq=1, commandId="test", op="pause")
+        with patch.object(sessions, "TIMEOUT", .05), self.assertRaisesRegex(ValueError, "504"):
+            self.call("control", **args)
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            self.call("control", **args)
+        with patch.object(sessions, "TTL", 0), self.assertRaisesRegex(ValueError, "stale"):
+            self.call("state")
+        ws.send(json.dumps(dict(state=dict(snap, seq=2, busy=True))))
+        with self.assertRaisesRegex(ValueError, "busy"):
+            self.call("control", **dict(args, seq=2, commandId="other"))
+        ws.close()
+        self.assertNotEqual(sid, self.tab()[1])
+        with self.assertRaisesRegex(ValueError, "disconnected"):
+            self.call("state", sessionId=sid)
+
+    def test_controls_and_guards(self):
+        ws, sid, snap = self.tab()
+        for op, value in [("select", ["layer:one"]), ("panel", "grade"), ("zoom", 4),
+                          ("play", None), ("pause", None)]:
+            args = dict(sessionId=sid, seq=snap["seq"], commandId=op, op=op, value=value)
+            pending = self.pool.submit(self.call, "control", **args)
+            message = json.loads(ws.recv(timeout=2))
+            self.assertEqual((message["op"], message["value"]), (op, value))
+            with self.assertRaisesRegex(ValueError, "409"):
+                self.call("control", **args)
+            snap["seq"] += 1
+            ws.send(json.dumps(dict(commandId=op, state=snap, ok=op!="play",
+                                    reason="media blocked" if op=="play" else "")))
+            result = pending.result(timeout=3)
+            self.assertEqual(result["ok"], op!="play")
+            with self.assertRaisesRegex(ValueError, "stale"):
+                self.call("control", **dict(args, commandId="old"))
+        with self.assertRaisesRegex(ValueError, "422"):
+            self.call("control", sessionId=sid, seq=snap["seq"], commandId="bad", op="script")
+        for frames in (26, 230):
+            with self.assertRaises(ValueError):
+                self.call("extendSelected", sessionId=sid, seq=snap["seq"], revision=0,
+                          fingerprint=snap["fingerprint"], key="layer:one", dryRun=True, frames=frames)
+        self.assertFalse(self.call("inspect", summary=True)["canUndo"])
+
+    def test_offline_versions_review(self):
+        self.assertEqual(self.call("sessions")["sessions"], [])
+        edit = dict(revision=0, edits=[dict(op="trim", target="layer:one", end=2.48)])
+        self.call("edit", self.alt, dryRun=True, **edit)
+        self.call("edit", self.alt, **edit)
+        self.assertEqual(self.call("inspect", self.alt, target="layer:one")["rows"][0]["end"], 2.48)
+        self.call("undo", self.alt, revision=1)
+        self.call("saveVersion", name="新稿", revision=0)
+        self.assertIn("新稿", str(self.call("versions")))
+        sheet = self.call("review")
+        change = dict(action="add", id="review01", frame=12, text="测试", revision=sheet["revision"],
+                      fingerprint=sheet["fingerprint"])
+        self.call("reviewChange", change=change)
+        self.assertEqual(self.call("review")["notes"][0]["frame"], 12)
+        with self.assertRaisesRegex(ValueError, "409"):
+            self.call("reviewChange", change=change)
+
+    def test_schema_and_diagnostics(self):
+        schema = mcp_server.TOOLS[0]["inputSchema"]["properties"]["request"]["properties"]
+        self.assertEqual(set(schema["action"]["enum"]), set(cut_agent.ACTIONS))
+        for fields in cut_agent.ACTIONS.values():
+            self.assertFalse(set(fields.split()) - schema.keys())
+        info = self.call("diagnostics")
+        self.assertEqual(info["loadedSignature"], info["diskSignature"])
+        self.assertEqual(info["studio"]["signature"], info["diskSignature"])
+        for action in ("exportStatus", "cancelExport"):
+            with self.assertRaisesRegex(ValueError, "404"):
+                self.call(action, job="nonexistent")
+
+    def test_mcp_update_and_lut(self):
+        package = self.root/"motionforge"
+        shutil.copytree(mcp_server.ROOT/"motionforge", package,
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".cache"))
+        proc = subprocess.Popen([sys.executable, "-X", "utf8", "-m", "motionforge.studio.mcp_server"],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=self.root,
+                                encoding="utf-8")
+        self.addCleanup(proc.stdout.close)
+        self.addCleanup(proc.wait, 10)
+        self.addCleanup(proc.stdin.close)
+
+        def rpc(request=None):
+            args = dict(port=self.port, project="cut")
+            if request:
+                args.update(request=request)
+            name = "wsmotion_cut" if request else "wsmotion_studio_status"
+            msg = dict(jsonrpc="2.0", id=1, method="tools/call", params=dict(name=name, arguments=args))
+            proc.stdin.write(json.dumps(msg)+"\n")
+            proc.stdin.flush()
+            result = json.loads(proc.stdout.readline())["result"]
+            self.assertFalse(result["isError"], str(result)[:300])
+            return json.loads(result["content"][0]["text"])
+
+        cli = subprocess.run([sys.executable, "-X", "utf8", "-m", "motionforge", "cut", self.alt,
+                              "--port", str(self.port), "--request", '{"action":"sessions"}'],
+                             cwd=self.root, encoding="utf-8", capture_output=True, check=True, timeout=30)
+        self.assertEqual(json.loads(cli.stdout), {"sessions":[]})
+        first = rpc()["mcp"]
+        self.assertEqual(first, rpc()["mcp"])
+        rpc(dict(action="inspect", summary=True))
+        rpc(dict(action="edit", revision=0, dryRun=True, edits=[dict(op="trim", target="layer:one", end=2.48)]))
+        self.assertTrue(Path(rpc(dict(action="listen", seconds=.2))["audio"]).is_file())
+        source = package/"studio/cut_agent.py"
+        code = source.read_text(encoding="utf-8")
+        source.write_text(code.replace('return {"actions": ACTIONS', 'return {"updated": True, "actions": ACTIONS'),
+                          encoding="utf-8")
+        second = rpc()["mcp"]
+        self.assertTrue(rpc(dict(action="describe"))["updated"])
+        self.assertNotEqual(first["pid"], second["pid"])
+        self.assertEqual(second, rpc()["mcp"])
+        self.assertNotEqual(first["loadedSignature"], second["loadedSignature"])

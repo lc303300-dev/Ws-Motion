@@ -40,6 +40,8 @@
 .version-open, .version-removed { flex: 1; min-width: 0; padding: 11px 10px; text-align: left;
   white-space: normal; overflow-wrap: anywhere; background: transparent; border: 0; }
 .version-open { display: flex; gap: 10px; align-items: center; justify-content: space-between; }
+.version-label { display:flex; flex-wrap:wrap; align-items:baseline; gap:3px 12px; min-width:0; overflow-wrap:anywhere; }
+.version-label time { font-size:12px; font-variant-numeric:tabular-nums; color:var(--muted); white-space:nowrap; }
 .version-delete { flex: none; padding: 7px; display: grid; place-items: center; color: #9eabbc; }
 .version-delete:hover, .version-delete:focus-visible { color: var(--danger); background: #422830; }
 .version-restore { padding: 4px; font-size: 12px; color: var(--accent); }

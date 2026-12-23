@@ -17,6 +17,8 @@ from motionforge.renderer.skia_engine import Renderer
 from motionforge.schema import load_project
 from motionforge.schema.project import resolve_asset
 from motionforge.versions import delivery_for, version_name
+from motionforge.core import cut_color
+from motionforge.export.native_grade import attach_grades, register_sources, check_editable
 
 
 def us(t):
@@ -98,7 +100,8 @@ def verify_draft(data, expected, duration):
                     raise ValueError(f"字幕不符 {start}")
             else:
                 trim = segment["source_timerange"]
-                if (trim["start"], trim["duration"]) != (source, length):
+                speed = segment.get("speed", 1)
+                if (trim["start"], trim["duration"]) != (source, round(length*speed)):
                     raise ValueError(f"源入出点不符 {start}")
                 if not Path(material["path"]).samefile(value):
                     raise ValueError(f"素材引用不符 {start}")
@@ -179,8 +182,9 @@ def create_draft(path: Path, *, neural_percent=None, snapshot=None, delivery=Non
         raise RuntimeError("请先在工作区虚拟环境安装 pyJianYingDraft==0.3.1") from exc
     project = snapshot if snapshot is not None else load_project(path)
     comp = project.compositions["main"]
-    if project.adjustments or any(a.sourceKey or a.inputLut for a in project.assets.values()) or any(l.grade for l in comp.layers):
-        raise ValueError("请先将原片剪辑台的调色和增强输出为逐镜成片，避免把代理交给剪映。")
+    check_editable(project)
+    native = bool(project.adjustments or any(a.sourceKey or a.inputLut for a in project.assets.values())
+                  or any(l.grade or l.playbackRate != 1 for l in comp.layers if l.type=="video"))
     duration = project.meta.duration
     canvas = project.meta.renderCanvas
     fps = int(project.meta.fps)
@@ -188,6 +192,8 @@ def create_draft(path: Path, *, neural_percent=None, snapshot=None, delivery=Non
         raise ValueError("此草稿接口要求整数帧率及等比例画布")
     layers = [l for l in comp.layers if l.enabled]
     shots = sorted((l for l in layers if l.type == "video"), key=lambda l: l.start)
+    if not shots:
+        raise ValueError("主画面需要至少一段视频")
     lines = sorted((l for l in layers if captions(l)), key=lambda l: l.start)
     end = shots[-1].out or duration
     pair_cache = {}
@@ -231,15 +237,16 @@ def create_draft(path: Path, *, neural_percent=None, snapshot=None, delivery=Non
     videos = {}
 
     def add_shot(layer, key, target_track, alpha):
-        asset = resolve_asset(path.parent, project.assets[key].src)
         if key not in videos:
+            asset = cut_color.original(path.parent, project.assets[key])
             origin = project.assets[key].neural
             videos[key] = jy.VideoMaterial(str(asset), material_name=origin.sourceId if origin else asset.name)
         media = videos[key]
+        asset = Path(media.path)
         if abs(media.width/media.height - comp.width/comp.height) > .002:
             raise ValueError(f"{key} 需先按画布比例裁切")
         target = span(layer.start, layer.out or duration)
-        trim = jy.Timerange(us(layer.mediaStart), target.duration)
+        trim = jy.Timerange(us(layer.mediaStart), round(target.duration * layer.playbackRate))
         clip = jy.ClipSettings(alpha=alpha, **placement(layer, comp.width, comp.height))
         seg = jy.VideoSegment(media, target, source_timerange=trim, volume=0, clip_settings=clip)
         target_track(seg, target, asset, trim.start)
@@ -328,10 +335,17 @@ def create_draft(path: Path, *, neural_percent=None, snapshot=None, delivery=Non
         put(seg, target, asset, trim.start)
 
     data = json.loads(draft.dumps())
+    if native:
+        attach_grades(data, shots, project, path.parent, package)
     atomic_json(folder / "draft_content.json", data)
     saved = json.loads((folder / "draft_content.json").read_text(encoding="utf-8"))
     verify_draft(saved, expected, duration)
-    if bases:
+    if native:
+        neural_shots = 0
+        for shot, seg in zip(shots, saved["tracks"][0]["segments"], strict=False):
+            if abs(seg["speed"]-shot.playbackRate)>1e-6:
+                raise ValueError(f"{shot.id} 变速回读不一致")
+    elif bases:
         verify_neural_tracks(saved, neural_percent / 100)
         neural_shots = len(expected[1][1])
     else:
@@ -341,6 +355,8 @@ def create_draft(path: Path, *, neural_percent=None, snapshot=None, delivery=Non
         cover.makeImageSnapshot().save(str(folder / "draft_cover.jpg"), skia.kJPEG, 92)
     meta_path = folder / "draft_meta_info.json"
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    if native:
+        register_sources(meta, data, len(shots))
     now = time.time_ns() // 1000
     meta.update(draft_id=draft_id, draft_name=name, draft_cover="draft_cover.jpg",
                 draft_fold_path=folder.as_posix(), draft_root_path=package.as_posix(),
@@ -348,7 +364,7 @@ def create_draft(path: Path, *, neural_percent=None, snapshot=None, delivery=Non
     atomic_json(meta_path, meta)
     result = dict(folder=str(folder), id=draft_id, duration=duration, fps=fps,
                   shots=len(shots), subtitles=len(lines), tracks=len(expected),
-                  mode="neural-comparison" if bases else "finished",
+                  mode="originals" if native else "neural-comparison" if bases else "finished",
                   neuralPercent=neural_percent, neuralShots=neural_shots,
                   layout=[dict(name=t["name"], type=t["type"], segments=len(t["segments"]))
                           for t in saved["tracks"]],

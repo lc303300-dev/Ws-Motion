@@ -33,7 +33,8 @@ async function collect(entries, prefix="", files=[]) {
 export function binFolders(api, library, url, draw) {
   const panel = library.closest(".cut-bin"), path = $("bin-path"), message = $("bin-message");
   const dialog = $("bin-dialog"), name = $("bin-name"), stop = $("bin-stop");
-  let folders = [], rows = [], folder = "", busy = false, request, cancelled = false, highlight;
+  let folders = [], rows = [], removed = [], folder = "", busy = false, request, cancelled = false, highlight;
+  let trash = false;
   function info(text, error=false) {
     message.classList.toggle("error",error);
     message.textContent = text;
@@ -42,11 +43,12 @@ export function binFolders(api, library, url, draw) {
     highlight?.classList.remove("bin-over");
     highlight = null;
   }
-  function render(next) {
+  function render(next, showRemoved=false) {
     folder = next;
+    trash = showRemoved && removed.length > 0;
     const prefix = folder ? folder+"/" : "";
-    const visible = rows.filter(x => x.folder === folder);
-    const children = folders.filter(f => f.startsWith(prefix) && !f.slice(prefix.length).includes("/"));
+    const visible = trash ? removed : rows.filter(x => x.folder === folder);
+    const children = trash ? [] : folders.filter(f => f.startsWith(prefix) && !f.slice(prefix.length).includes("/"));
     $("source-total").textContent = visible.length + " 项";
     path.replaceChildren();
     function crumb(label, target) {
@@ -57,10 +59,17 @@ export function binFolders(api, library, url, draw) {
     }
     crumb("全部素材","");
     let current = "";
-    for (const piece of folder ? folder.split("/") : []) {
+    for (const piece of !trash && folder ? folder.split("/") : []) {
       current = current ? current+"/"+piece : piece;
       path.append("›");
       crumb(piece,current);
+    }
+    if (removed.length) {
+      const toggle = button("已移除 "+removed.length, () => render(folder,!trash));
+      toggle.className = "bin-trash";
+      toggle.setAttribute("aria-pressed",String(trash));
+      toggle.title = trash ? "返回素材库" : "查看并恢复已移除素材";
+      path.append(toggle);
     }
     path.scrollLeft = path.scrollWidth;
     library.replaceChildren();
@@ -82,33 +91,38 @@ export function binFolders(api, library, url, draw) {
       tile.append(open,more);
       library.append(tile);
     }
-    draw(visible);
+    draw(visible,trash);
     if (!library.childElementCount) {
       const empty = button("＋ 拖入素材或点击导入", () => $("bin-files").click());
       empty.className = "bin-empty";
       library.append(empty);
     }
   }
-  async function refresh(next=folder) {
+  async function refresh(next=folder, showRemoved=trash) {
     $("source-refresh").disabled = true;
     try {
       const data = await api("source-bin");
-      ({folders, items: rows} = data);
+      ({folders, items: rows, removed=[]} = data);
       originals.clear();
-      for (const row of rows) if (row.src && row.kind==="video" && !row.unavailable) {
+      for (const row of [...rows,...removed]) if (row.src && row.kind==="video" && !row.unavailable) {
         originals.set(row.id,{id:row.id,type:"video",src:row.src,fps:row.fps,duration:row.duration,url:url(row,{raw:true})});
       }
-      render(folders.includes(next) ? next : "");
+      render(folders.includes(next) ? next : "",showRemoved);
     } catch (e) { info(e.message,true); }
     finally { $("source-refresh").disabled = false; }
   }
   async function change(command) {
-    if (busy) return;
+    if (busy) return false;
+    busy = true;
     try {
+      const scroll = library.scrollTop;
       await api("source-bin",command);
-      info("已更新素材库");
+      info(command.op==="remove" ? "已移除，原文件和时间线保留" : command.op==="restore" ? "已恢复素材" : "已更新素材库");
       await refresh();
-    } catch(e) { info(e.message,true); }
+      library.scrollTop = scroll;
+      return true;
+    } catch(e) { info(e.message,true); return false; }
+    finally { busy = false; }
   }
   function edit(child) {
     if (busy || dialog.open) return;
@@ -171,7 +185,7 @@ export function binFolders(api, library, url, draw) {
       message.title = errors.join("\n");
       info([cancelled?"已取消":"", "导入 "+added+" 项",duplicate?"重复 "+duplicate+" 项":"",
         errors.length?"跳过 "+errors.length+" 项 · "+errors[0]:""].filter(Boolean).join(" · "),!!errors.length);
-      await refresh();
+      await refresh(target,false);
       busy = false;
       $("bin-import").disabled = $("bin-mkdir").disabled = $("bin-directory-open").disabled = false;
     }
@@ -212,5 +226,6 @@ export function binFolders(api, library, url, draw) {
     }
   });
   void refresh();
-  return {file:id=>rows.find(row=>row.id===id)?.name};
+  return {file:id=>[...rows,...removed].find(row=>row.id===id)?.name,
+    membership:(key,restore)=>change({op:restore?"restore":"remove",key})};
 }

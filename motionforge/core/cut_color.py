@@ -63,10 +63,10 @@ def lookup(table, rgb):
 
 
 @lru_cache(maxsize=64)
-def build(input_key, values, look_key, amount):
+def build(input_key, values, look_key, amount, input_amount=1):
     rgb = np.indices((SIZE,)*3, dtype=np.float32)[::-1].reshape(3, -1).T / (SIZE-1)
     if input_key:
-        rgb = lookup(read_cube(*input_key), rgb)
+        rgb = rgb*(1-input_amount) + lookup(read_cube(*input_key), rgb)*input_amount
     exp, contrast, saturation, temp, tint, high, low = values
     rgb *= 2 ** exp
     rgb += np.array([temp*.0015+tint*.0005, -tint*.001, -temp*.0015+tint*.0005])
@@ -90,12 +90,16 @@ def recipe(project, root, layer, t, override=None):
     src = project.assets[layer.assetId].inputLut
     look = effect(project, "lut", t)
     grade = override or layer.grade
+    if grade and not grade.enabled:
+        src, grade = None, None
+    elif grade and grade.inputLut:
+        src = grade.inputLut
     if not (src or grade or look):
         return None
     g = grade or ClipGrade()
     return build(cube_path(root, src) if src else None,
                  (g.exposure,g.contrast,g.saturation,g.temperature,g.tint,g.highlights,g.shadows),
-                 cube_path(root, look.lut) if look else None, look.amount if look else 0)
+                 cube_path(root, look.lut) if look else None, look.amount if look else 0, g.inputAmount)
 
 
 def grade_image(image, cube):

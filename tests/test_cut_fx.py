@@ -109,6 +109,18 @@ class ColorPipeline(unittest.TestCase):
         self.doc["adjustments"][-1].update(start=2.08,end=3)
         Project.model_validate(self.doc)
 
+    def test_clip_input_lut_bypass_and_amount(self):
+        (self.root/"test.cube").write_text("LUT_3D_SIZE 2\n"+"1 0 0\n"*8,encoding="utf-8")
+        p = Project.model_validate(self.doc)
+        first, second = p.compositions["main"].layers[:2]
+        first.grade = ClipGrade(inputLut="test.cube",enabled=False,inputAmount=.5)
+        self.assertIsNone(cut_color.recipe(p,self.root,first,0))
+        first.grade.enabled = True
+        self.assertEqual(cut_color.recipe(p,self.root,first,0)[0][:3],bytes([128,0,0]))
+        self.assertIsNone(cut_color.recipe(p,self.root,second,4))
+        first.grade.enabled = False
+        self.assertEqual(cut_color.recipe(p,self.root,first,1)[0][:3],bytes([255,0,0]))
+
     def test_cube_strength_exposure_alpha_and_disabled_effect(self):
         (self.root/"test.cube").write_text("LUT_3D_SIZE 2\n"+"1 0 0\n"*8,encoding="utf-8")
         p = Project.model_validate(self.doc)

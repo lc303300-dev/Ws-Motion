@@ -75,7 +75,7 @@ export function colorSource(player,layer,t,source,w,h) {
   const project=player.project, asset=project.spec.assets[layer.assetId];
   const fx=project.spec.adjustments?.find(x=>x.kind==="lut" && x.enabled!==false && x.start<=t && t<x.end && x.amount!==0);
   const grade=draft?.id===layer.id ? draft.grade : layer.grade;
-  if(!asset.inputLut && !grade && !fx) return source;
+  if(!fx && (grade?.enabled===false || (!asset.inputLut && !grade))) return source;
   const key=JSON.stringify([project.projectId,asset.inputLut,fx?.lut,fx?.amount,grade]);
   if(!tables.has(key)) {
     const args=new URLSearchParams({project:project.projectId,revision:project.revision,layer:layer.id,t});

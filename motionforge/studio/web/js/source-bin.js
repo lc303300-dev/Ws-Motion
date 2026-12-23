@@ -1,5 +1,6 @@
 import { projectId } from "./ws.js?v=9";
 import { binFolders } from "./bin-folders.js";
+import { confirmDelete } from "./confirm.js";
 
 const $ = id => document.getElementById(id);
 const fixed = t => t.toFixed(3);
@@ -112,16 +113,17 @@ export function sourceBin(api, pause) {
     const interval = source.duration ? " · " + range() : "";
     selection = "候选素材 " + source.relative + interval + (source.duration ? "（不含出点）" : "");
     chip.textContent = source.name + interval + " ×";
+    chip.dataset.key = source.id;
     chip.hidden = false;
     dialog.close();
   };
   chip.onclick = () => { selection = ""; chip.hidden = true; };
-  const folders = binFolders(api,library,url,rows => {
+  const folders = binFolders(api,library,url,(rows,removed) => {
       for (const row of rows) {
         const b = document.createElement("button"), art = document.createElement("div");
         b.className = "bin-item";
         b.title = row.relative;
-        b.draggable = !row.unavailable;
+        b.draggable = !removed && !row.unavailable;
         b.ondragstart = e => {
           const mark = marks.get(row.id);
           e.dataTransfer.effectAllowed = "copyMove";
@@ -130,7 +132,7 @@ export function sourceBin(api, pause) {
           e.dataTransfer.setData("application/x-motion-source",JSON.stringify({key:row.id,name:row.name,
             start:mark ? mark.start/row.fps : 0, end:mark ? Math.min(row.duration,mark.end/row.fps) : row.duration}));
         };
-        b.disabled = !!row.unavailable;
+        b.disabled = !!row.unavailable || removed;
         art.className = "bin-art";
         if (row.unavailable || row.kind === "audio") art.textContent = row.unavailable ? "无法预览" : "音频";
         else {
@@ -151,7 +153,22 @@ export function sourceBin(api, pause) {
         folder.textContent = row.relative.split("/").slice(0,-1).join("/") || "素材";
         b.append(art,name,folder);
         b.onclick = () => open(row);
-        library.append(b);
+        const tile = document.createElement("div"), action = document.createElement("button");
+        tile.className = "bin-media";
+        action.type = "button";
+        action.className = removed ? "bin-action restore" : "bin-action";
+        action.setAttribute("aria-label",(removed ? "恢复素材 " : "删除素材 ")+row.name);
+        action.title = removed ? "恢复至 "+(row.folder || "全部素材") : "从本工程各版本的素材库移除，保留原文件和时间线";
+        action.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="' +
+          (removed ? "M4 4v6h6M4 10a9 9 0 1 1 2 8" : "M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7") + '"/></svg>';
+        action.onclick = () => {
+          if (removed) return folders.membership(row.id,true);
+          confirmDelete(`从素材库移除「${row.relative}」？本工程所有版本都会同步移除。原文件和时间线片段将保留，可在「已移除」中恢复。`, async () => {
+            if (await folders.membership(row.id,false) && chip.dataset.key===row.id) chip.click();
+          });
+        };
+        tile.append(b,action);
+        library.append(tile);
       }
   });
   return {selection: () => selection,file:folders.file};
