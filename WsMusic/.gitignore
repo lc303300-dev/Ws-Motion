@@ -1,0 +1,11 @@
+.venv/
+.cache/
+runs/
+*.egg-info/
+__pycache__/
+build/
+dist/
+*.wav
+*.aif*
+*.als
+.env

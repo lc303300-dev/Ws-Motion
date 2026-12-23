@@ -1,0 +1,70 @@
+{
+  "keys": {
+    "voice": "felt",
+    "gain": 0.145,
+    "pan": -0.2,
+    "send": 0.31,
+    "program": 0,
+    "live": "Grand Piano · soft",
+    "sample": "piano",
+    "blend": 0.91,
+    "release": 0.57
+  },
+  "lead": {
+    "voice": "glass",
+    "gain": 0.177,
+    "pan": 0.14,
+    "send": 0.39,
+    "program": 11,
+    "live": "Electric / bell mallet",
+    "sample": "harp",
+    "blend": 0.76,
+    "release": 0.86
+  },
+  "bass": {
+    "voice": "round",
+    "gain": 0.083,
+    "pan": 0,
+    "send": 0.04,
+    "program": 33,
+    "live": "Analog · sub"
+  },
+  "strings": {
+    "voice": "bow",
+    "gain": 0.106,
+    "pan": 0.05,
+    "send": 0.38,
+    "program": 48,
+    "live": "String Ensemble · legato",
+    "sample": "ensemble",
+    "blend": 0.91,
+    "release": 0.9,
+    "attack": 0.19
+  },
+  "pulse": {
+    "voice": "wood",
+    "gain": 0.093,
+    "pan": -0.34,
+    "send": 0.23,
+    "program": 12,
+    "live": "Mallets · muted",
+    "sample": "marimba",
+    "blend": 0.94
+  },
+  "drums": {
+    "voice": "kit",
+    "gain": 0.103,
+    "pan": 0,
+    "send": 0.11,
+    "program": 0,
+    "live": "Drum Rack · 36 / 37 / 42"
+  },
+  "air": {
+    "voice": "bloom",
+    "gain": 0.031,
+    "pan": 0.33,
+    "send": 0.46,
+    "program": 89,
+    "live": "Wavetable · airy swell"
+  }
+}

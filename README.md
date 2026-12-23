@@ -141,7 +141,7 @@ Windows x64 上安装 Chrome，更新 WsMotion 并重启 Studio Lite，在「设
 
 在 Studio Lite 的「设置 → 本机应用」中查看 Blender 后台自检与 Ableton Live 12 Suite 的实际连接。Windows 上「已就绪」表示找到了默认安装位置的 Live 和 WsMusic 命令，只有收到 Live 12 的 WsMusicOSC 协议 2 回应才显示「已连接」。打开设置和重新检测均不会启动 Live。
 
-本工作区调用 Live 时使用 `python -m motionforge live` 代替 `wsmusic live`，后续参数沿用 WsMusic。需要安装项目 Windows 依赖、同级 WsMusic 虚拟环境或 PATH 中的 wsmusic，并在 Live 的 MIDI 控制界面启用 WsMusicOSC。
+本工作区调用 Live 时使用 `python -m motionforge live`，后续参数沿用 [WsMusic](WsMusic/README.md)。按 [Windows 部署指南](WINDOWS-DEPLOYMENT.md) 安装仓库内的 `WsMusic/.venv`。Studio 优先使用该环境，其次查找同级 WsMusic 环境和 PATH。连接 Live 还需在 MIDI 控制界面启用 [WsMusicOSC](WsMusic/live/README.md)。
 
 - `python -m motionforge live ensure` 和设置中的「后台启动」可手动唤起。首次执行 `python -m motionforge live inspect 0` 等宿主操作时会自动唤起并等待握手。已有桌面 Live 保持原样。写入操作仍遵循 WsMusic 的工程校验，不自动重试。
 - `status`、`plan`、`stop`、离线制作和普通 Studio 启动均不唤起 Live。直接运行外部 WsMusic 命令保留其原行为。

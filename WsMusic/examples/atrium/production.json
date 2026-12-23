@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "template": "room.json",
+  "versions": [
+    {"id":"Atrium-30","brief":"brief.json","score":"room-full.json"},
+    {"id":"Atrium-15","brief":"short.json","score":"room-short.json"}
+  ]
+}

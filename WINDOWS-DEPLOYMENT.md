@@ -21,12 +21,19 @@ py -3.11 -m venv .venv
 $py = './.venv/Scripts/python.exe'
 & $py -m pip install --cache-dir tasks/_cache/pip -e '.[cinema]'
 & $py -m pip check
+& $py -m venv WsMusic/.venv
+$musicPy = './WsMusic/.venv/Scripts/python.exe'
+& $musicPy -m pip install --cache-dir tasks/_cache/pip -e './WsMusic[live]'
+& $musicPy -m pip check
+& $musicPy -m unittest discover -s WsMusic/tests
 & $py scripts/configure_mcp.py
 & $py -m motionforge validate tasks/_template/project
 & $py -m unittest discover -s tests
 ```
 
 升级时复用健康的 3.11 虚拟环境，跳过创建命令。配置脚本遇到自定义 Codex 配置时按提示只合并 wsmotion 表。若旧客户端提示 `cannot import name 'is_golden_fixture'`，先退出旧 MCP 会话，重载插件或重启客户端。仅重启 Studio 不会清除客户端 Python 进程缓存。
+
+WsMusic 单独锁定 NumPy 和 SciPy 版本，升级时保留健康的独立环境并重跑安装和测试。上述步骤只安装配乐工具和 OSC 客户端。离线示例见 [WsMusic](WsMusic/README.md)。如需连接 Live 12，请先在 Studio 设置中开启 Ableton Live，再按[桥接说明](WsMusic/live/README.md)配置 WsMusicOSC。
 
 ## 3. 安装并验证社区增强组件
 

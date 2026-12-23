@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools==80.9.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "wsmusic"
+version = "0.1.0"
+description = "Offline score rendering and stem handoff"
+requires-python = ">=3.11,<3.12"
+dependencies = ["numpy==2.2.6", "scipy==1.15.3", "mido==1.3.3", "packaging==25.0"]
+
+[project.optional-dependencies]
+live = ["python-osc==1.9.3"]
+
+[project.scripts]
+wsmusic = "wsmusic.cli:main"

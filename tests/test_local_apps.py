@@ -12,6 +12,21 @@ from motionforge.studio.local_apps import check_app, ensure_live, live_command
 
 
 class LocalAppsTest(unittest.TestCase):
+    def test_music_cli_priority(self):
+        from motionforge.studio import local_apps
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "WsMotion"
+            entry = "Scripts/wsmusic.exe" if os.name == "nt" else "bin/wsmusic"
+            with patch.object(local_apps, "__file__", repo / "motionforge/studio/local_apps.py"), \
+                    patch.object(local_apps.shutil, "which", return_value="on-path"):
+                self.assertEqual(local_apps.music_cli(), "on-path")
+                for base in (repo.parent, repo):
+                    cli = base / "WsMusic/.venv" / entry
+                    cli.parent.mkdir(parents=True)
+                    cli.touch()
+                    self.assertEqual(local_apps.music_cli(), cli)
+
     def setUp(self):
         cache = Path(__file__).resolve().parents[1] / "tasks/_cache"
         cache.mkdir(parents=True, exist_ok=True)

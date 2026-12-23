@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "template": "release.json",
+  "versions": [
+    {"id":"Atrium-30","brief":"brief.json","score":"release-full.json"},
+    {"id":"Atrium-15","brief":"short.json","score":"release-short.json"}
+  ]
+}

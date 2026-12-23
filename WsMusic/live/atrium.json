@@ -1,0 +1,6 @@
+{
+  "keys":{"path":["sounds","Piano & Keys","Grand Piano.adg"],"active":true,"mix":{"volume":0.71,"panning":-0.12,"send":0.42}},
+  "lead":{"path":["sounds","Mallets","Basic Brushed Bells.adg"],"active":false},
+  "strings":{"path":["sounds","Strings","Magnetic Strings.adg"],"active":false},
+  "pulse":{"path":["sounds","Mallets","Basic Bright Marimba.adg"],"active":false}
+}

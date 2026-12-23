@@ -1,0 +1,9 @@
+{
+  "keys":{"voice":"felt","gain":0.105,"pan":-0.2,"send":0.31,"program":0,"live":"Grand Piano · soft"},
+  "lead":{"voice":"glass","gain":0.115,"pan":0.14,"send":0.39,"program":11,"live":"Electric / bell mallet"},
+  "bass":{"voice":"round","gain":0.113,"pan":0,"send":0.04,"program":33,"live":"Analog · sub"},
+  "strings":{"voice":"bow","gain":0.053,"pan":0.05,"send":0.38,"program":48,"live":"String Ensemble · legato"},
+  "pulse":{"voice":"wood","gain":0.078,"pan":-0.34,"send":0.23,"program":12,"live":"Mallets · muted"},
+  "drums":{"voice":"kit","gain":0.151,"pan":0,"send":0.11,"program":0,"live":"Drum Rack · 36 / 37 / 42"},
+  "air":{"voice":"bloom","gain":0.065,"pan":0.33,"send":0.46,"program":89,"live":"Wavetable · airy swell"}
+}

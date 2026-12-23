@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "id": "atrium-pilot",
+  "sample_rate": 48000,
+  "fps": [
+    25,
+    1
+  ],
+  "duration_samples": 480000,
+  "tempo_bpm": 96,
+  "meter": [
+    4,
+    4
+  ],
+  "anchors": [
+    {
+      "frame": 0,
+      "role": "open"
+    }
+  ],
+  "style": "天井 / Atrium · 现代建筑短片。克制钢琴、温暖弦乐、细腻脉冲。四个画面节点锁帧。无人声、无旁白，不加外部音效。"
+}

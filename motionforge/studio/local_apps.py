@@ -31,16 +31,20 @@ def blender_status():
 
 
 def music_cli():
-    root = Path(__file__).resolve().parents[3] / "WsMusic"
-    local = root / ".venv" / ("Scripts/wsmusic.exe" if os.name == "nt" else "bin/wsmusic")
-    return local if local.is_file() else shutil.which("wsmusic")
+    repo = Path(__file__).resolve().parents[2]
+    entry = "Scripts/wsmusic.exe" if os.name == "nt" else "bin/wsmusic"
+    for base in (repo, repo.parent):
+        local = base / "WsMusic" / ".venv" / entry
+        if local.is_file():
+            return local
+    return shutil.which("wsmusic")
 
 
 def live_status():
     require_enabled("ableton")
     cli = music_cli()
     if not cli:
-        return "无法检测", "未找到 WsMusic，请检查同级 WsMusic 虚拟环境或 PATH。"
+        return "无法检测", "请按 WINDOWS-DEPLOYMENT.md 安装仓库内的 WsMusic。"
     result = subprocess.run(
         [cli, "live", "status"], capture_output=True, encoding="utf-8", errors="replace",
         env={**os.environ, "PYTHONUTF8": "1", "PYTHONDONTWRITEBYTECODE": "1"},
