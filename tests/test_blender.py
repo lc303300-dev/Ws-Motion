@@ -25,6 +25,8 @@ class BlenderTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(dir=cache)
         self.addCleanup(tmp.cleanup)
         self.work = Path(tmp.name).resolve()
+        self.enterContext(patch("motionforge.studio.local_apps.APP_DIR", self.work))
+        (self.work / "blender").touch()
         self.spec = self.work/"project/spec.json"
         self.spec.parent.mkdir()
         shutil.copyfile(ROOT/"tasks/_template/project/spec.json", self.spec)

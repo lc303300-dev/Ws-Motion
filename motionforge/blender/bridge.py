@@ -17,6 +17,8 @@ FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def executable():
+    from motionforge.studio.local_apps import require_enabled
+    require_enabled("blender")
     if override := os.environ.get("MOTIONFORGE_BLENDER"):
         path = Path(override)
         if not path.is_absolute() or not path.is_file():
@@ -208,6 +210,8 @@ def attach(store, video, has_audio, at, shot, verified):
 
 
 def command(args):
+    from motionforge.studio.local_apps import require_enabled
+    require_enabled("blender")
     from motionforge.__main__ import report, resolve_studio_target
 
     if args.action == "doctor":

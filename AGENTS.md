@@ -14,6 +14,8 @@
 
 ## 核心硬约束
 
+- **本机应用授权**：Blender、Ableton Live 和 WsMJ 仅在用户于 Studio 设置中开启对应开关后才能调用。关闭时提示用户开启，不自行更改开关或绕行外部命令。
+
 - **剪辑开工与素材预读**：从素材目录选镜前按 [VIDEO-INDEX.md](VIDEO-INDEX.md#剪辑开工) 运行只读 `python scripts/video_index.py intake "<素材根目录>" --mode visual|dialogue|mixed`（建筑/航拍/混剪默认 `visual`，访谈/口播用 `dialogue` 并加 `--audio`，混合片用 `mixed` + `--sound-key`）。缺索引时把返回的 `handoff` 原文交给用户转发给 DSH 或轻量模型窗口；主剪窗口不自动全量看片、不自动派单。索引只写可复核视听事实，严禁写入审美、评分或选段决策。
 - **任务与接力**：一个视频任务只占一个项目标签，备选稿用 `python -m motionforge version "<ID>" --create "短版本名"` 在原项目内另存，共享素材不覆盖旧依赖。续作先跑 `python -m motionforge handoff "项目名称"`；首次制作复制 `tasks/_template/` 到 `tasks/<YYYYMMDD-HHMM-slug>/` 并登记台账。收工更新 `00-brief.md` 开头「当前接手状态」、`task.json` 的 `aliases` 和台账。
 - **新片制作前问答**：新片制作、衍生新片或「准备开始制作」时，先只读核对资料，再发一轮原生选择题确认底图处理、时长、画幅、配乐与音效；未收到用户实际答复前不得开工、上传或发起生成，确认结果写入 `02-work/intake.json`。完整题表与字段见 [production-workflow.md](knowledge/guides/production-workflow.md#2-制作前问答)。

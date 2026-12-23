@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>设置 · MotionForge</title>
   <link rel="stylesheet" href="/static/style.css?v=2">
-  <link rel="stylesheet" href="/static/settings.css?v=2">
+  <link rel="stylesheet" href="/static/settings.css?v=3">
   <link rel="stylesheet" href="/static/navigation.css?v=1">
   <script type="module" src="/static/js/navigation.js?v=1"></script>
-  <script type="module" src="/static/js/settings.js?v=5"></script>
+  <script type="module" src="/static/js/settings.js?v=6"></script>
 </head>
 <body>
   <header class="toolbar">
@@ -23,26 +23,28 @@
         <h2 id="apps-heading">本机应用</h2>
         <button id="check-apps" type="button">重新检测</button>
       </div>
-      <p class="minor">后台运行 Blender 自检，只读查询 Live 和 WsMJ。检测不会启动 Live 或专用浏览器。</p>
-      <div class="provider-row" id="blender" role="status">
+      <p class="minor">开启后允许 Agent 调用。关闭后阻止新调用，已运行的应用和任务会保留。</p>
+      <div class="provider-row" id="blender" role="group">
         <div><strong>Blender</strong><span class="minor"></span></div>
+        <button class="app-switch" type="button" role="switch" aria-label="允许 Agent 调用 Blender" aria-checked="false" disabled></button>
         <b>等待检测</b>
         <a class="app-download" href="https://www.blender.org/download/"
            target="_blank" rel="noopener noreferrer" title="打开 Blender 官方下载页">下载</a>
       </div>
-      <div class="provider-row" id="ableton" role="status">
+      <div class="provider-row" id="ableton" role="group">
         <div><strong>Ableton Live 12 Suite</strong><span class="minor"></span></div>
+        <button class="app-switch" type="button" role="switch" aria-label="允许 Agent 调用 Ableton Live 12 Suite" aria-checked="false" disabled></button>
         <b>等待检测</b>
         <button id="start-live" type="button" hidden>后台启动</button>
         <a class="app-download" href="https://pan.baidu.com/s/1-abIuQcVyNK50aPneHpTMA?pwd=6666"
            target="_blank" rel="noopener noreferrer" title="百度网盘 · 提取码 6666">下载</a>
       </div>
-      <div class="provider-row" id="wsmj" role="status">
+      <div class="provider-row" id="wsmj" role="group">
         <div><strong>WsMJ · Midjourney</strong><span class="minor"></span></div>
+        <button class="app-switch" type="button" role="switch" aria-label="允许 Agent 调用 WsMJ · Midjourney" aria-checked="false" disabled></button>
         <b>等待检测</b>
         <button id="start-wsmj" type="button" hidden>后台启动</button>
-        <button id="enable-wsmj" type="button" hidden>启用</button>
-        <button id="disable-wsmj" type="button" hidden>停用</button>
+        <button id="enable-wsmj" type="button" hidden>更新</button>
       </div>
     </section>
     <h2>API 设置</h2>

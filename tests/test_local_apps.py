@@ -12,6 +12,28 @@ from motionforge.studio.local_apps import check_app, ensure_live, live_command
 
 
 class LocalAppsTest(unittest.TestCase):
+    def setUp(self):
+        cache = Path(__file__).resolve().parents[1] / "tasks/_cache"
+        cache.mkdir(parents=True, exist_ok=True)
+        self.apps = Path(self.enterContext(tempfile.TemporaryDirectory(dir=cache)))
+        self.enterContext(patch("motionforge.studio.local_apps.APP_DIR", self.apps))
+        for name in ("blender", "ableton"):
+            (self.apps / name).touch()
+
+    @patch("motionforge.studio.local_apps.subprocess.run")
+    def test_switch_blocks_agent_and_status(self, run):
+        from motionforge.blender.bridge import doctor
+        for name in ("blender", "ableton"):
+            self.assertFalse(check_app(name, action="disable")["enabled"])
+            self.assertFalse(check_app(name, start=True)["enabled"])
+        for call in (doctor, ensure_live, lambda: live_command(Namespace(operation="status", options=[]))):
+            with self.assertRaisesRegex(ValueError, "允许 Agent"):
+                call()
+        run.assert_not_called()
+        with patch("motionforge.studio.local_apps.blender_status", return_value=("可调用", "ok")):
+            self.assertTrue(check_app("blender", action="enable")["enabled"])
+            self.assertTrue(check_app("blender")["enabled"])
+
     @unittest.skipUnless(os.name == "nt", "Windows tray installer")
     def test_mj_installation_preserves_private_data_and_failed_update(self):
         from plugins.wsmj import install

@@ -238,6 +238,8 @@ class Tray:
 
 
 if __name__ == "__main__":
+    from .local_apps import require_enabled
+    require_enabled("ableton")
     ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
     mutex = win32event.CreateMutex(None, False, "Local\\MotionForge.Live12.Tray")
     if win32api.GetLastError() != 183 and not running():

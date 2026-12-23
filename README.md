@@ -114,6 +114,8 @@ Studio 地址为 `http://127.0.0.1:8765`。点击编辑器顶部「返回首页�
 
 ## 本机应用与后台启动
 
+在「设置 → 本机应用」用每行右侧的开关授权 Agent。Blender 和 Ableton Live 默认关闭，WsMJ 保留已有状态。开关按本机工作区保存。关闭后 WsMotion 不再检测或调用对应应用，已经运行的任务和应用会保留。开启 Blender 会执行后台自检，开启 Live 只查询连接。
+
 ### WsMJ · Midjourney
 
 Windows x64 上安装 Chrome，更新 WsMotion 并重启 Studio Lite，在「设置 → 本机应用 → WsMJ」点击「启用」。首次启用从 registry.npmjs.org 获取锁定版本的独立组件，校验完整性，在本机编译托盘并离线验证 MCP。无需另装 WsMJ、Node.js 或 npm。普通剪辑和其他本机应用不加载插件运行环境。

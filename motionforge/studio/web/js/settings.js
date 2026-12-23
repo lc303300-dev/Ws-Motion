@@ -231,11 +231,13 @@ async function checkApp(name, action = "") {
   row.ariaBusy = "true";
   const label = row.querySelector("b");
   const detail = row.querySelector("span");
-  label.textContent = ({start: "启动中…", enable: "安装中…", disable: "停用中…"})[action] || "检测中…";
-  const button = row.querySelector("button");
-  for (const control of row.querySelectorAll("button")) control.hidden = true;
+  label.textContent = ({start: "启动中…", enable: name === "wsmj" ? "安装中…" : "开启中…", disable: "停用中…"})[action] || "检测中…";
+  const toggle = row.querySelector(".app-switch");
+  toggle.disabled = true;
+  const button = row.querySelector('[id^="start-"]');
+  for (const control of row.querySelectorAll("button[id]")) control.hidden = true;
   label.dataset.ok = label.dataset.error = "false";
-  detail.textContent = action === "enable" ? "正在准备独立组件并验证 MCP，首次下载可能需要几分钟。" : "";
+  detail.textContent = name === "wsmj" && action === "enable" ? "正在准备独立组件并验证 MCP，首次下载可能需要几分钟。" : "";
   try {
     const response = await fetch(`/api/settings/apps/${name}${action ? "/" + action : ""}`, {
       method: "POST", headers: action ? { "X-Studio-Action": action + "-" + (name === "ableton" ? "live" : name) } : {},
@@ -246,10 +248,12 @@ async function checkApp(name, action = "") {
     detail.textContent = `${result.detail} · ${new Date().toLocaleTimeString()}`;
     label.dataset.ok = String(["可调用", "已连接", "已就绪"].includes(result.status));
     if (button) button.hidden = !["已就绪", "启动失败", "连接超时", "端口占用"].includes(result.status);
+    if (typeof result.enabled === "boolean") {
+      toggle.setAttribute("aria-checked", String(result.enabled));
+      toggle.disabled = false;
+    }
     if (name === "wsmj" && typeof result.enabled === "boolean") {
-      $("enable-wsmj").hidden = result.enabled && !result.update;
-      $("enable-wsmj").textContent = result.enabled ? "更新" : "启用";
-      $("disable-wsmj").hidden = !result.enabled;
+      $("enable-wsmj").hidden = !result.enabled || !result.update;
     }
   } catch {
     label.textContent = "检测失败";
@@ -272,7 +276,9 @@ async function checkApps() {
 
 $("check-apps").addEventListener("click", () => checkApps());
 for (const row of appRows) {
-  for (const button of row.querySelectorAll("button")) {
+  const toggle = row.querySelector(".app-switch");
+  toggle.addEventListener("click", () => checkApp(row.id, toggle.getAttribute("aria-checked") === "true" ? "disable" : "enable"));
+  for (const button of row.querySelectorAll("button[id]")) {
     button.addEventListener("click", () => checkApp(row.id, button.id.split("-")[0]));
   }
 }

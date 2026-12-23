@@ -1003,7 +1003,8 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
     def control_local_app(name: str, action: str, request: Request):
         from motionforge.studio.local_apps import check_app
 
-        actions = {"ableton": ("start",), "wsmj": ("start", "enable", "disable")}
+        switch = ("enable", "disable")
+        actions = {"blender": switch, "ableton": (*switch, "start"), "wsmj": (*switch, "start")}
         if action not in actions.get(name, ()):
             raise HTTPException(404, "未知的本机应用操作")
         target = "live" if name == "ableton" else name

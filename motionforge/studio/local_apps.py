@@ -9,6 +9,15 @@ import sys
 import time
 
 
+APP_DIR = Path(__file__).resolve().parents[2] / ".motionforge/apps"
+NATIVE = {"blender": "Blender", "ableton": "Ableton Live 12 Suite"}
+
+
+def require_enabled(name):
+    if not (APP_DIR / name).is_file():
+        raise ValueError(f"请先在设置 → 本机应用中开启 {NATIVE[name]}，允许 Agent 调用。")
+
+
 def blender_status():
     from motionforge.blender.bridge import doctor
 
@@ -28,6 +37,7 @@ def music_cli():
 
 
 def live_status():
+    require_enabled("ableton")
     cli = music_cli()
     if not cli:
         return "无法检测", "未找到 WsMusic，请检查同级 WsMusic 虚拟环境或 PATH。"
@@ -65,6 +75,7 @@ def live_status():
 
 
 def ensure_live():
+    require_enabled("ableton")
     status, detail = live_status()
     if status == "已就绪":
         log = Path(__file__).resolve().parents[2] / "tasks/_cache/live-tray.log"
@@ -91,6 +102,7 @@ def ensure_live():
 
 
 def live_command(args):
+    require_enabled("ableton")
     cli = music_cli()
     if not cli:
         raise ValueError("找不到 WsMusic")
@@ -101,10 +113,13 @@ def live_command(args):
         if args.operation == "ensure":
             print(detail)
             return 0
+    require_enabled("ableton")
     return subprocess.run([cli, "live", args.operation, *args.options], encoding="utf-8").returncode
 
 
 def mj_command(args):
+    if args.operation == "enable":
+        raise ValueError("请在设置 → 本机应用中开启 WsMJ，允许 Agent 调用。")
     if args.operation not in ("status", "ensure", "enable", "disable"):
         try:
             from plugins.wsmj.controller import execute
@@ -126,6 +141,15 @@ def check_app(name, *, start=False, action="status"):
     if not lock.acquire(blocking=False):
         return {"status": "正在检测", "detail": "另一项检测尚未结束，请稍后重试。"}
     try:
+        if name in NATIVE:
+            marker = APP_DIR / name
+            if action == "enable":
+                APP_DIR.mkdir(parents=True, exist_ok=True)
+                marker.touch()
+            elif action == "disable":
+                marker.unlink(missing_ok=True)
+            if not marker.is_file():
+                return {"enabled": False, "status": "未启用", "detail": "开启后允许 Agent 调用。"}
         if name == "blender":
             status, detail = blender_status()
         elif name == "wsmj":
@@ -142,4 +166,4 @@ def check_app(name, *, start=False, action="status"):
         status, detail = "检测失败", "请检查本机程序和接入工具是否正常。"
     finally:
         lock.release()
-    return {"status": status, "detail": detail}
+    return {"status": status, "detail": detail, "enabled": (APP_DIR / name).is_file()}
