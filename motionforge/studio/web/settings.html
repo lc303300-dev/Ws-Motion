@@ -8,7 +8,7 @@
   <link rel="stylesheet" href="/static/settings.css?v=2">
   <link rel="stylesheet" href="/static/navigation.css?v=1">
   <script type="module" src="/static/js/navigation.js?v=1"></script>
-  <script type="module" src="/static/js/settings.js?v=4"></script>
+  <script type="module" src="/static/js/settings.js?v=5"></script>
 </head>
 <body>
   <header class="toolbar">
@@ -23,7 +23,7 @@
         <h2 id="apps-heading">本机应用</h2>
         <button id="check-apps" type="button">重新检测</button>
       </div>
-      <p class="minor">后台运行 Blender 自检，只读查询已打开的 Live。结果为上次检测时的状态。</p>
+      <p class="minor">后台运行 Blender 自检，只读查询 Live 和 WsMJ。检测不会启动 Live 或专用浏览器。</p>
       <div class="provider-row" id="blender" role="status">
         <div><strong>Blender</strong><span class="minor"></span></div>
         <b>等待检测</b>
@@ -36,6 +36,13 @@
         <button id="start-live" type="button" hidden>后台启动</button>
         <a class="app-download" href="https://pan.baidu.com/s/1-abIuQcVyNK50aPneHpTMA?pwd=6666"
            target="_blank" rel="noopener noreferrer" title="百度网盘 · 提取码 6666">下载</a>
+      </div>
+      <div class="provider-row" id="wsmj" role="status">
+        <div><strong>WsMJ · Midjourney</strong><span class="minor"></span></div>
+        <b>等待检测</b>
+        <button id="start-wsmj" type="button" hidden>后台启动</button>
+        <button id="enable-wsmj" type="button" hidden>启用</button>
+        <button id="disable-wsmj" type="button" hidden>停用</button>
       </div>
     </section>
     <h2>API 设置</h2>

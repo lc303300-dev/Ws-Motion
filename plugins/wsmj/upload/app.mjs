@@ -1,0 +1,93 @@
+import { defineTool, slipway, z } from '@thenavidm/slipway'
+import { app as upstream } from '../vendor/@thenavidm/midjourney-mcp-cli/dist/app.js'
+import { inspectFiles, pageBridge, resolveHandle, upload, recheck } from './service.mjs'
+import { architectureTool } from './architecture.mjs'
+import { diagnose } from './diagnose.mjs'
+import { trayContext } from '../tray/session.mjs'
+import { allowed } from './config.mjs'
+
+const files = z.array(z.string().min(1)).min(1).max(4)
+  .describe('Paths under this project’s references/ folder. PNG, JPEG or WebP, up to 12 MiB each. Order is preserved.')
+const input = z.object({files})
+
+function connection(ctx) {
+  if (ctx.config.origin !== 'https://www.midjourney.com' ||
+      ctx.config.cdpUrl !== 'http://127.0.0.1:9222' || ctx.config.autoLaunch)
+    throw Error('Use the existing WsMJ browser. Set MIDJOURNEY_CHROME_LAUNCH=0.')
+  return ctx.client.transport
+}
+
+const additions = [
+  architectureTool,
+  defineTool({
+    name:'inspect_uploads', title:'Inspect local image references',
+    description:'Check local images and saved reference receipts. Offline. No uploads or generation.',
+    risk:'read', openWorld:false, input,
+    handler:({files})=>({results:inspectFiles(files)})
+  }),
+  defineTool({
+    name:'upload_images', title:'Upload local references to Midjourney',
+    description:'Upload explicitly authorized reference images using the Midjourney Attachments UI. Returns local mjref: handles for image_prompts only when all originals were verified. Never submits a job. Do not automatically resubmit incomplete uploads.',
+    risk:'write', requireConfirm:true, consequence:'sends local images to the signed-in Midjourney account',
+    summary:args=>'upload '+args.files.length+' authorized reference image(s) to Midjourney',
+    preview:({files})=>inspectFiles(files), input, timeoutMs:550000,
+    handler:({files},ctx)=>upload(files,pageBridge(connection(ctx)),{signal:ctx.signal})
+  }),
+  defineTool({
+    name:'verify_uploads', title:'Recheck previously uploaded originals',
+    description:'Recheck the original images in saved receipts in the existing MJ tab, without resending any file. Stops on access denial.',
+    risk:'write', idempotent:true, summary:args=>'check '+args.files.length+' original(s) and update local receipts',
+    input,timeoutMs:550000,
+    handler:({files},ctx)=>recheck(files,pageBridge(connection(ctx)),{signal:ctx.signal})
+  }),
+  defineTool({
+    name:'attachment_status', title:'Inspect the Midjourney attachment panel',
+    description:'Check visible attachment state, dimensions and mode, without returning account details or sending a file.',
+    risk:'read', input:z.object({}), handler:(_,ctx)=>diagnose(connection(ctx))
+  }),
+  defineTool({
+    name:'attachment_screenshot', title:'Save a local screenshot of the attachment panel',
+    description:'Capture only the open MJ Attachments panel to .local/mj-diagnostics for troubleshooting. May contain thumbnails. No upload.',
+    risk:'write', input:z.object({}), handler:(_,ctx)=>diagnose(connection(ctx),true)
+  })
+]
+
+// Preserve the installed tool's schema, confirmation, pricing and submission path.
+// Only materialize local handles at the boundary, never in a brief or an audit log.
+export function withReferences(tool, resolve = resolveHandle) {
+  if (!['imagine','submit_imagine'].includes(tool.name)) return tool
+  return Object.freeze({...tool,
+    description:tool.description+' WsMJ also accepts verified mjref: handles from upload_images in image_prompts, style_refs or omni_refs.',
+    async handler(args,ctx) {
+      const links = new Map()
+      const mapped = {...args}
+      for (const field of ['image_prompts','style_refs','omni_refs']) {
+        if (!args[field]) continue
+        mapped[field] = args[field].map(value => {
+          if (!value.startsWith('mjref:')) return value
+          const url = resolve(value)
+          links.set(url,value)
+          return url
+        })
+      }
+      if (!links.size) return tool.handler(args,ctx)
+      const redact = text => {
+        for (const [url,ref] of links) text = text.replaceAll(url,ref)
+        return text
+      }
+      try {
+        const result = await tool.handler(mapped,ctx)
+        return JSON.parse(redact(JSON.stringify(result)))
+      } catch (e) {
+        e.message = redact(e.message)
+        throw e
+      }
+    }
+  })
+}
+
+export const app = slipway({...upstream.definition,
+  context:trayContext,
+  tools:[...upstream.definition.tools.map(t=>withReferences(t)), ...additions].filter(t=>allowed.includes(t.name)),
+  instructions:upstream.instructions+' Upload only explicitly authorized non-client images from references/. Never submit on partial upload, verification failure or user cancellation.'
+})

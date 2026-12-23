@@ -225,42 +225,56 @@ for (const category of Object.keys(categories)) {
   });
 }
 
-async function checkApp(name, start = false) {
+async function checkApp(name, action = "") {
   const row = $(name);
+  if (row.ariaBusy === "true") return;
+  row.ariaBusy = "true";
   const label = row.querySelector("b");
   const detail = row.querySelector("span");
-  label.textContent = start ? "启动中…" : "检测中…";
-  if (name === "ableton") $("start-live").hidden = true;
+  label.textContent = ({start: "启动中…", enable: "安装中…", disable: "停用中…"})[action] || "检测中…";
+  const button = row.querySelector("button");
+  for (const control of row.querySelectorAll("button")) control.hidden = true;
   label.dataset.ok = label.dataset.error = "false";
-  detail.textContent = "";
+  detail.textContent = action === "enable" ? "正在准备独立组件并验证 MCP，首次下载可能需要几分钟。" : "";
   try {
-    const response = await fetch(`/api/settings/apps/${name}${start ? "/start" : ""}`, {
-      method: "POST", headers: start ? { "X-Studio-Action": "start-live" } : {},
+    const response = await fetch(`/api/settings/apps/${name}${action ? "/" + action : ""}`, {
+      method: "POST", headers: action ? { "X-Studio-Action": action + "-" + (name === "ableton" ? "live" : name) } : {},
     });
     if (!response.ok) throw new Error();
     const result = await response.json();
     label.textContent = result.status;
     detail.textContent = `${result.detail} · ${new Date().toLocaleTimeString()}`;
     label.dataset.ok = String(["可调用", "已连接", "已就绪"].includes(result.status));
-    if (name === "ableton") $("start-live").hidden = result.status !== "已就绪";
+    if (button) button.hidden = !["已就绪", "启动失败", "连接超时", "端口占用"].includes(result.status);
+    if (name === "wsmj" && typeof result.enabled === "boolean") {
+      $("enable-wsmj").hidden = result.enabled && !result.update;
+      $("enable-wsmj").textContent = result.enabled ? "更新" : "启用";
+      $("disable-wsmj").hidden = !result.enabled;
+    }
   } catch {
     label.textContent = "检测失败";
     detail.textContent = "请确认 Studio 服务已启动并重试。";
   }
-  label.dataset.error = String(label.dataset.ok !== "true");
+  label.dataset.error = String(label.dataset.ok !== "true" && label.textContent !== "未启用");
+  row.ariaBusy = "false";
 }
 
+const appPanel = $("apps-heading").closest("section");
+const appRows = [...appPanel.querySelectorAll(".provider-row")];
 async function checkApps() {
   $("check-apps").disabled = true;
-  await Promise.all(["blender", "ableton"].map(name => checkApp(name)));
-  $("check-apps").disabled = false;
+  try {
+    await Promise.all(appRows.map(row => checkApp(row.id)));
+  } finally {
+    $("check-apps").disabled = false;
+  }
 }
 
-$("check-apps").addEventListener("click", checkApps);
-$("start-live").addEventListener("click", async () => {
-  $("check-apps").disabled = true;
-  await checkApp("ableton", true);
-  $("check-apps").disabled = false;
-});
+$("check-apps").addEventListener("click", () => checkApps());
+for (const row of appRows) {
+  for (const button of row.querySelectorAll("button")) {
+    button.addEventListener("click", () => checkApp(row.id, button.id.split("-")[0]));
+  }
+}
 checkApps();
 load();

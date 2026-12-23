@@ -1,4 +1,4 @@
-"""On-demand checks for the two native production tools."""
+"""On-demand checks for local production tools."""
 import json
 import os
 from pathlib import Path
@@ -104,16 +104,36 @@ def live_command(args):
     return subprocess.run([cli, "live", args.operation, *args.options], encoding="utf-8").returncode
 
 
-_locks = {name: threading.Lock() for name in ("blender", "ableton")}
+def mj_command(args):
+    if args.operation not in ("status", "ensure", "enable", "disable"):
+        try:
+            from plugins.wsmj.controller import execute
+        except ImportError as exc:
+            raise ValueError("缺少 WsMJ 插件，请更新 WsMotion。") from exc
+        return execute(args.operation, args.options)
+    result = check_app("wsmj", action="start" if args.operation == "ensure" else args.operation)
+    print(json.dumps(result, ensure_ascii=False))
+    if args.operation == "ensure":
+        return int(result["status"] != "已连接")
+    return 0 if result["status"] in ("已连接", "已就绪", "未启用") else 1
 
 
-def check_app(name, *, start=False):
+_locks = {name: threading.Lock() for name in ("blender", "ableton", "wsmj")}
+
+
+def check_app(name, *, start=False, action="status"):
     lock = _locks[name]
     if not lock.acquire(blocking=False):
         return {"status": "正在检测", "detail": "另一项检测尚未结束，请稍后重试。"}
     try:
         if name == "blender":
             status, detail = blender_status()
+        elif name == "wsmj":
+            try:
+                from plugins.wsmj.controller import manage
+            except ImportError:
+                return {"status": "未安装", "detail": "缺少 WsMJ 插件，请更新 WsMotion。"}
+            return manage("start" if start else action)
         else:
             status, detail = ensure_live() if start else live_status()
     except subprocess.TimeoutExpired:

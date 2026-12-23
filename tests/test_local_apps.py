@@ -1,13 +1,103 @@
 import json
+import os
+from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 from argparse import Namespace
 from unittest.mock import patch
 
+from plugins.wsmj.controller import mj_status
 from motionforge.studio.local_apps import check_app, ensure_live, live_command
 
 
 class LocalAppsTest(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows tray installer")
+    def test_mj_installation_preserves_private_data_and_failed_update(self):
+        from plugins.wsmj import install
+
+        cache = Path(__file__).resolve().parents[1] / "tasks/_cache"
+        cache.mkdir(parents=True, exist_ok=True)
+        temp = self.enterContext(tempfile.TemporaryDirectory(dir=cache))
+        home = Path(temp) / "插件"
+        self.enterContext(patch.object(install, "HOME", home))
+
+        def prepare(stage):
+            for folder in (*install.FILES, "releases", "vendor", ".local"):
+                (stage / folder).mkdir(parents=True)
+            for file in ("bun.exe", "bunfig.toml", "tsconfig.json", install.TRAY):
+                (stage / file).touch()
+
+        with patch.object(install, "prepare", side_effect=prepare):
+            install.configure(True)
+            receipt = home / ".local/receipt"
+            receipt.write_text("回执", encoding="utf-8")
+            install.configure(True)
+            self.assertEqual(receipt.read_text(encoding="utf-8"), "回执")
+        with patch.object(install, "prepare", side_effect=ValueError("bad download")):
+            with self.assertRaises(ValueError):
+                install.configure(True)
+            self.assertTrue((home / install.TRAY).exists())
+            self.assertTrue((home / "enabled").exists())
+            install.configure(False)
+            self.assertFalse((home / "enabled").exists())
+            self.assertEqual(receipt.read_text(encoding="utf-8"), "回执")
+
+    @patch("plugins.wsmj.controller.subprocess.run")
+    @patch("pathlib.Path.is_file", return_value=True)
+    def test_mj_status_is_offline_and_private(self, exists, run):
+        for code, output, expected in [
+            (1, "running=False desktop=0 ready=False", "已就绪"),
+            (0, "running=True visible=0 ready=True", "已连接"),
+            (0, "running=True ready=False", "等待连接"),
+            (1, "running=True ready=True", "检测失败"),
+            (0, "private", "检测失败"),
+        ]:
+            run.reset_mock()
+            run.return_value = subprocess.CompletedProcess([], code, output, "private")
+            result = mj_status()
+            self.assertEqual(result[0], expected)
+            self.assertNotIn("private", str(result))
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0][1:], ["--status"])
+        exists.return_value = False
+        run.reset_mock()
+        self.assertEqual(mj_status(start=True)[0], "未找到")
+        run.assert_not_called()
+
+    @patch("pathlib.Path.is_file", return_value=True)
+    @patch("plugins.wsmj.controller.subprocess.run")
+    def test_mj_start_rechecks_endpoint(self, run, exists):
+        run.side_effect = [
+            subprocess.CompletedProcess([], 0),
+            subprocess.CompletedProcess([], 0, "running=True ready=True"),
+            subprocess.CompletedProcess([], 4),
+            subprocess.CompletedProcess([], 5),
+            subprocess.TimeoutExpired("tray", 45),
+        ]
+        self.assertEqual(mj_status(start=True)[0], "已连接")
+        self.assertEqual([c.args[0][1] for c in run.call_args_list], ["--ensure", "--status"])
+        for expected in ("端口占用", "连接超时"):
+            self.assertEqual(mj_status(start=True)[0], expected)
+        with patch("plugins.wsmj.controller.manage", side_effect=subprocess.TimeoutExpired("tray", 45)):
+            self.assertEqual(check_app("wsmj", start=True)["status"], "检测超时")
+
+    @patch("plugins.wsmj.controller.subprocess.run")
+    @patch("plugins.wsmj.controller.configure")
+    @patch("pathlib.Path.is_file", return_value=False)
+    def test_disabled_mj_never_installs_or_starts(self, exists, configure, run):
+        for start in (False, True):
+            self.assertIn(check_app("wsmj", start=start)["status"], ("未启用", "不支持"))
+        configure.assert_not_called()
+        run.assert_not_called()
+
+    def test_missing_mj_does_not_affect_live(self):
+        with patch.dict("sys.modules", {"plugins.wsmj.controller": None}), patch(
+            "motionforge.studio.local_apps.live_status", return_value=("已连接", "ok")
+        ):
+            self.assertEqual(check_app("wsmj")["status"], "未安装")
+            self.assertEqual(check_app("ableton")["status"], "已连接")
+
     @patch("motionforge.blender.bridge.doctor")
     def test_blender_requires_runtime(self, doctor):
         doctor.return_value = {"version": "5.3.1", "executable": "blender"}

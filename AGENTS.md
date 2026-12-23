@@ -35,6 +35,8 @@
 
 ## 按需文档路由
 
+用户明确要求 MJ / Midjourney 时，统一使用内置 [WsMJ 插件](plugins/wsmj/README.md) 和其中的提示词技能。以 `python -m motionforge mj` 为入口，不再调用同级 WsMJ 或全局技能中的旧绝对路径。普通制片不依赖此插件。
+
 | 场景 | 文档 |
 | --- | --- |
 | 新片问答、即梦积分/补帧/提示词、配乐、动态参考、AI 增强细则、画布修复 | [knowledge/guides/production-workflow.md](knowledge/guides/production-workflow.md) |

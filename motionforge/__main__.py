@@ -1096,7 +1096,12 @@ def parser():
     commands = app.add_subparsers(dest="command", required=True)
     from motionforge.cinema import add_command
     add_command(commands)
-    from motionforge.studio.local_apps import live_command
+    from motionforge.studio.local_apps import live_command, mj_command
+    mj = commands.add_parser("mj", help="Check or start the dedicated WsMJ browser via its Windows tray")
+    mj.add_argument("operation", choices=("status", "enable", "disable", "ensure", "doctor", "mcp",
+                                          "call", "plan", "prepare", "run", "offline", "review", "picks", "timing"))
+    mj.add_argument("options", nargs=argparse.REMAINDER, help="Paths relative to .motionforge/wsmj")
+    mj.set_defaults(handler=mj_command)
     live = commands.add_parser("live", help="Run WsMusic Live commands with on-demand Windows tray startup")
     live.add_argument("operation", choices=("ensure", "status", "plan", "verify", "browse", "inspect",
                                             "build", "start", "stop", "mix", "parameter"))

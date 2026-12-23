@@ -1,0 +1,75 @@
+{
+  "project": "CourtStudy",
+  "version": "v01",
+  "shared": {
+    "title": "庭院结构复核 · 三种方式",
+    "style": "原图明暗及色彩，固定 hdyaf9i"
+  },
+  "references": [
+    {
+      "id": "court",
+      "role": "scene",
+      "file": "references/CourtStudy/v01/scene.png",
+      "upload": false
+    }
+  ],
+  "shots": [
+    {
+      "scene": "court",
+      "composition": "正对庭院，双柱、旋梯、铜门和泳池边线同时可见",
+      "light": "原图柔和的自然日光",
+      "change": "仅在右侧步道加入远景人物",
+      "id": "A",
+      "title": "普通参考",
+      "structure": {
+        "mode": "inspiration",
+        "anchors": [
+          "单片圆顶与两根外展柱",
+          "玻璃露台位于水池上方",
+          "左侧旋梯",
+          "中央跌水与右侧铜门"
+        ]
+      },
+      "prompt": "Straight-on architectural photograph of a modern courtyard. One thin circular ivory roof rests on two flared columns above a curved glass balcony. A spiral stair on the left, a shallow blue pool and a low waterfall in the center, a sheltered walkway with a bronze door on the right. Pale limestone, olive foliage, soft daylight, understated private club, straight verticals. A small woman in an ivory linen waistcoat and trousers walks away on the right walkway. --ar 3:4 --v 9 --p hdyaf9i --raw --s 50 --iw 2",
+      "promptZh": "正面建筑摄影。现代庭院上方一片轻薄象牙白圆顶由两根外展柱支撑，下方为弧形玻璃露台。左旋梯，中央浅蓝池与低跌水，右侧有顶步道和铜门。浅石灰石、橄榄绿植、柔和日光、低调的私人会所，竖线端正。右侧步道上，一位穿象牙白亚麻马甲与长裤的远景女性背向镜头走去。"
+    },
+    {
+      "scene": "court",
+      "composition": "正对庭院，双柱、旋梯、铜门和泳池边线同时可见",
+      "light": "原图柔和的自然日光",
+      "change": "仅在右侧步道加入远景人物",
+      "id": "B",
+      "title": "Thinking",
+      "structure": {
+        "mode": "thinking",
+        "anchors": [
+          "单片圆顶与两根外展柱",
+          "玻璃露台位于水池上方",
+          "左侧旋梯",
+          "中央跌水与右侧铜门"
+        ]
+      },
+      "prompt": "Straight-on architectural photograph of a modern courtyard. One thin circular ivory roof rests on two flared columns above a curved glass balcony. A spiral stair on the left, a shallow blue pool and a low waterfall in the center, a sheltered walkway with a bronze door on the right. Pale limestone, olive foliage, soft daylight, understated private club, straight verticals. A small woman in an ivory linen waistcoat and trousers walks away on the right walkway. --ar 3:4 --v 9 --p hdyaf9i --raw --s 50 --iw 2 --thinking",
+      "promptZh": "正面建筑摄影。现代庭院上方一片轻薄象牙白圆顶由两根外展柱支撑，下方为弧形玻璃露台。左旋梯，中央浅蓝池与低跌水，右侧有顶步道和铜门。浅石灰石、橄榄绿植、柔和日光、低调的私人会所，竖线端正。右侧步道上，一位穿象牙白亚麻马甲与长裤的远景女性背向镜头走去。"
+    },
+    {
+      "scene": "court",
+      "composition": "正对庭院，双柱、旋梯、铜门和泳池边线同时可见",
+      "light": "原图柔和的自然日光",
+      "change": "仅在右侧步道加入远景人物",
+      "id": "C",
+      "title": "网页 Edit with prompt",
+      "structure": {
+        "mode": "edit",
+        "anchors": [
+          "单片圆顶与两根外展柱",
+          "玻璃露台位于水池上方",
+          "左侧旋梯",
+          "中央跌水与右侧铜门"
+        ]
+      },
+      "prompt": "Add one small woman in an ivory linen waistcoat and trousers walking away on the existing right walkway. Keep the camera, single round canopy, two supports, glass balcony, left stair, pool edges, waterfall, bronze door, materials and light unchanged. --ar 3:4 --v 9 --p hdyaf9i --raw --s 50",
+      "promptZh": "只在右侧原步道上加入一位穿象牙白亚麻马甲和长裤、背向镜头走远的女性，人物占比小。保留机位、单片圆顶、双柱、玻璃露台、左梯、池岸、跌水、铜门、材质和光线。"
+    }
+  ]
+}

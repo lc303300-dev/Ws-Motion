@@ -1,0 +1,4 @@
+interface:
+  display_name: "MJ-Prompt-HyLan · WsMJ"
+  short_description: "为 MJ V9 编写建筑与电影静帧提示词，核对参考图、批量出图和选片"
+  default_prompt: "使用 $mj-prompt-hylan 为湖畔住宅写一条 16:9 的 V9 清晨航拍提示词，左侧留出标题位置，只写提示词。"

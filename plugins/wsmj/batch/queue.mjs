@@ -1,0 +1,49 @@
+import {setTimeout as sleep} from 'node:timers/promises'
+
+// One control stream, with independent serial download streams on the same tab.
+export async function schedule({ready,pending,start,wait,download,sample,slots=5,lanes=2,pause=sleep}){
+  if(!Number.isInteger(slots)||slots<1||slots>5)throw Error('Use 1–5 slots')
+  if(![1,2].includes(lanes))throw Error('Use 1–2 download lanes')
+  const backlog=[],active=new Map()
+  let failure
+  function dispatch(){
+    for(let lane=0;lane<lanes && backlog.length && !failure;lane++){
+      if(active.has(lane))continue
+      const [item,job]=backlog.shift()
+      const task=Promise.resolve().then(()=>download(item,job,lane))
+        .catch(error=>{failure??=error})
+        .finally(()=>{active.delete(lane);dispatch()})
+      active.set(lane,task)
+    }
+  }
+  try{
+    while(!failure && (pending.length||ready.length)){
+      let changed=false
+      while(!failure && ready.length && pending.length<slots){
+        const item=ready.shift()
+        await start(item)
+        pending.push(item)
+        changed=true
+        if(ready.length&&pending.length<slots)await pause(1100)
+      }
+      if(changed&&!failure)await sample(pending)
+      if(failure)break
+      const first=pending.shift()
+      const job=await wait(first)
+      backlog.push([first,job])
+      dispatch()
+    }
+  }catch(error){failure??=error}
+  // Never close MCP while a write or a verified download is still in flight.
+  while(active.size)await Promise.all(active.values())
+  if(failure)throw failure
+}
+
+// An explicit failure with positive evidence of non-creation is required.
+// A generic billing status, timeout or missing ID must never trigger a write.
+export function fastRejected(e){
+  const msg=String(e.message)
+  return !/timeout|429|403|captcha|challenge|permission|denied|unauthori[sz]ed|rate limit/i.test(msg)
+    && /(?:out of|no (?:remaining )?|insufficient )\s*fast (?:gpu )?(?:hours|time|minutes)|fast (?:gpu )?(?:hours|time|minutes) (?:are |is )?(?:exhausted|depleted)/i.test(msg)
+    && /no job (?:was )?created|job (?:was )?not (?:created|submitted)|rejected before submission/i.test(msg)
+}

@@ -999,19 +999,23 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
     def read_api_settings():
         return api_settings.read()
 
-    @app.post("/api/settings/apps/ableton/start")
-    def start_live(request: Request):
+    @app.post("/api/settings/apps/{name}/{action}")
+    def control_local_app(name: str, action: str, request: Request):
         from motionforge.studio.local_apps import check_app
 
-        if request.headers.get("X-Studio-Action") != "start-live":
-            raise HTTPException(403, "请从本机设置页启动")
-        return check_app("ableton", start=True)
+        actions = {"ableton": ("start",), "wsmj": ("start", "enable", "disable")}
+        if action not in actions.get(name, ()):
+            raise HTTPException(404, "未知的本机应用操作")
+        target = "live" if name == "ableton" else name
+        if request.headers.get("X-Studio-Action") != f"{action}-{target}":
+            raise HTTPException(403, "请从本机设置页操作")
+        return check_app(name, start=action == "start", action=action)
 
     @app.post("/api/settings/apps/{name}")
     def check_local_app(name: str):
         from motionforge.studio.local_apps import check_app
 
-        if name not in ("blender", "ableton"):
+        if name not in ("blender", "ableton", "wsmj"):
             raise HTTPException(404, "未知的本机应用")
         return check_app(name)
 

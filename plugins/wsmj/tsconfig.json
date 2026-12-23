@@ -1,0 +1,10 @@
+{"compilerOptions":{"paths":{
+  "@thenavidm/slipway":["./vendor/@thenavidm/slipway/dist/index.js"],
+  "@modelcontextprotocol/server/_shims":["./vendor/@modelcontextprotocol/server/dist/shimsNode.mjs"],
+  "@modelcontextprotocol/server/*":["./vendor/@modelcontextprotocol/server/dist/*.mjs"],
+  "@modelcontextprotocol/core/*":["./vendor/@modelcontextprotocol/core/dist/*.mjs","./vendor/@modelcontextprotocol/core/dist/*/index.mjs"],
+  "@modelcontextprotocol/*":["./vendor/@modelcontextprotocol/*/dist/index.mjs"],
+  "zod":["./vendor/zod/index.js"],
+  "zod/v4":["./vendor/zod/v4/index.js"],
+  "@opentelemetry/api":["./vendor/@opentelemetry/api/build/src/index.js"]
+}}}

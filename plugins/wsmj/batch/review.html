@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WsMJ · 选片</title>
+<style>
+.assessment{margin-top:10px;padding:10px 14px;background:#e8ebe2;color:#314638;border-left:3px solid #536d56;line-height:1.7}
+.candidate-note{color:#4f5349;line-height:1.65;margin:0 0 12px}
+*{box-sizing:border-box}body{margin:0;background:#f5f3ed;color:#2a2d26;font:14px/1.5 system-ui,"Microsoft YaHei",sans-serif}
+header{position:sticky;top:0;background:#f5f3edf7;backdrop-filter:blur(12px);z-index:5;border-bottom:1px solid #d7d4ca}
+.wrap,main{width:min(94%,1700px);margin:auto}.row,nav,footer,.actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.row,footer{justify-content:space-between}.wrap{padding:17px 0 12px}
+h1,h2,p{margin:0}h1,h2{font-family:Georgia,"Songti SC",SimSun,serif;font-weight:500;letter-spacing:.04em}h1{font-size:clamp(22px,2vw,32px)}h2{font-size:23px}
+small,.eyebrow{font:11px/1.7 Georgia,serif;letter-spacing:.17em;color:#806444}.eyebrow{font-weight:bold}
+button,a{cursor:pointer;border:0;color:inherit;font:inherit;text-decoration:none;background:none;padding:0}button:hover,a:hover{color:#916338}
+.btn,nav a{padding:7px 13px;border-radius:5px;background:#e9e6dd}.dark,.on,nav a:hover{background:#2d4137;color:white}.dark:hover,.on:hover{background:#405c4e;color:white}button:disabled{opacity:.45;cursor:default}
+nav{gap:6px;margin-top:12px;flex-wrap:nowrap;overflow-x:auto;padding-bottom:3px}nav a{padding:4px 12px;font-size:13px;font-variant-numeric:tabular-nums;white-space:nowrap}nav a.picked:after{content:' •';color:#b28c48}
+#msg{font-size:13px;color:#656552}section{margin:27px 0 36px;scroll-margin-top:146px}
+.grid{display:grid;grid-template-columns:.79fr repeat(4,1fr);gap:clamp(9px,1.35vw,22px);margin-top:15px;align-items:start}
+figure{margin:0;min-width:0}figure img{display:block;width:100%;height:auto;background:#e5e0d7}figure button.zoom{width:100%;display:block;cursor:zoom-in;overflow:hidden;border-radius:3px}
+figure.active .zoom{outline:3px solid #38604d;outline-offset:3px}
+figure.ref{border-right:1px solid #d1c9bd;padding-right:12%}figure.ref img{opacity:.94}
+footer{font-size:13px;margin:10px 0;gap:4px}footer b{font:15px Georgia;letter-spacing:.08em}.pick{padding:4px 9px;border-radius:4px;border:1px solid #ccc9bf}p,.note{font-size:13px;color:#757568}
+dialog{border:0;padding:0;background:#171917;color:#f7f3ea;max-width:100vw;max-height:100dvh;width:100vw;height:100dvh}dialog::backdrop{background:#171917}
+dialog[open]{display:grid;grid-template-rows:auto 1fr auto}dialog .row{padding:12px 3%}dialog button,dialog a{padding:7px 12px;color:#eee}dialog .btn{background:#f0e9d8;color:#292a26}#canvas{display:flex;justify-content:center;align-items:center;overflow:hidden;min-height:0;position:relative}#canvas img{display:block;width:100%;height:100%;object-fit:contain}#canvas #edited{position:absolute;inset:0;clip-path:inset(0 var(--cut,50%) 0 0)}#canvas input{position:absolute;width:min(85%,620px);bottom:2%;accent-color:#fff}
+[hidden]{display:none!important}.empty{aspect-ratio:3/4;display:grid;place-items:center;background:#e6e4dd}
+@media(max-width:900px){.grid{grid-template-columns:1fr 1fr;gap:14px}.ref{display:flex;align-items:center;gap:14px;grid-column:span 2;border:0!important}.ref .zoom{width:60px}section{scroll-margin-top:220px}.wrap{padding:10px 0}.actions{gap:7px}.btn{padding:6px 9px}h2{font-size:20px}.eyebrow{display:none}dialog .row{gap:4px}dialog button{padding:5px 8px}}
+#identity[open]{grid-template-rows:auto minmax(0,1fr)}
+#portraits{display:flex;align-items:center;justify-content:center;gap:12px;padding:2vw;overflow:auto}
+#portraits figure{flex:1;max-width:50vh}
+#portraits figcaption{margin-bottom:8px;color:#efdbb8}
+#portraits button{display:block;width:100%;padding:0;position:relative;overflow:hidden;aspect-ratio:1;background:#10110f;cursor:zoom-in}
+#portraits img{width:100%;height:100%;object-fit:contain;background:transparent}
+#portraits .detail{cursor:zoom-out}
+#portraits .detail img{position:absolute;height:auto;max-width:none}
+@media(max-width:780px){#portraits{display:grid;grid-template-columns:1fr 1fr;align-content:start}}
+.translations{margin:14px 0 24px;border-top:1px solid #d6d4c9;padding-top:10px}
+.translations summary{cursor:pointer;color:#705a3d}
+.translations div{display:grid;grid-template-columns:1fr 1fr;gap:20px;padding-top:10px}
+.translations p{font-size:14px;line-height:1.85;color:#374136;overflow-wrap:anywhere}
+.translations p+p{font:16px/1.6 Georgia;user-select:all}
+@media(max-width:750px){.translations div{grid-template-columns:1fr}}
+#canvas.along{gap:8px;box-sizing:border-box;padding:0 6px}
+#canvas.along img{width:calc(50% - 4px)}
+#duo{background:#161916;color:#f8f6ee;width:100vw;height:100dvh;max-width:none;max-height:none;overflow:auto}
+#duo[open]{display:flex;flex-direction:column;padding:12px 2vw;gap:10px}
+#duo button,#duo select{color:#e2e4d9;background:#303630;border:1px solid #444b42;border-radius:5px;font:inherit;padding:6px 11px;cursor:pointer;max-width:100%}
+#duo button:hover{border-color:#ddd0ad}#duo .current{background:#e1c997;color:#232820}
+#duo .duorow,#duo .bar{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+#duo .duorow{justify-content:space-between}#duo .label{font:20px Georgia,SimSun,serif}
+#duo .two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+#duo .side{display:flex;gap:6px;align-items:center;flex-wrap:wrap}#duo select{flex:1;min-width:120px}
+#duo .stage{flex:1;min-height:220px;position:relative;touch-action:none;user-select:none;cursor:grab}
+#duo .pane{position:relative;overflow:hidden;background:#0d0f0d}
+#duo .pane img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none}
+#duo .overlay .pane{position:absolute;inset:0}
+#duo .overlay .pane:first-child{z-index:1;clip-path:inset(0 calc(100% - var(--split,50%)) 0 0)}
+#duo .overlay .handle{display:block;position:absolute;top:0;bottom:0;left:var(--split,50%);width:3px;background:white;transform:translateX(-50%);z-index:2;cursor:ew-resize}
+#duo .handle{display:none}#duo .handle:before{content:'↔';position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);border-radius:50%;padding:7px 11px;background:white;color:#232820;font-size:20px}
+#duo .tip{color:#c8cabc;font-size:13px}#duo .num{font-family:monospace;color:#f0d7a2}
+#duo input{accent-color:#e1c997}#duo .thumb{width:38px;height:48px;padding:0;position:relative;overflow:hidden}
+#duo .thumb img{width:100%;height:100%;object-fit:contain}#duo .thumb b{position:absolute;bottom:0;left:0;right:0;background:#0009;color:white;font:11px monospace}
+#duo .thumb.current{outline:2px solid #e1c997}
+@media(max-width:850px){#duo{font-size:12px}#duo button,#duo select{padding:4px 6px}#duo .two{gap:5px}#duo .thumb{width:30px;height:38px}#duo .side{gap:4px}#duo .label{font-size:15px}#duo .tip{font-size:11px}}
+</style></head>
+<body><header><div class="wrap">
+<div class="row"><div><div class="eyebrow" id="meta">WSMJ / SELECTS</div><h1 id="title">场景选片</h1></div>
+<div class="actions"><span id="msg" role="status">载入中…</span><button class="btn" id="cast">角色卡</button><button class="btn" id="filter">只看已选</button><button class="btn dark" id="confirm" disabled>确认选片</button></div></div>
+<nav id="links"></nav><p>点图片放大，方向键切换，空格选片。每组可多选或跳过。确认后回到对话说「洗图」。</p></div></header>
+<dialog id="duo" aria-label="版本对比">
+<div class="duorow"><strong class="label"></strong><div class="bar" id="presets"></div><button id="toGrid">返回选片页 ×</button></div>
+<div class="two" id="duoControls"></div>
+<div class="two stage" id="stage"><div class="pane"><img alt="左图"></div><div class="pane"><img alt="右图"></div><div class="handle"></div></div>
+<div class="two" id="duoNotes"></div>
+<div class="duorow"><div class="bar"><button id="prevPair">←</button><label><input id="linked" type="checkbox" checked> 同步编号</label><button id="nextPair">→</button><button id="swapPair">左右互换</button></div>
+<div class="bar"><button id="sideMode">并排</button><button id="wipeMode">滑动对比</button><input id="split" aria-label="分割位置" type="range" min="0" max="100" value="50" hidden></div>
+<div class="bar"><button id="zoomOut">−</button><button id="resetPair">100%</button><button id="zoomIn">＋</button><span class="tip">滚轮缩放 · 拖动平移</span></div></div>
+<div class="duorow tip"><span id="pairHint"></span><span id="pairSave"></span></div>
+</dialog>
+<main></main>
+<dialog id="viewer"><div class="row"><strong id="caption"></strong><div class="actions"><button id="along">并排看原图</button><button id="scene">场景卡</button><button id="person">角色卡</button><button id="back">候选图</button><a target="_blank" rel="noopener" id="full">原图 ↗</a><button id="close">关闭 ×</button></div></div>
+<div id="canvas"><img hidden id="sourceScene" alt="场景原图"><img id="photo" alt=""><img id="edited" hidden alt="洗图后"><input type="range" id="wipe" hidden aria-label="对比洗图前后"></div>
+<div class="row"><button id="prev">← 上一张</button><button class="btn" id="choose">选中</button><button id="next">下一张 →</button></div></dialog>
+<dialog id="identity" aria-labelledby="identityTitle">
+<div class="row"><strong id="identityTitle"></strong><div class="actions"><button id="extent">查看全图</button><button id="dismiss">关闭 ×</button></div>
+<p class="note" style="color:#ccc;width:100%">点击脸部放大，再点恢复。点图片上方的名称可查看原文件。</p></div>
+<div id="portraits"></div></dialog>
+<script src="review.js"></script></body></html>

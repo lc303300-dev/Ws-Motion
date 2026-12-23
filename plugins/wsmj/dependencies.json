@@ -1,0 +1,30 @@
+{
+  "bun": [
+    "https://registry.npmjs.org/@oven/bun-windows-x64-baseline/-/bun-windows-x64-baseline-1.5.0.tgz",
+    "sha512-2/oaXi9osI03HetQeB3n2WyXFaU5W3sPCeMzyWZzb+mibraq69EQA2Nl/eWacA4H0dLD0VcTkaVP0ZwmSp3/mA=="
+  ],
+  "@modelcontextprotocol/core": [
+    "https://registry.npmjs.org/@modelcontextprotocol/core/-/core-2.6.0.tgz",
+    "sha512-FQ6rdYfD52Nn+wQCUYi+QpHNvFfiBobEcWyUYsWCo4gbmwHoaDwaTTjRQccRW7d4MtfQgdG1JlNlkGh5OzR5bA=="
+  ],
+  "@modelcontextprotocol/server": [
+    "https://registry.npmjs.org/@modelcontextprotocol/server/-/server-2.6.0.tgz",
+    "sha512-pNAHpwuJ7EhB70XxG3EQOiRSe7/LMA70OaHzK38xnoUaSl/tVxTlqE2OR3fHDcwJsPyS6wNqLMlT4pvWiG7iFg=="
+  ],
+  "@opentelemetry/api": [
+    "https://registry.npmjs.org/@opentelemetry/api/-/api-1.9.1.tgz",
+    "sha512-gLyJlPHPZYdAk1JENA9LeHejZe1Ti77/pTeFm/nMXmQH/HFZlcS/O2XJB+L8fkbrNSqhdtlvjBVjxwUYanNH5Q=="
+  ],
+  "@thenavidm/midjourney-mcp-cli": [
+    "https://registry.npmjs.org/@thenavidm/midjourney-mcp-cli/-/midjourney-mcp-cli-2.0.1.tgz",
+    "sha512-fchkTjf61grtaoC5iW0rJ3Y2OZtYlPnLBFlhwg64aGAD3xZYRQ4n0TCtixdEejB+g8NZrzjhHkKhbdBQ0tugSw=="
+  ],
+  "@thenavidm/slipway": [
+    "https://registry.npmjs.org/@thenavidm/slipway/-/slipway-0.1.24.tgz",
+    "sha512-wGXRaDQ+UgW8HzbbxIcXhVQID/dsb+ZVOn1UBQ3dwKZOvRUsUs5pXNduUT6ezMsCEvedGzLix8sQwAV+28n+4g=="
+  ],
+  "zod": [
+    "https://registry.npmjs.org/zod/-/zod-4.6.7.tgz",
+    "sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg=="
+  ]
+}
