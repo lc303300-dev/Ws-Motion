@@ -1,17 +1,14 @@
 // Exercise the project MCP entry over stdio. No upload or generation calls.
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
-import { allowed } from './config.mjs'
+import { allowed, environment } from './config.mjs'
 import { strict as assert } from 'node:assert'
 import { resolve } from 'node:path'
 
 const entry=resolve('upload/server.mjs')
 const server = spawn(process.execPath,[entry],{
   windowsHide:true, stdio:['pipe','pipe','inherit'],env:{
-    ...process.env,
-    MIDJOURNEY_CHROME_LAUNCH:'0', MIDJOURNEY_CONFIRM:'model',
-    MIDJOURNEY_READ_ONLY:'0', MIDJOURNEY_ALLOW_DESTRUCTIVE:'0',
-    MIDJOURNEY_CHROME_PROFILE:resolve('.local/chrome-profile')
+    ...process.env, ...environment
   }
 })
 const lines = createInterface({input:server.stdout})[Symbol.asyncIterator]()

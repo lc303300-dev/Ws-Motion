@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { verifyImage } from './cdn.mjs'
 import { upload, prepareBatch, resolveHandle, recheck } from './service.mjs'
 import { app, withReferences } from './app.mjs'
+import { environment } from './config.mjs'
 
 const url = 'https://cdn.midjourney.com/u/example/local.png'
 const ok = {decoded:true,width:32,height:32}
@@ -95,6 +96,21 @@ test('a pre-existing draft is left alone and a lost upload response cannot cause
   await upload(files,page,{base})
   await upload(files,page,{base})
   assert.deepEqual(actions,['open','open','send'])
+})
+test('production policy admits only confirmed generation and excludes destructive tools', async()=>{
+  const env={...environment,MIDJOURNEY_AUDIT_LOG:''}
+  const paid=['imagine','submit_imagine','submit_architecture']
+  for(const tool of app.definition.tools){
+    assert.notEqual(tool.risk,'destructive',tool.name)
+    assert.equal(Boolean(tool.spends),paid.includes(tool.name),tool.name)
+  }
+  for(const name of paid)assert.ok(app.find(name).requireConfirm,name)
+  for(const surface of ['cli','mcp']){
+    const args={prompt:'Snow over a lake'}
+    const tool=app.find('submit_imagine')
+    app.preflight(tool,{...args,confirm:true},{surface,env})
+    await assert.rejects(app.invoke(tool.name,args,{surface,env}),/confirm/)
+  }
 })
 test('MCP read-only and separate confirmations for upload and generation',async()=>{
   assert.ok(!app.tools({MIDJOURNEY_READ_ONLY:'1'}).some(t=>t.name==='upload_images'))

@@ -5,7 +5,8 @@ export const allowed = [
   'inspect_uploads','upload_images','verify_uploads','attachment_status','attachment_screenshot'
 ]
 export const environment = {
-  MIDJOURNEY_READ_ONLY:'0', MIDJOURNEY_ALLOW_DESTRUCTIVE:'0', MIDJOURNEY_CONFIRM:'model',
+  // Slipway also gates paid generation here. app.mjs restricts the exposed tools.
+  MIDJOURNEY_READ_ONLY:'0', MIDJOURNEY_ALLOW_DESTRUCTIVE:'1', MIDJOURNEY_CONFIRM:'model',
   MIDJOURNEY_DEFAULT_VERSION:'9', MIDJOURNEY_DEFAULT_SPEED:'fast',
   MIDJOURNEY_CHROME_LAUNCH:'0', MIDJOURNEY_REFRESH_VIEW:'0',
   MIDJOURNEY_CHROME_PROFILE:resolve('.local/chrome-profile'),

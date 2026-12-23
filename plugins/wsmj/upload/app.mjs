@@ -86,8 +86,15 @@ export function withReferences(tool, resolve = resolveHandle) {
   })
 }
 
+const tools=[...upstream.definition.tools.map(t=>withReferences(t)), ...additions].filter(t=>allowed.includes(t.name))
+for(const tool of tools){
+  const generation=['imagine','submit_imagine','submit_architecture'].includes(tool.name)
+  if(tool.risk==='destructive'||Boolean(tool.spends)!==generation||(generation&&!tool.requireConfirm))
+    throw Error('Unexpected WsMJ tool policy: '+tool.name)
+}
+
 export const app = slipway({...upstream.definition,
   context:trayContext,
-  tools:[...upstream.definition.tools.map(t=>withReferences(t)), ...additions].filter(t=>allowed.includes(t.name)),
+  tools,
   instructions:upstream.instructions+' Upload only explicitly authorized non-client images from references/. Never submit on partial upload, verification failure or user cancellation.'
 })
