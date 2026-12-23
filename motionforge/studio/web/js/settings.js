@@ -235,6 +235,8 @@ async function checkApp(name, action = "") {
   const toggle = row.querySelector(".app-switch");
   toggle.disabled = true;
   const button = row.querySelector('[id^="start-"]');
+  const download = row.querySelector(".app-download");
+  if (download) download.hidden = true;
   for (const control of row.querySelectorAll("button[id]")) control.hidden = true;
   label.dataset.ok = label.dataset.error = "false";
   detail.textContent = name === "wsmj" && action === "enable" ? "正在准备独立组件并验证 MCP，首次下载可能需要几分钟。" : "";
@@ -260,6 +262,7 @@ async function checkApp(name, action = "") {
     detail.textContent = "请确认 Studio 服务已启动并重试。";
   }
   label.dataset.error = String(label.dataset.ok !== "true" && label.textContent !== "未启用");
+  if (download) download.hidden = label.dataset.ok === "true";
   row.ariaBusy = "false";
 }
 
