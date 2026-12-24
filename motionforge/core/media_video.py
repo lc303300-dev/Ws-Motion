@@ -149,7 +149,7 @@ def generate_proxy(source: Path, directory: Path):
     scale = "scale=w='if(gte(iw,ih),min(iw,960),-2)':h='if(gte(iw,ih),-2,min(ih,960))',scale=trunc(iw/2)*2:trunc(ih/2)*2"
     args = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(source), "-map", "0:v:0", "-an",
             "-vf", scale, "-fps_mode", "passthrough", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "1",
-            "-crf", "20", "-preset", "fast", "-threads", "3", str(temporary)]
+            "-crf", "22", "-preset", "ultrafast", "-threads", "3", str(temporary)]
     try:
         subprocess.run(args, check=True, capture_output=True, encoding="utf-8", errors="replace")
         os.replace(temporary, path)

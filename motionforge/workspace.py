@@ -120,8 +120,10 @@ def global_data(area, query, job):
         from .studio.api_settings import APISettings
         apps = {key:(APP_DIR/key).is_file() for key in ("blender","ableton")}
         apps["wsmj"] = (APP_DIR.parent/"wsmj"/"enabled").is_file()
-        flags = ("id","name","kind","categories","enabled","available","hasKey")
-        return dict(apps=apps, pool=[{k:r[k] for k in flags if k in r} for r in APISettings().read()["pool"]])
+        api = APISettings()
+        flags = ("id","name","kind","group","categories","models","enabled","available","hasKey")
+        return dict(apps=apps, pool=[{k:r[k] for k in flags if k in r} for r in api.read()["pool"]],
+                    catalog=api.catalog())
     if area == "neural":
         from .studio.neural_setup import status
         return status()

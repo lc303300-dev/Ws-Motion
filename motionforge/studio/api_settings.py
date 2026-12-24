@@ -19,10 +19,19 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, TypeAdapter, Valid
 
 Category = Literal["video", "image", "audio"]
 CATEGORIES = ("video", "image", "audio")
+ModelCategory = Literal["video", "image", "audio", "text", "other"]
+MODEL_CATEGORIES = ("video", "image", "audio", "text", "other")
 DREAMINA_ID = "dreamina-cli"
 ATLAS_BASE = "https://api.atlascloud.ai"
 ATLAS_TEST = "/public/v1/model-usage"
+ATLAS_MODELS = "/api/v1/models"
+ATLAS_MODELS_FALLBACK = "/v1/models"
 SETTINGS_PATH = Path(__file__).resolve().parents[2] / ".motionforge" / "api-settings.sqlite3"
+
+_VIDEO_RE = re.compile(r"veo|kling|sora|seedance|\bwan[-_.]?\d|wanx|hailuo|minimax.*video|runway|luma|pika|vidu|pixverse|cogvideo|jimeng.*video|\bt2v\b|\bi2v\b|video", re.I)
+_IMAGE_RE = re.compile(r"dall-e|gpt-image|imagen|flux|midjourney|stable-diffusion|sdxl|sd3|seedream|ideogram|recraft|kolors|qwen-image|nano-banana|gemini.*image|\bt2i\b|\bi2i\b|image|-3d\b", re.I)
+_AUDIO_RE = re.compile(r"suno|chirp|\btts\b|whisper|eleven|audio|music|speech|voice|kokoro|udio", re.I)
+_OTHER_RE = re.compile(r"embed|rerank|moderation|omni-moderation", re.I)
 
 
 class SettingsError(ValueError):
@@ -42,6 +51,7 @@ class SaveProvider(Command):
     baseUrl: str = Field(default="", max_length=500)
     testPath: str = Field(default="", max_length=250)
     apiKey: SecretStr | None = Field(default=None, max_length=4096)
+    models: list[str] | None = Field(default=None, max_length=2000)
 
 
 class ToggleProvider(Command):
@@ -50,12 +60,18 @@ class ToggleProvider(Command):
     id: str
 
 
+class SetModels(Command):
+    action: Literal["set_models"]
+    id: str
+    models: list[str] = Field(max_length=2000)
+
+
 class ProviderAction(Command):
-    action: Literal["delete", "test"]
+    action: Literal["delete", "test", "models"]
     id: str
 
 
-COMMAND = TypeAdapter(Annotated[SaveProvider | ToggleProvider | ProviderAction, Field(discriminator="action")])
+COMMAND = TypeAdapter(Annotated[SaveProvider | ToggleProvider | SetModels | ProviderAction, Field(discriminator="action")])
 
 
 def dreamina_executable() -> str | None:
@@ -70,8 +86,8 @@ def dreamina_executable() -> str | None:
 
 
 def _dreamina_provider(available):
-    return {"id": DREAMINA_ID, "name": "即梦 CLI", "kind": "dreamina", "categories": list(CATEGORIES),
-            "managed": True, "available": available, "hasKey": False}
+    return {"id": DREAMINA_ID, "name": "即梦 CLI", "kind": "dreamina", "group": "cli",
+            "categories": list(CATEGORIES), "managed": True, "available": available, "hasKey": False}
 
 
 def _probe_dreamina(executable):
@@ -161,8 +177,139 @@ def _http_address(command):
     return base, path
 
 
+def _classify_model(raw: dict) -> ModelCategory:
+    raw_type = str(raw.get("type") or "").strip().lower()
+    if raw_type in ("video", "image", "audio", "text"):
+        return raw_type  # type: ignore[return-value]
+    modalities = raw.get("output_modalities")
+    if isinstance(modalities, list):
+        mod_names = {
+            str(m.get("type") if isinstance(m, dict) else m).strip().lower()
+            for m in modalities
+        }
+        for candidate in ("video", "image", "audio", "text"):
+            if candidate in mod_names:
+                return candidate  # type: ignore[return-value]
+    tags = [str(t).lower() for t in (raw.get("categories") or [])] + [
+        str(t).lower() for t in (raw.get("supported_endpoint_types") or [])
+    ]
+    joined_tags = " ".join(tags)
+    if "video" in joined_tags:
+        return "video"
+    if "image" in joined_tags or "3d" in joined_tags:
+        return "image"
+    if any(tok in joined_tags for tok in ("audio", "speech", "tts", "music", "voice")):
+        return "audio"
+    if any(tok in joined_tags for tok in ("rerank", "embed", "moderation")):
+        return "other"
+    model_id = str(raw.get("model") or raw.get("id") or "")
+    if _VIDEO_RE.search(model_id):
+        return "video"
+    if _IMAGE_RE.search(model_id):
+        return "image"
+    if _AUDIO_RE.search(model_id):
+        return "audio"
+    if _OTHER_RE.search(model_id):
+        return "other"
+    return "text"
+
+
+def _normalize_models(payload) -> list[dict]:
+    items = None
+    if isinstance(payload, list):
+        items = payload
+    elif isinstance(payload, dict):
+        for key in ("data", "models"):
+            if isinstance(payload.get(key), list):
+                items = payload[key]
+                break
+    if not isinstance(items, list):
+        raise SettingsError("模型列表返回格式不受支持。")
+    by_id: dict[str, dict] = {}
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        model_id = str(item.get("model") or item.get("id") or "").strip()
+        if not model_id or model_id in by_id:
+            continue
+        name = str(item.get("displayName") or item.get("name") or model_id).strip()
+        category = _classify_model(item)
+        owner = str(item.get("organization") or item.get("owned_by") or "").strip()
+        tags = [
+            str(t).strip()
+            for t in (item.get("categories") or item.get("supported_endpoint_types") or [])
+            if t and str(t).strip()
+        ][:4]
+        by_id[model_id] = {
+            "id": model_id,
+            "name": name,
+            "category": category,
+            "owner": owner,
+            "tags": tags,
+        }
+    order = {cat: idx for idx, cat in enumerate(MODEL_CATEGORIES)}
+    return sorted(by_id.values(), key=lambda m: (order[m["category"]], m["name"].lower(), m["id"].lower()))
+
+
+def _clean_model_ids(models) -> list[str]:
+    return list(dict.fromkeys(item.strip() for item in models if isinstance(item, str) and item.strip()))
+
+
+def _fetch_models(provider: dict) -> dict:
+    key = _api_key(provider)
+    atlas = provider["kind"] == "atlas"
+    if not key and atlas:
+        raise SettingsError("请先填写 Atlas Cloud 模型 API Key。")
+    if atlas:
+        urls = [f"{ATLAS_BASE}{ATLAS_MODELS}", f"{ATLAS_BASE}{ATLAS_MODELS_FALLBACK}"]
+    else:
+        base = provider["baseUrl"].rstrip("/")
+        candidates = []
+        if "model" in (provider.get("testPath") or "").lower():
+            candidates.append(base + provider["testPath"])
+        candidates.append(base + "/models")
+        urls = list(dict.fromkeys(candidates))
+    headers = {"Accept": "application/json", "User-Agent": "MotionForge/0.1"}
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+    last_error = "未能拉取模型列表，请检查网络和服务地址。"
+    for url in urls:
+        try:
+            request = Request(url, headers=headers)
+            with build_opener(_NoRedirect).open(request, timeout=12) as response:
+                body = response.read().decode("utf-8", errors="replace")
+            payload = json.loads(body)
+            models = _normalize_models(payload)
+            counts = {cat: 0 for cat in MODEL_CATEGORIES}
+            for model in models:
+                counts[model["category"]] += 1
+            return {
+                "ok": True,
+                "providerId": provider["id"],
+                "models": models,
+                "selected": list(provider.get("models") or []),
+                "counts": counts,
+            }
+        except HTTPError as error:
+            code = error.code
+            error.close()
+            if code == 401:
+                last_error = "凭证未通过验证（HTTP 401）。"
+                break
+            if code == 403:
+                last_error = "服务拒绝了模型列表请求（HTTP 403）。"
+                break
+            last_error = f"模型列表接口返回 HTTP {code}。"
+        except SettingsError as error:
+            last_error = str(error)
+        except (OSError, URLError, ValueError):
+            last_error = "模型列表连接失败或返回非 JSON 数据。"
+    raise SettingsError(last_error)
+
+
 def _public(doc, cli):
     pool = [{**{key: value for key, value in row.items() if key != "apiKey"},
+             "group": "api", "models": list(row.get("models") or []),
              "hasKey": bool(_api_key(row)), "hasStoredKey": bool(row["apiKey"]), "managed": False, "available": True}
             for row in doc["pool"].values()]
     if cli or DREAMINA_ID in doc["enabled"]:
@@ -206,11 +353,82 @@ class APISettings:
     def dreamina_command(self):
         with closing(self._connect()) as connection:
             if DREAMINA_ID not in self._load(connection)["enabled"]:
-                raise SettingsError("请先在设置的 API 池中开启即梦 CLI。")
+                raise SettingsError("请先在设置的 AI 服务中开启即梦 CLI。")
         cli = dreamina_executable()
         if not cli:
             raise SettingsError("未检测到即梦 CLI。")
         return cli
+
+    def catalog(self) -> dict:
+        by_category: dict[str, list[dict]] = {cat: [] for cat in CATEGORIES}
+        for row in self.read().get("pool", ()):
+            if not row.get("enabled") or not row.get("available"):
+                continue
+            group = row.get("group") or ("cli" if row.get("kind") == "dreamina" else "api")
+            models = row.get("models") or []
+            for cat in row.get("categories") or ():
+                if cat not in by_category:
+                    continue
+                fallback = {"fallbackOnly": True} if (group == "api" and cat == "image") else {}
+                base = {
+                    "providerId": row["id"],
+                    "provider": row.get("name", row["id"]),
+                    "kind": row.get("kind", "http"),
+                    "group": group,
+                    **fallback,
+                }
+                if group == "api" and models:
+                    for model_id in models:
+                        by_category[cat].append({**base, "model": model_id})
+                else:
+                    by_category[cat].append({**base, "model": None})
+        return {
+            "byCategory": by_category,
+            "policy": {"image": "default_agent_builtin_fallback_api"},
+        }
+
+    def resolve_api(
+        self,
+        category: Category,
+        *,
+        provider_id: str | None = None,
+        model: str | None = None,
+    ) -> tuple[dict, SecretStr, str | None]:
+        label = {"video": "视频", "image": "图片", "audio": "音频"}[category]
+        with closing(self._connect()) as connection:
+            doc = self._load(connection)
+        pool, enabled = doc["pool"], doc["enabled"]
+        if provider_id is not None:
+            row = pool.get(provider_id)
+            if not row or provider_id not in enabled:
+                raise SettingsError(f"请先在设置的 AI 服务中开启指定的{label} API。")
+            if category not in (row.get("categories") or ()):
+                raise SettingsError(f"所选 API 未勾选「{label}」分类。")
+            allowed = row.get("models") or []
+            if model and allowed and model not in allowed:
+                raise SettingsError("该模型未在设置的 AI 服务中授权。")
+            key = _api_key(row)
+            if not key and row["kind"] == "atlas":
+                raise SettingsError("所选 API 配置缺少模型 API Key。")
+            resolved_model = model or (allowed[0] if allowed else None)
+            public_row = {k: v for k, v in row.items() if k != "apiKey"}
+            return public_row, SecretStr(key), resolved_model
+        for pid in enabled:
+            row = pool.get(pid)
+            if not row or category not in (row.get("categories") or ()):
+                continue
+            allowed = row.get("models") or []
+            if model and allowed and model not in allowed:
+                continue
+            key = _api_key(row)
+            if not key and row["kind"] == "atlas":
+                continue
+            resolved_model = model or (allowed[0] if allowed else None)
+            public_row = {k: v for k, v in row.items() if k != "apiKey"}
+            return public_row, SecretStr(key), resolved_model
+        if model:
+            raise SettingsError(f"未找到已开启且授权模型「{model}」的{label} API。")
+        raise SettingsError(f"请先在设置的 AI 服务中开启支持「{label}」分类的 API。")
 
     def atlas_audio_key(self) -> SecretStr:
         with closing(self._connect()) as connection:
@@ -218,7 +436,7 @@ class APISettings:
         provider = next((row for key in doc["enabled"] if (row := doc["pool"].get(key))
                          and row["kind"] == "atlas" and "audio" in row["categories"]), None)
         if not provider:
-            raise SettingsError("请先在设置的 API 池中开启支持音频的 Atlas Cloud。")
+            raise SettingsError("请先在设置的 AI 服务中开启支持音频的 Atlas Cloud。")
         key = _api_key(provider)
         if not key:
             raise SettingsError("所选 Atlas Cloud 配置缺少模型 API Key。")
@@ -231,19 +449,23 @@ class APISettings:
             raise SettingsError("API 设置参数有误。请检查字段和格式。") from None
         cli = dreamina_executable()
         if not studio and command.action == "toggle":
-            raise SettingsError("请由用户在设置的 API 池中操作开关。")
-        if command.action == "test":
+            raise SettingsError("请由用户在设置的 AI 服务中操作开关。")
+        if not studio and command.action == "set_models":
+            raise SettingsError("请由用户在设置的 AI 服务中选择可用模型。")
+        if command.action in ("test", "models"):
             if not studio:
                 with closing(self._connect()) as connection:
                     if command.id not in self._load(connection)["enabled"]:
                         raise SettingsError("该服务未开启。")
             if command.id == DREAMINA_ID:
+                if command.action == "models":
+                    raise SettingsError("CLI 工具不支持远程拉取模型列表。")
                 return _probe_dreamina(cli)
             with closing(self._connect()) as connection:
                 row = self._load(connection)["pool"].get(command.id)
             if not row:
                 raise SettingsError("找不到该 API 配置。")
-            return _probe_http(row)
+            return _fetch_models(row) if command.action == "models" else _probe_http(row)
         with closing(self._connect()) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
             doc = self._load(connection)
@@ -262,6 +484,13 @@ class APISettings:
                 enabled.remove(provider_id)
             if command.enabled:
                 enabled.insert(0, provider_id)
+            return provider_id
+        if command.action == "set_models":
+            if provider_id == DREAMINA_ID:
+                raise SettingsError("CLI 工具不支持配置模型列表。")
+            if provider_id not in pool:
+                raise SettingsError("找不到该 API 配置。")
+            pool[provider_id]["models"] = _clean_model_ids(command.models)
             return provider_id
         if provider_id == DREAMINA_ID:
             raise SettingsError("即梦 CLI 由本机自动检测。")
@@ -283,6 +512,8 @@ class APISettings:
                 if key and not re.fullmatch(r"[!-~]+", key):
                     raise SettingsError("API Key 不能包含空格或换行。")
             categories = list(dict.fromkeys(command.categories))
+            models = list(old.get("models") or []) if command.models is None else _clean_model_ids(command.models)
             pool[provider_id] = {"id": provider_id, "name": command.name, "kind": command.kind,
-                                 "categories": categories, "baseUrl": base, "testPath": path, "apiKey": key}
+                                 "categories": categories, "baseUrl": base, "testPath": path, "apiKey": key,
+                                 "models": models}
         return provider_id

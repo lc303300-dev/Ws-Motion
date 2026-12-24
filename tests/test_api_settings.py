@@ -129,3 +129,170 @@ class APISettingsTests(unittest.TestCase):
         start = date.fromisoformat(params["start_date"][0])
         end = date.fromisoformat(params["end_date"][0])
         self.assertEqual(end - start, timedelta(days=1))
+
+    @patch("motionforge.studio.api_settings.dreamina_executable", return_value="dreamina-canvas")
+    def test_pool_groups_and_model_persistence(self, _cli):
+        saved = self.settings.execute({
+            "action": "save", "name": "Atlas", "kind": "atlas",
+            "categories": ["video", "image", "audio"], "apiKey": "secret-123",
+        })
+        pid = saved["changedId"]
+        rows = {row["id"]: row for row in self.settings.read()["pool"]}
+        self.assertEqual(rows[DREAMINA_ID]["group"], "cli")
+        self.assertEqual(rows[pid]["group"], "api")
+        self.assertEqual(rows[pid]["models"], [])
+
+        with self.assertRaises(SettingsError):
+            self.settings.execute({"action": "set_models", "id": pid, "models": ["a"]})
+        with self.assertRaises(SettingsError):
+            self.settings.execute({"action": "set_models", "id": DREAMINA_ID, "models": ["a"]}, studio=True)
+
+        updated = self.settings.execute(
+            {"action": "set_models", "id": pid, "models": ["kling/v2", " kling/v2 ", "suno/chirp"]},
+            studio=True,
+        )
+        row = next(r for r in updated["pool"] if r["id"] == pid)
+        self.assertEqual(row["models"], ["kling/v2", "suno/chirp"])
+
+        # Editing provider without specifying models preserves selected models.
+        resaved = self.settings.execute({
+            "action": "save", "id": pid, "name": "Atlas Renamed", "kind": "atlas",
+            "categories": ["video", "audio"],
+        })
+        row = next(r for r in resaved["pool"] if r["id"] == pid)
+        self.assertEqual(row["models"], ["kling/v2", "suno/chirp"])
+
+    @patch("motionforge.studio.api_settings.build_opener")
+    def test_fetch_and_classify_atlas_and_http_models(self, build_opener):
+        atlas_payload = {
+            "code": 200,
+            "data": [
+                {"model": "kling/v3-pro", "type": "Video", "displayName": "Kling V3", "organization": "Kuaishou", "categories": ["TEXT-TO-VIDEO"]},
+                {"model": "flux/dev", "type": "Image", "displayName": "Flux Dev", "organization": "BFL", "categories": ["TEXT-TO-IMAGE"]},
+                {"model": "suno/chirp", "type": "Audio", "displayName": "Suno Chirp", "organization": "Suno", "categories": ["TEXT-TO-AUDIO"]},
+                {"model": "google/gemini-2.5-flash", "type": "Text", "displayName": "Gemini Flash", "categories": ["LLM"]},
+            ],
+        }
+        http_payload = {
+            "data": [
+                {"id": "dall-e-3", "owned_by": "openai", "supported_endpoint_types": ["image-generation", "openai"]},
+                {"id": "gpt-4o", "owned_by": "openai", "supported_endpoint_types": ["openai"]},
+                {"id": "text-embedding-3-small", "owned_by": "openai", "supported_endpoint_types": ["openai"]},
+                {"id": "whisper-1", "owned_by": "openai", "supported_endpoint_types": ["openai"]},
+            ],
+        }
+
+        def fake_open(req, timeout=8):
+            resp = unittest.mock.MagicMock()
+            resp.__enter__.return_value = resp
+            if "atlascloud.ai" in req.full_url:
+                resp.read.return_value = json.dumps(atlas_payload).encode("utf-8")
+            else:
+                resp.read.return_value = json.dumps(http_payload).encode("utf-8")
+            return resp
+
+        build_opener.return_value.open.side_effect = fake_open
+        atlas_id = self.settings.execute({
+            "action": "save", "name": "Atlas", "kind": "atlas", "categories": ["video"], "apiKey": "atlas-secret",
+        })["changedId"]
+        http_id = self.settings.execute({
+            "action": "save", "name": "Custom", "kind": "http", "categories": ["image"],
+            "baseUrl": "https://example.com/v1", "testPath": "/models", "apiKey": "http-secret",
+        })["changedId"]
+
+        atlas_res = self.settings.execute({"action": "models", "id": atlas_id}, studio=True)
+        self.assertNotIn("atlas-secret", json.dumps(atlas_res))
+        self.assertEqual(atlas_res["counts"], {"video": 1, "image": 1, "audio": 1, "text": 1, "other": 0})
+        self.assertEqual([m["category"] for m in atlas_res["models"]], ["video", "image", "audio", "text"])
+
+        http_res = self.settings.execute({"action": "models", "id": http_id}, studio=True)
+        self.assertNotIn("http-secret", json.dumps(http_res))
+        by_id = {m["id"]: m["category"] for m in http_res["models"]}
+        self.assertEqual(by_id, {
+            "dall-e-3": "image",
+            "whisper-1": "audio",
+            "gpt-4o": "text",
+            "text-embedding-3-small": "other",
+        })
+
+        with self.assertRaises(SettingsError):
+            self.settings.execute({"action": "models", "id": DREAMINA_ID}, studio=True)
+        with self.assertRaises(SettingsError):
+            self.settings.execute({"action": "models", "id": atlas_id})
+
+    @patch("motionforge.studio.api_settings.dreamina_executable", return_value="dreamina-canvas")
+    def test_catalog_auto_registers_checked_categories_and_models(self, _cli):
+        enabled_id = self.settings.execute({
+            "action": "save", "name": "Comfly", "kind": "http",
+            "categories": ["image", "video"], "baseUrl": "https://example.com/v1",
+            "testPath": "/models", "apiKey": "k1",
+            "models": ["gpt-image-2", "nano-banana-3"],
+        })["changedId"]
+        disabled_id = self.settings.execute({
+            "action": "save", "name": "OffAPI", "kind": "http",
+            "categories": ["image"], "baseUrl": "https://off.example/v1",
+            "testPath": "/models", "apiKey": "k2", "models": ["off-model"],
+        })["changedId"]
+        self.enable(enabled_id)
+        self.enable(DREAMINA_ID)
+        catalog = self.settings.catalog()
+        self.assertEqual(catalog["policy"]["image"], "default_agent_builtin_fallback_api")
+        img_entries = catalog["byCategory"]["image"]
+        self.assertTrue(any(e["providerId"] == enabled_id and e["model"] == "gpt-image-2" and e.get("fallbackOnly") for e in img_entries))
+        self.assertTrue(any(e["providerId"] == enabled_id and e["model"] == "nano-banana-3" and e.get("fallbackOnly") for e in img_entries))
+        self.assertTrue(any(e["providerId"] == DREAMINA_ID and e["model"] is None and not e.get("fallbackOnly") for e in img_entries))
+        self.assertFalse(any(e["providerId"] == disabled_id for e in img_entries))
+        self.assertFalse(any(e["providerId"] == enabled_id for e in catalog["byCategory"]["audio"]))
+        self.assertTrue(any(e["providerId"] == enabled_id and e["model"] == "gpt-image-2" and not e.get("fallbackOnly")
+                            for e in catalog["byCategory"]["video"]))
+
+    def test_resolve_api_enforces_category_enabled_and_model_allowlist(self):
+        pid = self.settings.execute({
+            "action": "save", "name": "Comfly", "kind": "http",
+            "categories": ["image"], "baseUrl": "https://example.com/v1",
+            "testPath": "/models", "apiKey": "k-secret",
+            "models": ["gpt-image-2"],
+        })["changedId"]
+        with self.assertRaises(SettingsError):
+            self.settings.resolve_api("image")
+        self.enable(pid)
+        pub, secret, model = self.settings.resolve_api("image")
+        self.assertEqual((pub["id"], model, secret.get_secret_value()), (pid, "gpt-image-2", "k-secret"))
+        self.assertNotIn("apiKey", pub)
+        with self.assertRaises(SettingsError):
+            self.settings.resolve_api("audio")
+        with self.assertRaises(SettingsError):
+            self.settings.resolve_api("image", provider_id=pid, model="not-allowed")
+
+    def test_image_gen_uses_authorized_api_and_writes_png(self):
+        import base64
+        import io
+        from PIL import Image
+        from motionforge.importers import image_gen
+
+        pid = self.settings.execute({
+            "action": "save", "name": "Comfly", "kind": "http",
+            "categories": ["image"], "baseUrl": "https://example.com/v1",
+            "testPath": "/models", "apiKey": "k-img-secret",
+            "models": ["gpt-image-2"],
+        })["changedId"]
+        self.enable(pid)
+
+        buf = io.BytesIO()
+        Image.new("RGB", (16, 12), (20, 40, 80)).save(buf, format="PNG")
+        b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+        out_path = self.path.parent / "out.png"
+
+        with patch("motionforge.importers.image_gen.APISettings", return_value=self.settings), \
+                patch("motionforge.importers.image_gen.build_opener") as mock_opener:
+            resp = unittest.mock.MagicMock()
+            resp.__enter__.return_value = resp
+            resp.read.return_value = json.dumps({"data": [{"b64_json": b64}]}).encode("utf-8")
+            mock_opener.return_value.open.return_value = resp
+            result = image_gen.generate(out_path, "test courtyard")
+
+        self.assertTrue(result["ok"])
+        self.assertEqual((result["model"], result["width"], result["height"]), ("gpt-image-2", 16, 12))
+        self.assertEqual(result["endpoint"], "/images/generations")
+        self.assertTrue(out_path.is_file())
+        self.assertNotIn("k-img-secret", json.dumps(result))

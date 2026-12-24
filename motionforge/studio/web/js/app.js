@@ -1,13 +1,13 @@
-import { ViewportSocket, api, projectId } from "./ws.js?v=9";
+import { ViewportSocket, api, projectId } from "./ws.js?v=10";
 import { reviewMode } from "./review.js?v=1";
 import { Gizmo, inverseVector } from "./gizmo.js?v=2";
 import { alignDelta, canMove, canvasBox, references } from "./alignment.js";
-import { Timeline } from "./timeline.js?v=19";
+import { Timeline } from "./timeline.js?v=20";
 import { motionNeural } from "./motion-neural.js";
 import { cutDesk, cutting } from "./cut.js?v=9";
 import { editedValue, inspector, transformAt, transformPatch } from "./inspector.js?v=6";
-import { RAMPlayer } from "./ram_player.js?v=4";
-import { GPUPlayer, precisionReason } from "./gpu_player.js?v=13";
+import { RAMPlayer } from "./ram_player.js?v=6";
+import { GPUPlayer, precisionReason } from "./gpu_player.js?v=16";
 import { audition } from "./cut-tracks.js";
 import { view as cutView, choice } from "./cut-view.js";
 import { SourceInspector } from "./media.js?v=5";
@@ -31,7 +31,7 @@ if(cutting){
   previewQuality.title="统一控制主画面、调色与 DLSS 预览画质，不影响导出";
 }
 const inspectorDom = { content: $("inspector-content"), type: $("layer-type"), warnings: $("font-notice") };
-let project, selected = null, time = 0, probe = [], latest = 0, ready = false;
+let project, selected = null, time = 0, probe = [], latest = 0, ready = false, lastTimecode = "";
 function activeQuality(){
   return previewQuality.disabled?"quarter":previewQuality.value;
 }
@@ -68,6 +68,15 @@ function keepSettled(key, bitmap, meta) {
   }
 }
 
+let audioPrefetchTimer = null;
+
+function qualityEdge() {
+  const limits = project?.previewQualities?.[activeQuality()];
+  if (!limits) return null;
+  const { width, height } = project.spec.meta.renderCanvas;
+  return Math.max(240, Math.round(Math.min(limits.maxEdge, Math.max(width, height) * limits.scale)));
+}
+
 function viewportEdge() {
   if(cutting&&project?.previewQualities?.[activeQuality()]){
     const {scale,maxEdge}=project.previewQualities[activeQuality()];
@@ -78,8 +87,8 @@ function viewportEdge() {
   return Math.min(2560, Math.max(960, Math.ceil(Math.max(stage.clientWidth, stage.clientHeight) * dpr)));
 }
 
-function showSettled(maxEdge, settled) {
-  const key = `${project.revision}:${time}:${maxEdge}`;
+function showSettled(maxEdge, scale, settled) {
+  const key = `${project.revision}:${time}:${maxEdge}:${scale}`;
   const entry = settledFrames.get(key);
   if (!entry) return false;
   settledFrames.delete(key);
@@ -161,7 +170,7 @@ function stepPrecache() {
   const end = Math.min(totalFrames(), startFrame + lookahead);
   if (end <= 0 || startFrame >= end) return;
   const quality = activeQuality();
-  const chunkSize = quality === "sharp" ? 8 : 16;
+  const chunkSize = quality === "sharp" ? 8 : Math.min(32, Math.max(16, Math.round(project.spec.meta.fps / 2)));
   const next = nextUncachedRange(cachedRanges, startFrame, end, chunkSize);
   if (!next) return;
   precache.startFrame = startFrame;
@@ -188,7 +197,11 @@ function setTime(seconds, scrubbing=false) {
   const next = frameTime(seconds);
   if (next !== time) comparisonTime = null;
   time = next;
-  $("time").textContent = timecode(time);
+  const tc = timecode(time);
+  if (tc !== lastTimecode) {
+    lastTimecode = tc;
+    $("time").textContent = tc;
+  }
   if (review.active) { motionAI?.hide(); review.position(time); return; }
   motionAI?.update(project, time, activeQuality(), !!(gpu.session || ram.session), scrubbing);
   desk?.position(time,scrubbing);
@@ -255,8 +268,8 @@ const connectViewport = () => new ViewportSocket({
       const bitmap = await createImageBitmap(blob);
       if (!isGpu() && meta.requestId === latest && meta.revision === project.revision) {
         draw(bitmap, meta);
-        if ((meta.settled || meta.scale === 1) && !ram.session) schedulePrecache(120);
-        if (meta.settled && pendingFull?.id === meta.requestId) {
+        if ((meta.settled || meta.scale === 1 || pendingFull?.id === meta.requestId) && !ram.session) schedulePrecache(120);
+        if (pendingFull?.id === meta.requestId) {
           keepSettled(pendingFull.key, bitmap, meta);
           pendingFull = null;
           return;
@@ -285,6 +298,9 @@ const connectViewport = () => new ViewportSocket({
       }
     }
   },
+  proxyReady: ({ assetId }) => {
+    if (isGpu()) gpu.upgradeProxy(assetId);
+  },
   status: (message, id) => {
     if (id === undefined) {
       clearSettled();
@@ -293,7 +309,7 @@ const connectViewport = () => new ViewportSocket({
       timeline.setCachedFrames([]);
       stopPrecache();
     }
-    if (ram.session && (id === undefined || id === ram.session.request?.id)) ram.fail(message);
+    if (ram.session && (id === undefined || ram.session.requests.has(id))) ram.fail(message);
     else if (id !== undefined && id === precache.requestId) stopPrecache();
     else status(message, true);
   },
@@ -310,10 +326,13 @@ function seek(seconds, settled = true) {
     return;
   }
   latest = 0;
-  if (showSettled(viewportEdge(), settled)) return;
+  const qEdge = qualityEdge();
+  const fullScale = activeQuality() !== "sharp" && qEdge !== null ? .5 : 1;
+  const fullEdge = fullScale === 1 ? viewportEdge() : qEdge;
+  if (showSettled(fullEdge, fullScale, settled)) return;
   const send = () => {
     lastSeek = performance.now();
-    latest = socket.send({ cmd: "seek", t: time, scale: .5, maxEdge:cutting?viewportEdge():undefined, revision: project.revision });
+    latest = socket.send({ cmd: "seek", t: time, scale: .5, maxEdge: qEdge ?? (cutting ? viewportEdge() : undefined), revision: project.revision });
   };
   if (settled) settle = setTimeout(() => renderFull(), 32);
   else if (performance.now() - lastSeek >= 37) send();
@@ -325,10 +344,12 @@ function renderFull() {
     gpu.renderFrame(time, { playing: false });
     return;
   }
-  const maxEdge = viewportEdge();
-  if (showSettled(maxEdge, true)) return;
-  latest = socket.send({ cmd: "seek", t: time, scale: 1, maxEdge, revision: project.revision });
-  pendingFull = { id: latest, key: `${project.revision}:${time}:${maxEdge}` };
+  const qEdge = qualityEdge();
+  const scale = activeQuality() !== "sharp" && qEdge !== null ? .5 : 1;
+  const maxEdge = scale === 1 ? viewportEdge() : qEdge;
+  if (showSettled(maxEdge, scale, true)) return;
+  latest = socket.send({ cmd: "seek", t: time, scale, maxEdge, revision: project.revision });
+  pendingFull = { id: latest, key: `${project.revision}:${time}:${maxEdge}:${scale}` };
 }
 
 function patchTransform(id, changes) {
@@ -779,6 +800,10 @@ function hydrate(data, message) {
   status(data.externalError ?? message, !!data.externalError);
   setTime(time);
   renderFull();
+  clearTimeout(audioPrefetchTimer);
+  audioPrefetchTimer = setTimeout(() => {
+    if (project) void ram.prefetchAudio(project);
+  }, 150);
 }
 
 async function load(message = "已保存") {
@@ -867,7 +892,7 @@ previewQuality.addEventListener("change", () => {
   cachedRanges = [];
   timeline.setCachedFrames([]);
   if (ram.session) startPlayback(time);
-  else {if(cutting)renderFull();schedulePrecache(120);}
+  else { renderFull(); schedulePrecache(120); }
 });
 $("undo").addEventListener("click", () => void commit(null, "undo"));
 $("redo").addEventListener("click", () => void commit(null, "redo"));

@@ -1101,6 +1101,18 @@ def music_command(args):
     report(generate(args.task, args.prompt, model=args.model, wait=args.wait))
 
 
+def image_command(args):
+    from motionforge.importers.image_gen import generate
+    report(generate(
+        args.output,
+        args.prompt,
+        model=args.model,
+        provider_id=args.provider,
+        size=args.size,
+        timeout=args.timeout,
+    ))
+
+
 def dreamina_guides_command(args):
     """Read live workspace instructions separately from renderable shot text."""
     from motionforge.importers.dreamina_prompt import AGENT_TEMPLATE
@@ -1255,7 +1267,7 @@ def parser():
     mj.set_defaults(handler=mj_command)
     live = commands.add_parser("live", help="Run WsMusic Live commands with on-demand Windows tray startup")
     live.add_argument("operation", choices=("ensure", "status", "plan", "verify", "browse", "inspect",
-                                            "build", "start", "stop", "mix", "parameter"))
+                                            "build", "start", "stop", "mix", "parameter", "save", "export"))
     live.add_argument("options", nargs=argparse.REMAINDER)
     live.set_defaults(handler=live_command)
     blender = commands.add_parser("blender", help="Run native Blender and receive completed footage (optional)")
@@ -1554,6 +1566,18 @@ def parser():
     music.add_argument("--model", help="Override the default Suno Chirp model")
     music.add_argument("--wait", type=int, default=600, help="Polling budget in seconds")
     music.set_defaults(handler=music_command)
+
+    image = commands.add_parser(
+        "image",
+        help="Generate an image via an authorized AI Services API (fallback only when Agent built-in image model is unavailable)",
+    )
+    image.add_argument("output", type=Path, help="Output image file path")
+    image.add_argument("--prompt", required=True)
+    image.add_argument("--model", help="Authorized model ID from AI Services")
+    image.add_argument("--provider", help="Optional enabled provider ID")
+    image.add_argument("--size", help="Optional image size (e.g. 1024x1024)")
+    image.add_argument("--timeout", type=int, default=120, help="Request timeout in seconds")
+    image.set_defaults(handler=image_command)
 
     guides = commands.add_parser("dreamina-guides", help="只读即梦提示词总则和适用分册，仅供 Agent 阅读")
     guides.add_argument("sections", nargs="+", choices=("ad", "drama", "pickup"),

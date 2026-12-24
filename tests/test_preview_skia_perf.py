@@ -264,6 +264,253 @@ class PreviewSkiaPerfTests(unittest.TestCase):
         self.assertEqual([msg["requestId"] for msg in received if isinstance(msg, dict)], [2, 1, 1, 1])
         self.assertTrue(all(data.startswith(b"\xff\xd8") for data in received[1::2]))
 
+    def test_screen_blend_matches_skia_within_1lsb(self):
+        import numpy as np
+        from motionforge.renderer.blend import blend_canvas
+
+        w, h = 64, 64
+        rng = np.random.default_rng(7)
+        # Build premultiplied BGRA backdrop and foreground including 0 and 255 extremes
+        dst_a = rng.integers(0, 256, (h, w, 1), dtype=np.uint8)
+        dst_a[0, 0] = 255
+        dst_a[0, 1] = 0
+        dst_rgb = (rng.integers(0, 256, (h, w, 3), dtype=np.uint16) * dst_a // 255).astype(np.uint8)
+        dst_rgb[0, 0] = 255
+        dst_bgra = np.concatenate([dst_rgb, dst_a], axis=2)
+
+        src_a = rng.integers(0, 256, (h, w, 1), dtype=np.uint8)
+        src_a[0, 0] = 255
+        src_a[0, 1] = 255
+        src_rgb = (rng.integers(0, 256, (h, w, 3), dtype=np.uint16) * src_a // 255).astype(np.uint8)
+        src_rgb[0, 0] = 255
+        src_bgra = np.concatenate([src_rgb, src_a], axis=2)
+
+        info = skia.ImageInfo.Make(w, h, skia.kBGRA_8888_ColorType, skia.kPremul_AlphaType)
+        src_img = skia.Image.fromarray(src_bgra, colorType=skia.kBGRA_8888_ColorType, alphaType=skia.kPremul_AlphaType)
+
+        fast_surface = skia.Surface.MakeRaster(info)
+        fast_surface.getCanvas().drawImage(
+            skia.Image.fromarray(dst_bgra, colorType=skia.kBGRA_8888_ColorType, alphaType=skia.kPremul_AlphaType), 0, 0
+        )
+        with blend_canvas(fast_surface.getCanvas(), "screen", 0) as c:
+            c.drawImage(src_img, 0, 0)
+
+        ref_surface = skia.Surface.MakeRaster(info)
+        ref_canvas = ref_surface.getCanvas()
+        ref_canvas.drawImage(
+            skia.Image.fromarray(dst_bgra, colorType=skia.kBGRA_8888_ColorType, alphaType=skia.kPremul_AlphaType), 0, 0
+        )
+        ref_canvas.saveLayer(None, skia.Paint(BlendMode=skia.BlendMode.kScreen))
+        ref_canvas.drawImage(src_img, 0, 0)
+        ref_canvas.restore()
+
+        fast_arr = fast_surface.makeImageSnapshot().toarray(colorType=skia.kBGRA_8888_ColorType, alphaType=skia.kPremul_AlphaType)
+        ref_arr = ref_surface.makeImageSnapshot().toarray(colorType=skia.kBGRA_8888_ColorType, alphaType=skia.kPremul_AlphaType)
+        max_diff = int(np.max(np.abs(fast_arr.astype(np.int16) - ref_arr.astype(np.int16))))
+        self.assertLessEqual(max_diff, 1)
+
+    def test_needs_precision_preview_allows_static_effects_with_mask_animation(self):
+        from motionforge.studio.server import needs_precision_preview
+
+        spec = json.loads(json.dumps(self.spec))
+        spec["compositions"]["main"]["layers"] = [
+            {
+                "id": "masked-img",
+                "type": "image",
+                "assetId": "big",
+                "effects": [{"type": "drop_shadow", "blur": 6, "distance": 3, "opacity": 0.5}],
+                "masks": [{"path": {"k": [
+                    {"t": 0.0, "v": "M 0 0 L 100 0 L 100 100 Z"},
+                    {"t": 1.0, "v": "M 0 0 L 200 0 L 200 100 Z"},
+                ]}}],
+            },
+            {
+                "id": "masked-shape",
+                "type": "shape",
+                "path": "M 0 0 L 100 0 L 100 100 Z",
+                "fill": "#ffffff",
+                "effects": [{"type": "drop_shadow", "blur": 4, "distance": 2, "opacity": 0.4}],
+                "masks": [{"path": {"k": [
+                    {"t": 0.0, "v": "M 0 0 L 100 0 L 100 100 Z"},
+                    {"t": 1.0, "v": "M 0 0 L 200 0 L 200 100 Z"},
+                ]}}],
+            },
+            {
+                "id": "masked-text",
+                "type": "text",
+                "text": "Hello",
+                "fontId": "ui",
+                "fontSize": 32,
+                "effects": [{"type": "drop_shadow", "blur": 4, "distance": 2, "opacity": 0.4}],
+                "masks": [{"path": {"k": [
+                    {"t": 0.0, "v": "M 0 0 L 100 0 L 100 100 Z"},
+                    {"t": 1.0, "v": "M 0 0 L 200 0 L 200 100 Z"},
+                ]}}],
+            },
+            {
+                "id": "anim-fx",
+                "type": "image",
+                "assetId": "big",
+                "effects": [{"type": "blur", "radius": {"k": [{"t": 0.0, "v": 0}, {"t": 1.0, "v": 10}]}}],
+                "masks": [{"path": {"k": [
+                    {"t": 0.0, "v": "M 0 0 L 100 0 L 100 100 Z"},
+                    {"t": 1.0, "v": "M 0 0 L 200 0 L 200 100 Z"},
+                ]}}],
+            },
+        ]
+        project = self._project_from_spec(spec)
+        layers = {l.id: l for l in project.compositions["main"].layers}
+        self.assertFalse(needs_precision_preview(layers["masked-img"]))
+        self.assertFalse(needs_precision_preview(layers["masked-shape"]))
+        self.assertFalse(needs_precision_preview(layers["masked-text"]))
+        self.assertTrue(needs_precision_preview(layers["anim-fx"]))
+
+    def test_settled_plateau_and_static_effect_plate_cache(self):
+        spec = json.loads(json.dumps(self.spec))
+        spec["compositions"]["main"]["layers"] = [
+            {
+                "id": "p1",
+                "type": "image",
+                "assetId": "big",
+                "effects": [{"type": "drop_shadow", "blur": 4, "distance": 2, "opacity": 0.4}],
+                "transform": {"opacity": {"k": [
+                    {"t": 0.0, "v": 0.0}, {"t": 0.5, "v": 100.0}, {"t": 3.0, "v": 100.0}, {"t": 3.5, "v": 0.0},
+                ]}},
+            },
+            {
+                "id": "p2",
+                "type": "image",
+                "assetId": "big",
+                "effects": [{"type": "drop_shadow", "blur": 4, "distance": 2, "opacity": 0.4}],
+                "transform": {"opacity": {"k": [
+                    {"t": 0.0, "v": 0.0}, {"t": 0.5, "v": 100.0}, {"t": 3.0, "v": 100.0}, {"t": 3.5, "v": 0.0},
+                ]}},
+            },
+        ]
+        project = self._project_from_spec(spec)
+        with Renderer(project, self.project_dir, preview=True, playback_edge=960) as renderer:
+            renderer.render(1.5, scale=0.25)
+            self.assertEqual(len(renderer.playback_plates), 1)
+            renderer.render(2.0, scale=0.25)
+            self.assertEqual(len(renderer.playback_plates), 1)
+
+    def test_add_blend_matches_skia_sksl_within_1lsb(self):
+        import numpy as np
+        from motionforge.renderer.blend import _shader, blend_canvas
+
+        w, h = 64, 64
+        rng = np.random.default_rng(13)
+        dst_rgb = rng.integers(0, 256, (h, w, 3), dtype=np.uint8)
+        dst_a = np.full((h, w, 1), 255, dtype=np.uint8)
+        dst_rgb[0, 0] = 255
+        dst_rgb[0, 1] = 0
+        dst_bgra = np.concatenate([dst_rgb, dst_a], axis=2)
+
+        src_a = rng.integers(0, 256, (h, w, 1), dtype=np.uint8)
+        src_a[0, 0] = 255
+        src_a[0, 1] = 0
+        src_a[0, 2] = 128
+        src_rgb = (rng.integers(0, 256, (h, w, 3), dtype=np.uint16) * src_a // 255).astype(np.uint8)
+        src_rgb[0, 0] = 255
+        src_rgb[0, 1] = 0
+        src_bgra = np.concatenate([src_rgb, src_a], axis=2)
+
+        info = skia.ImageInfo.Make(w, h, skia.kBGRA_8888_ColorType, skia.kOpaque_AlphaType)
+        premul_info = skia.ImageInfo.Make(w, h, skia.kBGRA_8888_ColorType, skia.kPremul_AlphaType)
+        dst_img = skia.Image.fromarray(dst_bgra, colorType=skia.kBGRA_8888_ColorType, alphaType=skia.kOpaque_AlphaType)
+        src_img = skia.Image.fromarray(src_bgra, colorType=skia.kBGRA_8888_ColorType, alphaType=skia.kPremul_AlphaType)
+
+        for mode in ("add", "linear-dodge"):
+            fast_surface = skia.Surface.MakeRaster(info)
+            fast_surface.getCanvas().drawImage(dst_img, 0, 0)
+            with blend_canvas(fast_surface.getCanvas(), mode, 0) as c:
+                c.drawImage(src_img, 0, 0)
+
+            ref_surface = skia.Surface.MakeRaster(info)
+            ref_surface.getCanvas().drawImage(dst_img, 0, 0)
+            fg_surface = skia.Surface.MakeRaster(premul_info)
+            fg_surface.getCanvas().clear(skia.ColorTRANSPARENT)
+            fg_surface.getCanvas().drawImage(src_img, 0, 0)
+            builder = skia.RuntimeShaderBuilder(_shader(mode))
+            builder.setChild("background", ref_surface.makeImageSnapshot().makeShader())
+            builder.setChild("foreground", fg_surface.makeImageSnapshot().makeShader())
+            ref_surface.getCanvas().drawPaint(skia.Paint(Shader=builder.makeShader(), BlendMode=skia.BlendMode.kSrc))
+
+            fast_arr = fast_surface.makeImageSnapshot().toarray(colorType=skia.kBGRA_8888_ColorType, alphaType=skia.kOpaque_AlphaType)
+            ref_arr = ref_surface.makeImageSnapshot().toarray(colorType=skia.kBGRA_8888_ColorType, alphaType=skia.kOpaque_AlphaType)
+            max_diff = int(np.max(np.abs(fast_arr.astype(np.int16) - ref_arr.astype(np.int16))))
+            self.assertLessEqual(max_diff, 1, f"{mode} max_diff={max_diff}")
+
+    def test_fast_blend_modes_match_reference_within_1lsb(self):
+        import numpy as np
+        from motionforge.renderer.blend import _NATIVE, _shader, blend_canvas
+
+        w, h = 64, 64
+        rng = np.random.default_rng(42)
+        dst_rgb = rng.integers(0, 256, (h, w, 3), dtype=np.uint8)
+        dst_a = np.full((h, w, 1), 255, dtype=np.uint8)
+        dst_rgb[0, 0] = 255
+        dst_rgb[0, 1] = 0
+        dst_bgra = np.concatenate([dst_rgb, dst_a], axis=2)
+
+        src_a = rng.integers(0, 256, (h, w, 1), dtype=np.uint8)
+        src_a[0, 0] = 255
+        src_a[0, 1] = 0
+        src_a[0, 2] = 128
+        src_rgb = (rng.integers(0, 256, (h, w, 3), dtype=np.uint16) * src_a // 255).astype(np.uint8)
+        src_rgb[0, 0] = 255
+        src_rgb[0, 1] = 0
+        src_bgra = np.concatenate([src_rgb, src_a], axis=2)
+
+        info = skia.ImageInfo.Make(w, h, skia.kBGRA_8888_ColorType, skia.kOpaque_AlphaType)
+        premul_info = skia.ImageInfo.Make(w, h, skia.kBGRA_8888_ColorType, skia.kPremul_AlphaType)
+        dst_img = skia.Image.fromarray(dst_bgra, colorType=skia.kBGRA_8888_ColorType, alphaType=skia.kOpaque_AlphaType)
+        src_img = skia.Image.fromarray(src_bgra, colorType=skia.kBGRA_8888_ColorType, alphaType=skia.kPremul_AlphaType)
+
+        modes = (
+            "screen", "add", "linear-dodge", "multiply", "darken", "lighten",
+            "subtract", "linear-burn", "difference", "classic-difference",
+        )
+        for mode in modes:
+            fast_surface = skia.Surface.MakeRaster(info)
+            fast_surface.getCanvas().drawImage(dst_img, 0, 0)
+            with blend_canvas(fast_surface.getCanvas(), mode, 0) as c:
+                c.drawImage(src_img, 0, 0)
+
+            ref_surface = skia.Surface.MakeRaster(info)
+            ref_canvas = ref_surface.getCanvas()
+            ref_canvas.drawImage(dst_img, 0, 0)
+            if mode in _NATIVE:
+                ref_canvas.saveLayer(None, skia.Paint(BlendMode=getattr(skia.BlendMode, "k" + _NATIVE[mode])))
+                ref_canvas.drawImage(src_img, 0, 0)
+                ref_canvas.restore()
+            else:
+                fg_surface = skia.Surface.MakeRaster(premul_info)
+                fg_surface.getCanvas().clear(skia.ColorTRANSPARENT)
+                fg_surface.getCanvas().drawImage(src_img, 0, 0)
+                builder = skia.RuntimeShaderBuilder(_shader(mode))
+                builder.setChild("background", ref_surface.makeImageSnapshot().makeShader())
+                builder.setChild("foreground", fg_surface.makeImageSnapshot().makeShader())
+                ref_canvas.drawPaint(skia.Paint(Shader=builder.makeShader(), BlendMode=skia.BlendMode.kSrc))
+
+            fast_arr = fast_surface.makeImageSnapshot().toarray(colorType=skia.kBGRA_8888_ColorType, alphaType=skia.kOpaque_AlphaType)
+            ref_arr = ref_surface.makeImageSnapshot().toarray(colorType=skia.kBGRA_8888_ColorType, alphaType=skia.kOpaque_AlphaType)
+            max_diff = int(np.max(np.abs(fast_arr.astype(np.int16) - ref_arr.astype(np.int16))))
+            self.assertLessEqual(max_diff, 1, f"{mode} max_diff={max_diff}")
+
+    def test_grade_image_returns_bgra_and_caches_same_frame(self):
+        import numpy as np
+        from motionforge.core import cut_color
+
+        cube = cut_color.build(None, (0.2, 10, 5, 0, 0, 0, 0), None, 0)
+        pixels = np.full((32, 32, 4), (100, 120, 140, 255), dtype=np.uint8)
+        img = skia.Image.fromarray(pixels, colorType=skia.kBGRA_8888_ColorType, alphaType=skia.kOpaque_AlphaType)
+        graded1 = cut_color.grade_image(img, cube)
+        self.assertEqual(graded1.colorType(), skia.kBGRA_8888_ColorType)
+        self.assertTrue(graded1.isOpaque())
+        graded2 = cut_color.grade_image(img, cube)
+        self.assertIs(graded1, graded2)
+
 
 if __name__ == "__main__":
     unittest.main()

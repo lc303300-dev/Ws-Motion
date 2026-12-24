@@ -22,8 +22,8 @@
 
 - **剪辑开工与素材预读**：从素材目录选镜前按 [VIDEO-INDEX.md](VIDEO-INDEX.md#剪辑开工) 运行只读 `python scripts/video_index.py intake "<素材根目录>" --mode visual|dialogue|mixed`（建筑/航拍/混剪默认 `visual`，访谈/口播用 `dialogue` 并加 `--audio`，混合片用 `mixed` + `--sound-key`）。缺索引时把返回的 `handoff` 原文交给用户转发给 DSH 或轻量模型窗口；主剪窗口不自动全量看片、不自动派单。索引只写可复核视听事实，严禁写入审美、评分或选段决策。
 - **任务与接力**：一个视频任务只占一个项目标签，备选稿用 `python -m motionforge version "<ID>" --create "短版本名"` 在原项目内另存，共享素材不覆盖旧依赖。续作先跑 `python -m motionforge handoff "项目名称"`；首次制作复制 `tasks/_template/` 到 `tasks/<YYYYMMDD-HHMM-slug>/` 并登记台账。收工更新 `00-brief.md` 开头「当前接手状态」、`task.json` 的 `aliases` 和台账。
-- **新片制作前问答**：新片制作、衍生新片或「准备开始制作」时，先只读核对资料，再发一轮原生选择题确认底图处理、时长、画幅、配乐与音效；未收到用户实际答复前不得开工、上传或发起生成，确认结果写入 `02-work/intake.json`。完整题表与字段见 [production-workflow.md](knowledge/guides/production-workflow.md#2-制作前问答)。
-- **即梦与音画生成**：默认 **Seedance 2.6 Flash**（`seedance_2.6_flash`）+ **`720p`**；每批免询额度 **≤100 积分**，超限或报价不明整批暂停（禁拆单）；慢放/慢推标 `"slowMotion": true` 并优先免费补到 **60 fps**。审稿/改稿/提交前先跑 `python -m motionforge dreamina-guides ad`（人物戏 `drama`、补拍 `pickup`）。提示词末行默认加「备注：仅生成音效，不生成音乐」（静音改「不生成音效，不生成音乐」）。确认生成配乐用 `python -m motionforge music`（Atlas Cloud Suno Chirp）。动态参考用 `inspire --dynamic --json`，不进浏览器点播。Blender 仅走原生模式（[BLENDER.md](BLENDER.md)）。
+- **新片制作前问答**：新片制作、衍生新片或「准备开始制作」时，先只读核对资料，再发一轮原生选择题确认底图处理、时长、画幅和配乐来源。视频默认同步生成音效、不生成音乐，不再单问音效；未收到用户实际答复前不得开工、上传或发起生成，确认结果写入 `02-work/intake.json`。完整题表与字段见 [production-workflow.md](knowledge/guides/production-workflow.md#2-制作前问答)。
+- **即梦与音画生成**：默认 **Seedance 2.6 Flash**（`seedance_2.6_flash`）+ **`720p`**；每批免询额度 **≤100 积分**，超限或报价不明整批暂停（禁拆单）；默认用原片，慢放、慢推不自动补帧。仅在目标速度下明显卡顿且常规调整无效时局部试补，按[补帧规则](knowledge/guides/production-workflow.md#即梦生成额度模型与补帧)对比验收，保留时间轴帧率。审稿/改稿/提交前先跑 `python -m motionforge dreamina-guides ad`（人物戏 `drama`、补拍 `pickup`）。提示词末行默认加「备注：仅生成音效，不生成音乐」（静音改「不生成音效，不生成音乐」）。确认生成配乐用 `python -m motionforge music`（Atlas Cloud Suno Chirp）。动态参考用 `inspire --dynamic --json`，不进浏览器点播。Blender 仅走原生模式（[BLENDER.md](BLENDER.md)）。
 - **默认交付与画布规范**：校验用 `validate` + `contact-sheet` + 启动 Studio 并确认 `/api/project`，直接交付 `http://127.0.0.1:8765/?project=<任务目录名>`；仅用户明确要求时才导 MP4/AE。多镜头与复杂组件必须标 `group` 分层路径。渲染画布默认最长边 **1920** 且两边偶数（`meta.designCanvas` 保留原坐标），原生默认 **25 fps**（包装/字幕沿用主片帧率）。
 
 ## 制作文件落盘
@@ -84,6 +84,7 @@
 ## 工作区 API 池
 
 - 确认生成 BGM 用 `python -m motionforge music <任务目录> --prompt "..."`（Atlas Cloud Suno Chirp 纯器乐，核对 `https://www.atlascloud.ai/docs/models/audio`）。
+- 已开启的 AI 服务会按勾选的分类（视频/图片/音频）和已选模型自动汇总进调用库 `catalog`（`wsmotion_api_settings_read` / `workspace settings`）。**图片默认使用 Agent 内置模型，仅在 Agent 内置模型不可用时才回退调用 `python -m motionforge image`（使用已授权 `image` 分类 API）**。
 - `wsmotion_api_settings_read` 查看 API 池，每次调用前确认对应配置的 enabled 和 available 均为 true。关闭时请用户在设置中开启，不自行授权或绕行。更新工具支持 save、test、delete，测试仅限已开启的服务。需要手填 Key 时引导打开 `<Studio URL>/settings`。
 
 ## 禁区

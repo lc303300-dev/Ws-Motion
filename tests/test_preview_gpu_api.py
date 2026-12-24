@@ -200,12 +200,19 @@ class PreviewGpuApiTests(unittest.TestCase):
 
         with urllib.request.urlopen(f"{base}{vid['proxyUrl']}", timeout=5) as resp:
             self.assertEqual(resp.status, 200)
+            self.assertIn(resp.headers.get("X-Proxy-State"), ("source", "ready"))
+            if resp.headers.get("X-Proxy-State") == "source":
+                self.assertEqual(resp.headers.get("Cache-Control"), "no-store")
+            else:
+                self.assertIn("max-age=300", resp.headers.get("Cache-Control", ""))
             self.assertGreater(len(resp.read()), 100)
 
         alpha_vid = project_data["assets"]["alpha-vid"]
         with urllib.request.urlopen(f"{base}{alpha_vid['proxyUrl']}", timeout=10) as resp:
             self.assertEqual(resp.status, 200)
             self.assertEqual(resp.headers.get_content_type(), "video/webm")
+            self.assertEqual(resp.headers.get("X-Proxy-State"), "ready")
+            self.assertIn("max-age=300", resp.headers.get("Cache-Control", ""))
             self.assertGreater(len(resp.read()), 100)
 
         generated = generate_alpha_web_proxy(self.assets_dir / "stroke.mov", self.project_dir / ".cache/proxy")

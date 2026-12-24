@@ -1,6 +1,9 @@
 """One RGB cube for both GPU scrubbing and the full-resolution renderer."""
+from collections import OrderedDict
 from functools import lru_cache
+from threading import Lock
 
+import cv2
 import numpy as np
 import skia
 from PIL import Image, ImageFilter
@@ -102,12 +105,42 @@ def recipe(project, root, layer, t, override=None):
                  cube_path(root, look.lut) if look else None, look.amount if look else 0, g.inputAmount)
 
 
+_grade_lock = Lock()
+_grade_cache: OrderedDict[tuple[int, int], skia.Image] = OrderedDict()
+
+
 def grade_image(image, cube):
     if cube is None:
         return image
-    rgba = Image.fromarray(image.toarray(
-        colorType=skia.kRGBA_8888_ColorType, alphaType=skia.kUnpremul_AlphaType))
-    out = rgba.filter(cube[1])
-    return skia.Image.fromarray(np.asarray(out), colorType=skia.kRGBA_8888_ColorType,
-                                alphaType=skia.kUnpremul_AlphaType)
+    key = (image.uniqueID(), id(cube))
+    with _grade_lock:
+        cached = _grade_cache.get(key)
+        if cached is not None:
+            _grade_cache.move_to_end(key)
+            return cached
+    if image.isOpaque():
+        pm = skia.Pixmap()
+        if image.peekPixels(pm) and pm.colorType() == skia.kBGRA_8888_ColorType:
+            stride = pm.rowBytes() // 4
+            src = np.frombuffer(pm, dtype=np.uint8).reshape(image.height(), stride, 4)[:, :image.width(), :]
+        else:
+            src = image.toarray(colorType=skia.kBGRA_8888_ColorType, alphaType=skia.kOpaque_AlphaType)
+        rgb = cv2.cvtColor(src, cv2.COLOR_BGRA2RGB)
+        out = Image.fromarray(rgb).filter(cube[1])
+        bgra = cv2.cvtColor(np.asarray(out), cv2.COLOR_RGB2BGRA)
+        result = skia.Image.fromarray(bgra, colorType=skia.kBGRA_8888_ColorType,
+                                      alphaType=skia.kOpaque_AlphaType)
+    else:
+        rgba = Image.fromarray(image.toarray(
+            colorType=skia.kRGBA_8888_ColorType, alphaType=skia.kUnpremul_AlphaType))
+        out = rgba.filter(cube[1])
+        bgra = cv2.cvtColor(np.asarray(out), cv2.COLOR_RGBA2BGRA)
+        result = skia.Image.fromarray(bgra, colorType=skia.kBGRA_8888_ColorType,
+                                      alphaType=skia.kUnpremul_AlphaType)
+    with _grade_lock:
+        _grade_cache[key] = result
+        _grade_cache.move_to_end(key)
+        while len(_grade_cache) > 8:
+            _grade_cache.popitem(last=False)
+    return result
 

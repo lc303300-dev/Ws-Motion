@@ -243,11 +243,13 @@ def _call_tool(name: str, args: dict):
         from motionforge.studio.cut_agent import execute
         return execute(args["project"], args.get("request"), int(args.get("port", 8765)))
     if name == "wsmotion_api_settings_read":
-        data = APISettings().read()
+        settings = APISettings()
+        data = settings.read()
+        catalog = settings.catalog()
         if args.get("details"):
-            return data
-        keys = ("id", "name", "kind", "categories", "enabled", "available", "hasKey")
-        return {"pool": [{k: row[k] for k in keys if k in row} for row in data["pool"]]}
+            return {**data, "catalog": catalog}
+        keys = ("id", "name", "kind", "group", "categories", "models", "enabled", "available", "hasKey")
+        return {"pool": [{k: row[k] for k in keys if k in row} for row in data["pool"]], "catalog": catalog}
     if name == "wsmotion_api_settings_update":
         return APISettings().execute(args)
     port = int(args.get("port", 8765))

@@ -45,7 +45,8 @@ def saved(canvas):
 
 
 class Renderer:
-    def __init__(self, project: Project, root: Path, *, proxy_paths=None, preview=False, playback_edge=None):
+    def __init__(self, project: Project, root: Path, *, proxy_paths=None, preview=False, playback_edge=None,
+                 shared_images=None):
         self.project = project
         self.root = root
         self.registry = FontRegistry(project, root)
@@ -54,6 +55,7 @@ class Renderer:
         self.preview = preview
         self.playback = playback_edge is not None
         self.playback_edge = playback_edge
+        self.shared_images = shared_images
         self.videos = OrderedDict()
         self.enhanced = {}
         self.monitor_stills = {}
@@ -66,6 +68,7 @@ class Renderer:
         self.scaled_images = OrderedDict()
         self._current_target_edge = None
         self.filtered_images = {}
+        self.effect_keys = {}
         self.filters = {}
         self.sample_ids = {id(l) for c in project.compositions.values() for l in c.layers if needs_sampling(l)}
         self.buffers = {}
@@ -97,6 +100,13 @@ class Renderer:
             self.source_video_sizes.clear()
             self.scaled_images.clear()
             self.filtered_images.clear()
+            if self.shared_images is not None:
+                with self.shared_images["lock"]:
+                    if self.shared_images["assets"] != project.assets:
+                        self.shared_images["images"].clear()
+                        self.shared_images["scaled"].clear()
+                        self.shared_images["bytes"] = 0
+                        self.shared_images["assets"] = project.assets
         if self.project.meta.renderCanvas != project.meta.renderCanvas:
             self.buffers.clear()
         fonts_changed = self.project.fonts != project.fonts
@@ -105,6 +115,7 @@ class Renderer:
             self.registry = FontRegistry(project, self.root)
             self.shaper = TextShaper(self.registry)
         self.filters.clear()
+        self.effect_keys.clear()
         self.sample_ids = {id(l) for c in project.compositions.values() for l in c.layers if needs_sampling(l)}
         self.shaper.layouts.clear()
         self.static_prefix.clear()
@@ -331,6 +342,37 @@ class Renderer:
 
     def image(self, asset_id):
         self.active_images.add(asset_id)
+        shared = self.shared_images
+        if shared is not None:
+            with shared["lock"]:
+                if shared["assets"] != self.project.assets:
+                    shared["images"].clear()
+                    shared["scaled"].clear()
+                    shared["bytes"] = 0
+                    shared["assets"] = self.project.assets
+                cached = shared["images"].get(asset_id)
+                if cached is not None:
+                    shared["images"].move_to_end(asset_id)
+                    return cached
+            path = resolve_asset(self.root, self.project.assets[asset_id].src)
+            decoded = skia.Image.MakeFromEncoded(skia.Data.MakeWithCopy(path.read_bytes()))
+            if decoded is None:
+                raise ValueError(f"cannot decode image asset: {path}")
+            raster = decoded.makeRasterImage()
+            img_size = raster.width() * raster.height() * 4
+            with shared["lock"]:
+                if shared["assets"] != self.project.assets:
+                    shared["images"].clear()
+                    shared["scaled"].clear()
+                    shared["bytes"] = 0
+                    shared["assets"] = self.project.assets
+                if asset_id not in shared["images"]:
+                    shared["images"][asset_id] = raster
+                    shared["bytes"] += img_size
+                    while shared["bytes"] > 256 * 1024**2 and len(shared["images"]) > 1:
+                        _, old = shared["images"].popitem(last=False)
+                        shared["bytes"] -= old.width() * old.height() * 4
+                return shared["images"][asset_id]
         if asset_id not in self.images:
             path = resolve_asset(self.root, self.project.assets[asset_id].src)
             image = skia.Image.MakeFromEncoded(skia.Data.MakeWithCopy(path.read_bytes()))
@@ -348,11 +390,18 @@ class Renderer:
         return self.images[asset_id]
 
     def preview_image(self, asset_id: str, target_edge: int | None = None) -> tuple[skia.Image, tuple[int, int]]:
+        shared = self.shared_images
+        cap = key = None
         if self.preview and target_edge:
             cap = max(512, target_edge if self.playback else target_edge * 2)
             cap = math.ceil(cap / 64) * 64
             key = (asset_id, cap)
-            if key in self.scaled_images:
+            if shared is not None:
+                with shared["lock"]:
+                    if shared["assets"] == self.project.assets and key in shared["scaled"]:
+                        shared["scaled"].move_to_end(key)
+                        return shared["scaled"][key]
+            elif key in self.scaled_images:
                 self.scaled_images.move_to_end(key)
                 return self.scaled_images[key]
         full = self.image(asset_id)
@@ -367,10 +416,19 @@ class Renderer:
                 canvas = surface.getCanvas()
                 canvas.clear(skia.ColorTRANSPARENT)
                 canvas.drawImageRect(full, skia.Rect.MakeWH(*original), skia.Rect.MakeWH(sw, sh), SAMPLING)
-                self.scaled_images[key] = surface.makeImageSnapshot(), original
-                if len(self.scaled_images) > 256:
-                    self.scaled_images.popitem(last=False)
-                return self.scaled_images[key]
+                result = surface.makeImageSnapshot(), original
+                if shared is not None:
+                    with shared["lock"]:
+                        if shared["assets"] == self.project.assets:
+                            shared["scaled"][key] = result
+                            shared["scaled"].move_to_end(key)
+                            if len(shared["scaled"]) > 256:
+                                shared["scaled"].popitem(last=False)
+                else:
+                    self.scaled_images[key] = result
+                    if len(self.scaled_images) > 256:
+                        self.scaled_images.popitem(last=False)
+                return result
         return full, original
 
     def clip(self, layer, layer_path, prepared=None):
@@ -392,12 +450,26 @@ class Renderer:
         return self.videos[layer_path]
 
     @staticmethod
-    def _settled_image(layer, t):
-        if layer.type != "image" or layer.parent is not None or layer.effects or layer.masks or layer.blend != "normal":
+    def _track_static_at(track, t):
+        keys = track.k
+        if len(keys) <= 1 or t <= keys[0].t:
+            return True
+        if not track.loop and t >= keys[-1].t:
+            return True
+        if track.loop:
             return False
-        return not any(len(value.k) > 1 and (
-            value.k[0].t < t < value.k[-1].t or value.loop and t > value.k[-1].t
-        ) for _, value in tracks(layer.transform))
+        for i in range(len(keys) - 1):
+            a, b = keys[i], keys[i + 1]
+            if a.t <= t <= b.t:
+                return a.v == b.v and a.ease not in ("elastic", "bounce")
+        return True
+
+    @classmethod
+    def _settled_image(cls, layer, t):
+        if (layer.type != "image" or layer.parent is not None or layer.masks
+                or layer.blend != "normal" or any(e.tracks for e in layer.effects)):
+            return False
+        return all(cls._track_static_at(value, t) for _, value in tracks(layer.transform))
 
     def frame_key(self, t):
         """Conservative equality key for consecutive box-free renders of one snapshot."""
@@ -463,6 +535,34 @@ class Renderer:
                 boxes.append(hit_box(state, bounds, cid))
             if invisible:
                 continue
+            effects = layer.effects
+            animated = any(e.tracks for e in effects)
+            has_fill = any(effect.type in {"tint", "ramp"} for effect in effects)
+            if animated:
+                effects = [sample_effect(e, t) for e in effects]
+                image_effect = image_filter(effects)
+            else:
+                if cache_id not in self.filters:
+                    self.filters[cache_id] = image_filter(effects)
+                image_effect = self.filters[cache_id]
+            if (layer.blend == "normal" and image_effect is None and not has_fill
+                    and layer.type in {"image", "video", "solid"}):
+                with saved(target):
+                    target.concat(matrix_to_skia(state.matrix))
+                    if layer.type == "image" and not layer.masks:
+                        self._clip_sparse_image(target, layer, bounds)
+                    for mask in layer.masks:
+                        operation = skia.ClipOp.kDifference if mask.inverted else skia.ClipOp.kIntersect
+                        target.clipPath(skia_path(mask.path), operation, True)
+                    if layer.type == "solid":
+                        solid_paint = skia.Paint(Color=color(layer.fill or "#FFFFFF"))
+                        if state.opacity < 0.999999:
+                            solid_paint.setAlphaf(solid_paint.getAlphaf() * state.opacity)
+                        target.drawRect(skia.Rect.MakeWH(bounds[2], bounds[3]), solid_paint)
+                    else:
+                        media_paint = skia.Paint(Alphaf=state.opacity) if state.opacity < 0.999999 else None
+                        content(target, media_paint)
+                continue
             with blend_canvas(target, layer.blend, int(t * self.project.meta.fps)) as canvas:
                 canvas.concat(matrix_to_skia(state.matrix))
                 if layer.type == "image" and layer.blend == "normal" and not layer.effects and not layer.masks:
@@ -470,19 +570,19 @@ class Renderer:
                 for mask in layer.masks:
                     operation = skia.ClipOp.kDifference if mask.inverted else skia.ClipOp.kIntersect
                     canvas.clipPath(skia_path(mask.path), operation, True)
-                effects = layer.effects
-                animated = any(e.tracks for e in effects)
-                has_fill = any(effect.type in {"tint", "ramp"} for effect in effects)
-                if animated:
-                    effects = [sample_effect(e, t) for e in effects]
-                    image_effect = image_filter(effects)
-                else:
-                    if cache_id not in self.filters:
-                        self.filters[cache_id] = image_filter(effects)
-                    image_effect = self.filters[cache_id]
                 if not animated and layer.type == "image" and image_effect is not None and not layer.masks:
-                    canvas.drawImage(*self._filtered_image(layer, bounds, content, image_effect),
-                                     paint=skia.Paint(Alphaf=state.opacity))
+                    img, left, top, right, bottom = self._filtered_image(layer, bounds, content, image_effect)
+                    paint = skia.Paint(Alphaf=state.opacity)
+                    if img.width() == right - left and img.height() == bottom - top:
+                        canvas.drawImage(img, left, top, paint=paint)
+                    else:
+                        canvas.drawImageRect(
+                            img,
+                            skia.Rect.MakeWH(img.width(), img.height()),
+                            skia.Rect.MakeLTRB(left, top, right, bottom),
+                            SAMPLING,
+                            paint,
+                        )
                     continue
                 layered = state.opacity < 0.999999 or image_effect is not None or has_fill
                 layer_bounds = None if layer.collapse else skia.Rect.MakeLTRB(*bounds)
@@ -539,15 +639,33 @@ class Renderer:
 
     def _filtered_image(self, layer, bounds, content, image_effect):
         """Reuse the layer-local filtered image as its outer transform animates."""
-        key = (layer.assetId, bounds, layer.fit, tuple(effect.model_dump_json() for effect in layer.effects))
+        cache_id = id(layer)
+        eff_sig = self.effect_keys.get(cache_id)
+        if eff_sig is None:
+            eff_sig = tuple(effect.model_dump_json() for effect in layer.effects)
+            self.effect_keys[cache_id] = eff_sig
+        filt_scale = 1.0
+        if self.preview and self._current_target_edge:
+            rc = self.project.meta.renderCanvas
+            raw_scale = min(1.0, self._current_target_edge / max(rc.width, rc.height))
+            for step in (0.25, 0.5, 0.75, 1.0):
+                if raw_scale <= step + 1e-6:
+                    filt_scale = step
+                    break
+        key = (layer.assetId, bounds, layer.fit, eff_sig, filt_scale)
         if key not in self.filtered_images:
             margin = 2 + math.ceil(sum(2 * (effect.radius if effect.radius is not None else effect.blur)
                                        + abs(effect.distance) for effect in layer.effects))
             l, t, r, b = bounds
             left, top = math.floor(l - margin), math.floor(t - margin)
-            surface = skia.Surface(math.ceil(r + margin) - left, math.ceil(b + margin) - top)
+            right, bottom = math.ceil(r + margin), math.ceil(b + margin)
+            pw = max(1, math.ceil((right - left) * filt_scale))
+            ph = max(1, math.ceil((bottom - top) * filt_scale))
+            surface = skia.Surface(pw, ph)
             canvas = surface.getCanvas()
             canvas.clear(skia.ColorTRANSPARENT)
+            if filt_scale != 1.0:
+                canvas.scale(pw / max(1e-6, right - left), ph / max(1e-6, bottom - top))
             canvas.translate(-left, -top)
             paint = skia.Paint()
             paint.setImageFilter(image_effect)
@@ -556,7 +674,7 @@ class Renderer:
             for effect in layer.effects:
                 overlay(canvas, effect)
             canvas.restore()
-            self.filtered_images[key] = surface.makeImageSnapshot(), left, top
+            self.filtered_images[key] = surface.makeImageSnapshot(), left, top, right, bottom
         return self.filtered_images[key]
 
     def _content(self, layer, comp, t, layer_path):
@@ -597,7 +715,7 @@ class Renderer:
             height = layer.height or (original[1] if fit == "native" else comp.height)
             draft_video = kind == "video" and self.playback and self.playback_edge <= 960
             sampling = DRAFT_SAMPLING if draft_video else SAMPLING
-            return (0, 0, width, height), lambda canvas: draw_media(canvas, image, width, height, fit, sampling=sampling)
+            return (0, 0, width, height), lambda canvas, paint=None: draw_media(canvas, image, width, height, fit, sampling=sampling, paint=paint)
         if kind == "shape":
             rect = skia_path(layer.path, layer.fillRule).computeTightBounds()
             spread = layer.stroke.width / 2 if layer.stroke else 0
@@ -708,7 +826,14 @@ class Renderer:
             for mask in layer.masks:
                 operation = skia.ClipOp.kDifference if mask.inverted else skia.ClipOp.kIntersect
                 canvas.clipPath(skia_path(mask.path), operation, True)
-        self._draw_with_effects(canvas, layer, bounds, content)
+        prev_edge = self._current_target_edge
+        if self.preview:
+            rc = self.project.meta.renderCanvas
+            self._current_target_edge = max(1, math.ceil(max(rc.width, rc.height) * scale))
+        try:
+            self._draw_with_effects(canvas, layer, bounds, content)
+        finally:
+            self._current_target_edge = prev_edge
         if fast_png:
             buf = bytearray(pw * ph * 4)
             info = skia.ImageInfo.Make(pw, ph, RGBA, STRAIGHT)
@@ -724,7 +849,8 @@ class Renderer:
             raise RuntimeError("Skia sprite bake failed")
         return bytes(encoded), (float(left), float(top), float(right), float(bottom))
 
-    def bake_text_blocks(self, composition: str, layer_id: str, *, scale: float = 1.0) -> tuple[bytes, dict]:
+    def bake_text_blocks(self, composition: str, layer_id: str, *, scale: float = 1.0,
+                         fast_png: bool = False) -> tuple[bytes, dict]:
         comp = self.project.compositions[composition]
         layer = next((item for item in comp.layers if item.id == layer_id), None)
         if layer is None:
@@ -798,6 +924,17 @@ class Renderer:
                 "block": block_id, "x": dx0, "y": dy0, "w": dx1 - dx0, "h": dy1 - dy0,
                 "sx": ax, "sy": ay, "sw": pw, "sh": ph,
             })
+        if fast_png:
+            buf = bytearray(atlas_w * atlas_h * 4)
+            info = skia.ImageInfo.Make(atlas_w, atlas_h, RGBA, STRAIGHT)
+            if surface.readPixels(info, buf, atlas_w * 4):
+                import io
+                from PIL import Image
+
+                bio = io.BytesIO()
+                Image.frombuffer("RGBA", (atlas_w, atlas_h), buf, "raw", "RGBA", 0, 1).save(bio, format="PNG", compress_level=1)
+                max_block = max((item["block"] for item in blocks_meta), default=0)
+                return bio.getvalue(), {"bounds": scaled_bounds, "maxBlock": max_block, "scale": scale, "blocks": blocks_meta}
         encoded = surface.makeImageSnapshot().encodeToData(skia.kPNG, 90)
         if encoded is None:
             raise RuntimeError("Skia text block bake failed")

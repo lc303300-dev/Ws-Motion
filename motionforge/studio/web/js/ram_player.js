@@ -1,7 +1,22 @@
 const CHUNK_FRAMES = 16;
+const MAX_CONCURRENT_REQUESTS = 2;
 const MAX_BUFFER_FRAMES = 128;
 const MAX_BUFFER_BYTES = 128 * 1024 ** 2;
 const MAX_BLOB_CACHE_BYTES = 96 * 1024 ** 2;
+const sharedAudioBytes = new Map();
+
+export function fetchAudioBytes(url) {
+  let pending = sharedAudioBytes.get(url);
+  if (!pending) {
+    pending = fetch(url).then(response => {
+      if (!response.ok) throw new Error("无法读取音轨");
+      return response.arrayBuffer();
+    });
+    sharedAudioBytes.set(url, pending);
+    pending.catch(() => sharedAudioBytes.delete(url));
+  }
+  return pending;
+}
 
 export class RAMPlayer {
   constructor(paint, status, end) {
@@ -47,10 +62,10 @@ export class RAMPlayer {
     }
     const capacity = Math.min(frameBudget, Math.max(CHUNK_FRAMES, Math.ceil(fps * 2.5)));
     const preroll = Math.min(Math.ceil(fps * .5), Math.ceil(capacity / 2));
-    const chunkFrames = quality === "sharp" ? 8 : CHUNK_FRAMES;
+    const chunkFrames = quality === "sharp" ? 8 : Math.min(32, Math.max(16, Math.round(fps / 2)));
     const session = { send, fps, duration, end, capacity, preroll, chunkFrames, quality,
-      revision: project.revision, position: start, available: start,
-      bitmaps: new Map(), request: null, clockStart: null, audio: null };
+      revision: project.revision, position: start, available: start, requested: start,
+      bitmaps: new Map(), requests: new Map(), clockStart: null, audio: null };
     this.session = session;
     this.status("正在缓冲预览…");
     this.pump(session);
@@ -59,6 +74,14 @@ export class RAMPlayer {
       session.audio = audio;
       this.playWhenReady(session);
     });
+  }
+
+  prefetchAudio(project) {
+    const tracks = project?.spec?.audio?.tracks?.filter(track => track.enabled !== false) ?? [];
+    for (const track of tracks) {
+      const url = project.assets[track.assetId]?.url;
+      if (url && !this.audioCache.has(url)) void fetchAudioBytes(url).catch(() => {});
+    }
   }
 
   async prepareAudio(project) {
@@ -76,10 +99,7 @@ export class RAMPlayer {
       const url = project.assets[track.assetId]?.url;
       if (!url) return null;
       if (!this.audioCache.has(url)) {
-        const loading = fetch(url).then(response => {
-          if (!response.ok) throw new Error("无法读取音轨");
-          return response.arrayBuffer();
-        }).then(data => this.context.decodeAudioData(data));
+        const loading = fetchAudioBytes(url).then(data => this.context.decodeAudioData(data.slice(0)));
         this.audioCache.set(url, loading);
         loading.catch(() => this.audioCache.delete(url));
       }
@@ -88,50 +108,61 @@ export class RAMPlayer {
     }))).filter(Boolean);
   }
 
+  _advance(session) {
+    while (session.available < session.end && session.bitmaps.has(session.available)) {
+      session.available++;
+    }
+    this.playWhenReady(session);
+    this.pump(session);
+  }
+
   pump(session) {
-    const start = session.available;
-    const stop = Math.min(session.end, start + session.chunkFrames, session.position + session.capacity);
-    if (session.request || start === stop) return;
-    if (stop - start < session.chunkFrames && stop < session.end && start - session.position > session.preroll) return;
+    while (session.requests.size < MAX_CONCURRENT_REQUESTS) {
+      const start = session.requested;
+      const stop = Math.min(session.end, start + session.chunkFrames, session.position + session.capacity);
+      if (start === stop) return;
+      if (stop - start < session.chunkFrames && stop < session.end && start - session.position > session.preroll) return;
 
-    const cached = [];
-    for (let idx = start; idx < stop; idx++) {
-      const key = `${session.revision}:${session.quality}:${idx}`;
-      const hit = this.blobCache.get(key);
-      if (!hit) break;
-      this.blobCache.delete(key);
-      this.blobCache.set(key, hit);
-      cached.push([idx, hit]);
-    }
-    if (cached.length > 0) {
-      const hitStop = start + cached.length;
-      const localId = `local:${start}`;
-      session.request = { id: localId, start, stop: hitStop, pending: new Map() };
-      Promise.all(cached.map(([idx, hit]) =>
-        createImageBitmap(hit.blob).then(image => {
-          if (this.session !== session) image.close();
-          else session.bitmaps.set(idx, [image, hit.meta]);
-        })
-      )).then(() => {
-        if (this.session !== session || session.request?.id !== localId) return;
-        session.available = hitStop;
-        session.request = null;
-        this.playWhenReady(session);
-        this.pump(session);
-      }).catch(error => {
-        if (this.session === session) this.fail(error.message);
-      });
-      return;
-    }
+      const cached = [];
+      for (let idx = start; idx < stop; idx++) {
+        const key = `${session.revision}:${session.quality}:${idx}`;
+        const hit = this.blobCache.get(key);
+        if (!hit) break;
+        this.blobCache.delete(key);
+        this.blobCache.set(key, hit);
+        cached.push([idx, hit]);
+      }
+      if (cached.length > 0) {
+        const hitStop = start + cached.length;
+        const localId = `local:${start}`;
+        session.requested = hitStop;
+        const batch = { id: localId, start, stop: hitStop, pending: new Map() };
+        session.requests.set(localId, batch);
+        Promise.all(cached.map(([idx, hit]) =>
+          createImageBitmap(hit.blob).then(image => {
+            if (this.session !== session) image.close();
+            else session.bitmaps.set(idx, [image, hit.meta]);
+          })
+        )).then(() => {
+          if (this.session !== session || session.requests.get(localId) !== batch) return;
+          session.requests.delete(localId);
+          this._advance(session);
+        }).catch(error => {
+          if (this.session === session) this.fail(error.message);
+        });
+        continue;
+      }
 
-    const id = session.send({ cmd: "ram_preview", frameStart: start, frameEnd: stop, quality: session.quality });
-    session.request = { id, start, stop, pending: new Map() };
+      session.requested = stop;
+      const id = session.send({ cmd: "ram_preview", frameStart: start, frameEnd: stop, quality: session.quality });
+      session.requests.set(id, { id, start, stop, pending: new Map() });
+    }
   }
 
   accept(meta, blob, quality) {
     this._cacheBlob(meta.revision, quality || this.session?.quality, meta.frameIndex, meta, blob);
-    const session = this.session, batch = session?.request;
-    if (batch?.id !== meta.requestId) return;
+    const session = this.session, batch = session?.requests.get(meta.requestId);
+    if (!batch) return;
     const index = meta.frameIndex;
     if (!Number.isInteger(index) || index < batch.start || index >= batch.stop || batch.pending.has(index)) {
       this.fail("预览返回了无效帧");
@@ -146,18 +177,16 @@ export class RAMPlayer {
   }
 
   async done(message) {
-    const session = this.session, batch = session?.request;
-    if (batch?.id !== message.requestId) return;
+    const session = this.session, batch = session?.requests.get(message.requestId);
+    if (!batch) return;
     if (batch.pending.size !== batch.stop - batch.start) {
       this.fail("预览缓冲缺少帧");
       return;
     }
     await Promise.all(batch.pending.values());
-    if (this.session !== session) return;
-    session.available = batch.stop;
-    session.request = null;
-    this.playWhenReady(session);
-    this.pump(session);
+    if (this.session !== session || session.requests.get(message.requestId) !== batch) return;
+    session.requests.delete(message.requestId);
+    this._advance(session);
   }
 
   playWhenReady(session) {

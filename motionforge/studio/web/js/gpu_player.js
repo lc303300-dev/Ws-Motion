@@ -1,6 +1,7 @@
 import { computeHitBox, easeValue, evaluateComp, valueAt } from "./timeline_eval.js?v=2";
 import { projectId } from "./ws.js";
 import { colorSource } from "./cut-color.js?v=1";
+import { fetchAudioBytes } from "./ram_player.js?v=6";
 
 const DEFAULT_QUALITIES = {
   eighth: { scale: 0.125, maxEdge: 240 },
@@ -11,6 +12,8 @@ const DEFAULT_QUALITIES = {
 
 const MAX_VIDEO_ELEMENTS = 24;
 const MAX_SPRITE_CACHE = 400;
+const MAX_PLATE_CACHE = 12;
+const MAX_IMAGE_EDGE = 2048;
 const MAX_FRAME_HOLD_MS = 250;
 const VIDEO_DRIFT_SECONDS = 0.14;
 
@@ -177,6 +180,7 @@ export class GPUPlayer {
     this.blockAtlases = new Map();
     this.paths = new Map();
     this.pathMetrics = new Map();
+    this.plates = new Map();
     this.scratchStack = [];
     this.compositeStack = [];
 
@@ -324,6 +328,7 @@ export class GPUPlayer {
     this.hasFrame = false;
     this.holdSince = null;
     this.overrides.clear();
+    this.plates.clear();
     if (prevAssets && project?.assets) {
       for (const [id, entry] of this.videos) {
         const asset = project.assets[entry.assetId];
@@ -353,16 +358,19 @@ export class GPUPlayer {
   setQuality(quality) {
     if (this.quality === quality) return;
     this.quality = quality;
+    this.plates.clear();
     if (!this.session && this.project) this.renderFrame(this.time);
   }
 
   setOverride(layerId, changes) {
     if (!changes) this.overrides.delete(layerId);
     else this.overrides.set(layerId, changes);
+    this.plates.clear();
   }
 
   clearOverrides() {
     this.overrides.clear();
+    this.plates.clear();
   }
 
   _canvasSize(quality) {
@@ -386,10 +394,28 @@ export class GPUPlayer {
         return res.blob();
       })
       .then(blob => createImageBitmap(blob))
-      .then(bitmap => {
-        entry.bitmap = bitmap;
+      .then(async bitmap => {
         entry.width = bitmap.width;
         entry.height = bitmap.height;
+        const maxSide = Math.max(bitmap.width, bitmap.height);
+        if (maxSide > MAX_IMAGE_EDGE && typeof createImageBitmap === "function") {
+          const ratio = MAX_IMAGE_EDGE / maxSide;
+          const rw = Math.max(1, Math.round(bitmap.width * ratio));
+          const rh = Math.max(1, Math.round(bitmap.height * ratio));
+          try {
+            const resized = await createImageBitmap(bitmap, {
+              resizeWidth: rw,
+              resizeHeight: rh,
+              resizeQuality: "medium",
+            });
+            bitmap.close();
+            entry.bitmap = resized;
+          } catch {
+            entry.bitmap = bitmap;
+          }
+        } else {
+          entry.bitmap = bitmap;
+        }
         this._scheduleRedraw();
         return entry;
       })
@@ -501,7 +527,8 @@ export class GPUPlayer {
     if (entry.el.videoWidth <= 0 || entry.el.videoHeight <= 0) return;
     const time = entry.el.currentTime;
     createImageBitmap(entry.el).then(bmp => {
-      if (!entry.posterBitmap && this.videos.get(entry.layerPath) === entry) {
+      if (this.videos.get(entry.layerPath) === entry) {
+        entry.posterBitmap?.close?.();
         entry.posterTime = time;
         entry.posterBitmap = bmp;
       } else bmp.close();
@@ -574,11 +601,23 @@ export class GPUPlayer {
       }
     });
     el.addEventListener("loadeddata", () => {
-      if (!entry.seeking) this._capturePoster(entry);
+      if (!entry.seeking) {
+        if (entry.replacePosterOnLoad) {
+          entry.replacePosterOnLoad = false;
+          entry.posterBitmap?.close?.();
+          entry.posterBitmap = null;
+        }
+        this._capturePoster(entry);
+      }
       this._scheduleRedraw();
     });
     el.addEventListener("seeked", () => {
       entry.seeking = false;
+      if (entry.replacePosterOnLoad) {
+        entry.replacePosterOnLoad = false;
+        entry.posterBitmap?.close?.();
+        entry.posterBitmap = null;
+      }
       this._capturePoster(entry);
       if (entry.pendingTime !== null && Math.abs(entry.pendingTime - entry.lastRequestedTime) > 0.005) {
         const next = entry.pendingTime;
@@ -603,6 +642,9 @@ export class GPUPlayer {
   _syncVideo(layerPath, layer, asset, t, playing) {
     const entry = this._videoEntry(layerPath, layer, asset);
     const el = entry.el;
+    if (entry.upgradePending && !playing && !entry.seeking) {
+      this._applyProxyUpgrade(entry);
+    }
     const localTime = this._videoLocalTime(layer, asset, entry, t);
     const clamped = entry.duration > 0 ? Math.min(localTime, Math.max(0, entry.duration - 0.001)) : localTime;
     if (playing && !layer.timeRemap && (layer.playbackRate ?? 1) > 0) {
@@ -691,6 +733,38 @@ export class GPUPlayer {
         }
       }
     }
+  }
+
+  _applyProxyUpgrade(entry) {
+    entry.upgradePending = false;
+    const sep = entry.baseUrl.includes("?") ? "&" : "?";
+    const nextUrl = `${entry.baseUrl}${sep}_p=1`;
+    if (entry.url === nextUrl) return;
+    const target = entry.lastRequestedTime >= 0 ? entry.lastRequestedTime : (entry.el.currentTime || 0);
+    entry.url = nextUrl;
+    entry.replacePosterOnLoad = true;
+    entry.seeking = false;
+    entry.lastRequestedTime = -1;
+    entry.preseekTarget = target;
+    entry.el.pause();
+    entry.el.src = nextUrl;
+    entry.el.load();
+  }
+
+  upgradeProxy(assetId) {
+    let changed = false;
+    for (const entry of this.videos.values()) {
+      if (entry.assetId !== assetId) continue;
+      entry.baseUrl ??= entry.url.replace(/[?&]_p=1$/, "");
+      if (entry.url.includes("_p=1")) continue;
+      if (!this.session && !entry.seeking && entry.el.paused) {
+        this._applyProxyUpgrade(entry);
+        changed = true;
+      } else {
+        entry.upgradePending = true;
+      }
+    }
+    if (changed) this._scheduleRedraw();
   }
 
   _pauseInactiveVideos(activePaths) {
@@ -908,6 +982,7 @@ export class GPUPlayer {
       return {
         bounds: [0, 0, w, h],
         pending: el && !source && !el.error,
+        videoPending: !!(el && !source && !el.error),
         draw: ctx => {
           if (!source) return;
           const sw = source === entry?.el ? source.videoWidth : source.width;
@@ -950,6 +1025,7 @@ export class GPUPlayer {
         const sprite = this._getSprite(compId, layer);
         return {
           bounds,
+          pending: !sprite.bitmap && !sprite.failed,
           draw: ctx => {
             if (sprite.bitmap && sprite.bounds) {
               const [bl, bt, br, bb] = sprite.bounds;
@@ -974,6 +1050,7 @@ export class GPUPlayer {
         const imgEntry = asset ? this._loadImage(asset.url) : null;
         return {
           bounds: [ink.x, ink.y, ink.x + ink.width, ink.y + ink.height],
+          pending: !!(imgEntry && !imgEntry.bitmap && !imgEntry.failed),
           draw: ctx => {
             if (!imgEntry?.bitmap) return;
             ctx.save();
@@ -1028,6 +1105,7 @@ export class GPUPlayer {
       const bounds = sprite.bounds || [0, -layer.fontSize, layer.fontSize * 4, layer.fontSize * 0.3];
       return {
         bounds,
+        pending: !sprite.bitmap && !sprite.failed,
         draw: ctx => {
           if (!sprite.bitmap || !sprite.bounds) return;
           const [bl, bt, br, bb] = sprite.bounds;
@@ -1051,7 +1129,7 @@ export class GPUPlayer {
           ctx.rect(0, 0, sub.width, sub.height);
           ctx.clip();
         }
-        this._drawComp(ctx, children, depth + 1, width, height);
+        this._drawComp(ctx, children, depth + 1, width, height, layer.compId);
       },
     };
   }
@@ -1065,52 +1143,133 @@ export class GPUPlayer {
       if (layer.type === "null") continue;
       if (playing && state.opacity <= 0) continue;
 
-      const { bounds, draw, pending } = this._boundsAndDrawer(compId, comp, state, t, playing, depth, width, height, frame);
+      const { bounds, draw, pending, videoPending } = this._boundsAndDrawer(compId, comp, state, t, playing, depth, width, height, frame);
       if (boxes && bounds) boxes.push(computeHitBox(state, bounds, compId));
       if (state.opacity <= 0) continue;
       if (pending) frame.pending = true;
-      draws.push({ state, draw, t, bounds });
+      if (videoPending) frame.videoPending = true;
+      draws.push({ state, draw, t, bounds, pending: !!pending });
     }
     return draws;
   }
 
-  _drawComp(ctx, draws, depth, width, height) {
-    for (const { state, draw, t, bounds } of draws) {
-      const layer = state.layer;
-      const blend = layer.blend ?? "normal";
-      const overlay = liveOverlay(layer);
-      const needsScratch = overlay || blend !== "normal" || (state.opacity < 0.999999 && (
-        layer.type === "precomp" || (layer.type === "shape" && layer.fill && layer.stroke)
-      ));
-
-      ctx.save();
-      ctx.transform(...state.matrix);
-      this._applyMasks(ctx, layer.masks, t);
-      // Match Skia's mipmapped minification for stills and glyphs. The default
-      // bilinear sampler can skip thin strokes at reduced preview resolutions.
-      const filterStill = layer.type === "image" || layer.type === "text";
-
-      if (needsScratch) {
-        const scratch = this._scratch(depth, width, height, this.compositeStack);
-        scratch.ctx.setTransform(ctx.getTransform());
-        scratch.ctx.save();
-        if (filterStill) scratch.ctx.imageSmoothingQuality = "medium";
-        draw(scratch.ctx);
-        if (overlay) {
-          scratch.ctx.globalCompositeOperation = "source-atop";
-          this._drawOverlayEffects(scratch.ctx, layer.effects, bounds[2], bounds[3], t);
-        }
-        scratch.ctx.restore();
-        ctx.setTransform(1, 0, 0, 1, 0, 0);
-        if (blend !== "normal") ctx.globalCompositeOperation = blend;
-        ctx.globalAlpha *= state.opacity;
-        ctx.drawImage(scratch.canvas, 0, 0);
-      } else {
-        if (filterStill) ctx.imageSmoothingQuality = "medium";
-        ctx.globalAlpha *= state.opacity;
-        draw(ctx);
+  _isTrackStaticAt(prop, t) {
+    const keys = prop?.k;
+    if (!Array.isArray(keys) || keys.length <= 1 || t <= keys[0].t) return true;
+    if (!prop.loop && t >= keys.at(-1).t) return true;
+    if (prop.loop) return false;
+    for (let i = 0; i < keys.length - 1; i++) {
+      const a = keys[i], b = keys[i + 1];
+      if (a.t <= t && t <= b.t) {
+        return JSON.stringify(a.v) === JSON.stringify(b.v) && a.ease !== "elastic" && a.ease !== "bounce";
       }
+    }
+    return true;
+  }
+
+  _isSettledEntry(entry, t) {
+    const { state, pending } = entry;
+    const layer = state.layer;
+    if (pending || (layer.blend ?? "normal") !== "normal" || layer.masks?.length) return false;
+    if (layer.type === "video" || layer.type === "precomp" || layer.type === "null") return false;
+    if (layer.type === "shape" && layer.trim) return false;
+    if (layer.type === "text" && (layer.shimmer?.enabled || layer.textAnimator)) return false;
+    if (layer.effects?.some(e => Object.values(e).some(v => Array.isArray(v?.k)))) return false;
+    if (layer.fill?.k && !this._isTrackStaticAt(layer.fill, t)) return false;
+    if (layer.transform) {
+      for (const prop of Object.values(layer.transform)) {
+        if (prop?.k && !this._isTrackStaticAt(prop, t)) return false;
+      }
+    }
+    return true;
+  }
+
+  _drawSingleEntry(ctx, entry, depth, width, height) {
+    const { state, draw, t, bounds } = entry;
+    const layer = state.layer;
+    const blend = layer.blend ?? "normal";
+    const overlay = liveOverlay(layer);
+    const directBlend = blend !== "normal" && !overlay && !layer.shimmer
+      && (layer.type === "image" || layer.type === "video" || layer.type === "solid");
+    const needsScratch = overlay || (blend !== "normal" && !directBlend) || (state.opacity < 0.999999 && (
+      layer.type === "precomp" || (layer.type === "shape" && layer.fill && layer.stroke)
+    ));
+
+    ctx.save();
+    ctx.transform(...state.matrix);
+    this._applyMasks(ctx, layer.masks, t);
+    // Match Skia's mipmapped minification for stills and glyphs. The default
+    // bilinear sampler can skip thin strokes at reduced preview resolutions.
+    const filterStill = layer.type === "image" || layer.type === "text";
+
+    if (needsScratch) {
+      const scratch = this._scratch(depth, width, height, this.compositeStack);
+      scratch.ctx.setTransform(ctx.getTransform());
+      scratch.ctx.save();
+      if (filterStill) scratch.ctx.imageSmoothingQuality = "medium";
+      draw(scratch.ctx);
+      if (overlay) {
+        scratch.ctx.globalCompositeOperation = "source-atop";
+        this._drawOverlayEffects(scratch.ctx, layer.effects, bounds[2], bounds[3], t);
+      }
+      scratch.ctx.restore();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      if (blend !== "normal") ctx.globalCompositeOperation = blend;
+      ctx.globalAlpha *= state.opacity;
+      ctx.drawImage(scratch.canvas, 0, 0);
+    } else {
+      if (filterStill) ctx.imageSmoothingQuality = "medium";
+      if (directBlend) ctx.globalCompositeOperation = blend;
+      ctx.globalAlpha *= state.opacity;
+      draw(ctx);
+    }
+    ctx.restore();
+  }
+
+  _drawComp(ctx, draws, depth, width, height, compId = "main") {
+    let i = 0;
+    while (i < draws.length) {
+      if (!this._isSettledEntry(draws[i], draws[i].t)) {
+        this._drawSingleEntry(ctx, draws[i], depth, width, height);
+        i++;
+        continue;
+      }
+      let j = i + 1;
+      while (j < draws.length && this._isSettledEntry(draws[j], draws[j].t)) j++;
+      if (j - i < 2) {
+        this._drawSingleEntry(ctx, draws[i], depth, width, height);
+        i = j;
+        continue;
+      }
+      const run = draws.slice(i, j);
+      const m = ctx.getTransform();
+      const key = JSON.stringify([
+        compId, width, height, this.project?.revision, this.quality,
+        m.a, m.b, m.c, m.d, m.e, m.f,
+        run.map(e => [e.state.layer.id, e.state.matrix, e.state.opacity]),
+      ]);
+      let plate = this.plates.get(key);
+      if (!plate) {
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        const pctx = canvas.getContext("2d", { alpha: true });
+        pctx.setTransform(ctx.getTransform());
+        for (const entry of run) this._drawSingleEntry(pctx, entry, depth, width, height);
+        plate = canvas;
+        this.plates.set(key, plate);
+        if (this.plates.size > MAX_PLATE_CACHE) {
+          this.plates.delete(this.plates.keys().next().value);
+        }
+      } else {
+        this.plates.delete(key);
+        this.plates.set(key, plate);
+      }
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.drawImage(plate, 0, 0);
       ctx.restore();
+      i = j;
     }
   }
 
@@ -1122,14 +1281,15 @@ export class GPUPlayer {
     const meta = this.project.spec.meta;
     const comp = this.project.spec.compositions.main;
     const boxes = playing ? null : [];
-    const frame = { activeVideos: new Set(), pending: false };
+    const frame = { activeVideos: new Set(), pending: false, videoPending: false };
     const draws = this._prepareComp("main", comp, t, boxes, playing, 0, width, height, frame);
     this._pauseInactiveVideos(frame.activeVideos);
-    // Keep the last complete frame through a short decode delay. The playback
-    // clock keeps running, and a stalled asset must not freeze the whole shot.
+    // Keep the last complete frame through a short decode delay. Hold longer
+    // for video cuts than for late overlay PNGs so overlays never stall motion.
     if (playing && frame.pending && this.hasFrame) {
       this.holdSince ??= t0;
-      if (t0 - this.holdSince < MAX_FRAME_HOLD_MS) return null;
+      const holdBudget = frame.videoPending ? MAX_FRAME_HOLD_MS : 60;
+      if (t0 - this.holdSince < holdBudget) return null;
     } else {
       this.holdSince = null;
     }
@@ -1192,12 +1352,8 @@ export class GPUPlayer {
         const url = project.assets[track.assetId]?.url;
         if (!url) return null;
         if (!this.audioCache.has(url)) {
-          const loading = fetch(url)
-            .then(res => {
-              if (!res.ok) throw new Error("无法读取音轨");
-              return res.arrayBuffer();
-            })
-            .then(data => context.decodeAudioData(data));
+          const loading = fetchAudioBytes(url)
+            .then(data => context.decodeAudioData(data.slice(0)));
           this.audioCache.set(url, loading);
           loading.catch(() => this.audioCache.delete(url));
         }

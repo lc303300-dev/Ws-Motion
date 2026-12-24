@@ -37,6 +37,13 @@ export class Timeline {
     this.node = node;
     this.callbacks = callbacks;
     this.playhead = div("playhead");
+    this.playhead.style.left = "0px";
+    this.playhead.style.willChange = "transform";
+    this._playheadX = 0;
+    this._metrics = null;
+    this._currentShot = null;
+    this._resizeObserver = new ResizeObserver(() => this._measure());
+    this._resizeObserver.observe(node);
     this.cache = div("ram-cache");
     this.neuralCache = div("neural-cache");
     this.cache.setAttribute("aria-hidden", "true");
@@ -112,7 +119,8 @@ export class Timeline {
       if(seeking)this.callbacks.seek(this.time,true);
     });
     node.addEventListener("scroll", () => {
-      if (this.ruler) this.playhead.hidden = this.ruler.getBoundingClientRect().width * this.time / this.duration < node.scrollLeft;
+      this._measure();
+      if (this._metrics) this.playhead.hidden = this._metrics.width * this.time / this.duration < node.scrollLeft;
     }, { passive: true });
   }
 
@@ -157,7 +165,8 @@ export class Timeline {
     const offset = cursor === undefined ? old.width / this.zoom / 2 : cursor - old.left - this.node.scrollLeft;
     this.zoom = Math.min(64, Math.max(1, zoom));
     this.render();
-    this.node.scrollLeft = this.ruler.getBoundingClientRect().width * focus - offset;
+    this._measure();
+    this.node.scrollLeft = (this._metrics ? this._metrics.width : this.ruler.getBoundingClientRect().width) * focus - offset;
   }
 
   reveal(id) {
@@ -174,7 +183,7 @@ export class Timeline {
     if (!label) return;
     const top = label.getBoundingClientRect().top - this.node.getBoundingClientRect().top;
     if (top < 27 || top > this.node.clientHeight - 30) this.node.scrollTop += top - this.node.clientHeight / 2;
-    if (this.playhead.hidden || this.playhead.offsetLeft > this.node.scrollLeft + this.node.clientWidth) {
+    if (this.playhead.hidden || this._playheadX > this.node.scrollLeft + this.node.clientWidth) {
       this.node.scrollLeft = this.ruler.getBoundingClientRect().width * this.time / this.duration - this.node.clientWidth / 3;
     }
   }
@@ -316,7 +325,23 @@ export class Timeline {
     fragment.append(this.playhead);
     this.node.replaceChildren(fragment);
     this.playhead.style.height = "0px";
+    this._currentShot = null;
+    this._measure();
     this.setTime(this.time);
+  }
+
+  _measure() {
+    if (!this.ruler) { this._metrics = null; return; }
+    const bounds = this.ruler.getBoundingClientRect();
+    const nodeBounds = this.node.getBoundingClientRect();
+    const scrollLeft = this.node.scrollLeft;
+    this._metrics = {
+      start: bounds.left - nodeBounds.left + scrollLeft,
+      width: bounds.width,
+      scrollLeft,
+      scrollHeight: this.node.scrollHeight,
+    };
+    this.playhead.style.height = `${this._metrics.scrollHeight}px`;
   }
 
   layerRow(fragment, i, layer) {
@@ -392,8 +417,14 @@ export class Timeline {
   setTime(t) {
     this.time = t;
     if (!this.ruler) return;
-    for (const { shot, start, end } of this.audioShots) {
-      shot.classList.toggle("current-shot", start <= t && t < end);
+    let activeShot = null;
+    for (const entry of this.audioShots) {
+      if (entry.start <= t && t < entry.end) { activeShot = entry.shot; break; }
+    }
+    if (activeShot !== this._currentShot) {
+      this._currentShot?.classList.remove("current-shot");
+      activeShot?.classList.add("current-shot");
+      this._currentShot = activeShot;
     }
     if (!cutting && this.cut && !this.query && !this.drag && !this.refreshTimer && (t < this.windowStart || t >= this.windowEnd)) {
       this.refreshTimer = setTimeout(() => {
@@ -401,11 +432,13 @@ export class Timeline {
         if (!this.drag) this.render();
       }, 80);
     }
-    const bounds = this.ruler.getBoundingClientRect();
-    const start = bounds.left - this.node.getBoundingClientRect().left + this.node.scrollLeft;
-    this.playhead.hidden = bounds.width * t / this.duration < this.node.scrollLeft;
-    this.playhead.style.left = `${start + bounds.width * t / this.duration}px`;
-    this.playhead.style.height = `${this.node.scrollHeight}px`;
+    if (!this._metrics) this._measure();
+    const m = this._metrics;
+    if (!m) return;
+    const pos = m.width * t / this.duration;
+    this._playheadX = m.start + pos;
+    this.playhead.hidden = pos < m.scrollLeft;
+    this.playhead.style.transform = `translate3d(${this._playheadX}px, 0, 0)`;
   }
 
   setCachedFrames(ranges) {

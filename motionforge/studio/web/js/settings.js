@@ -1,13 +1,22 @@
 const $ = (id) => document.getElementById(id);
 const categories = { video: "视频", image: "图片", audio: "音频" };
+const modelCategoryOrder = ["video", "image", "audio", "text", "other"];
+const modelCategoryLabels = { video: "视频", image: "图片", audio: "音频", text: "文本", other: "其他" };
 const controls = $("settings-controls");
 const editor = $("provider-dialog");
+const modelsDialog = $("models-dialog");
 const removal = $("remove-dialog");
 const checkboxes = [...$("provider-form").querySelectorAll('[name="categories"]')];
 const results = new Map();
 let state = { pool: [] };
 let current = null;
 let removeId = null;
+let editorModels = new Set();
+let modelsProvider = null;
+let fetchedModels = [];
+let fetchedCounts = {};
+let selectedModels = new Set();
+let activeModelTab = "all";
 
 async function request(data) {
   const options = data ? {
@@ -18,7 +27,7 @@ async function request(data) {
   const response = await fetch("/api/settings", options);
   const payload = await response.json().catch(() => null);
   if (!response.ok || !payload) {
-    throw new Error(typeof payload?.detail === "string" ? payload.detail : "无法读取 API 池，请重试。");
+    throw new Error(typeof payload?.detail === "string" ? payload.detail : "无法读取 AI 服务，请重试。");
   }
   return payload;
 }
@@ -36,56 +45,250 @@ function button(label, handler) {
   return item;
 }
 
+function buildProviderRow(row) {
+  const entry = document.createElement("article");
+  entry.className = "provider-row";
+  const info = document.createElement("div");
+  const titleLine = document.createElement("div");
+  titleLine.className = "provider-title-line";
+  const name = document.createElement("strong");
+  name.textContent = row.name;
+  titleLine.append(name);
+  if (row.group !== "cli") {
+    const count = row.models?.length ?? 0;
+    const badge = document.createElement("span");
+    badge.className = "model-badge";
+    badge.dataset.active = String(count > 0);
+    badge.textContent = count > 0 ? `已选 ${count} 个模型` : "未限定模型";
+    titleLine.append(badge);
+  }
+  const meta = document.createElement("span");
+  meta.className = "minor";
+  const kind = row.kind === "atlas" ? "Atlas Cloud" : "自定义 HTTPS";
+  const source = row.managed ? (row.available ? "本机自动检测" : "未检测到 CLI") : kind;
+  const key = row.hasStoredKey ? "Key 已保存" : row.hasKey ? "使用环境变量中的 Key" : "未填写 Key";
+  meta.textContent = [source, row.categories.map((category) => categories[category]).join("、"),
+    row.managed ? "" : key].filter(Boolean).join(" · ");
+  info.append(titleLine, meta);
+  const actions = document.createElement("div");
+  actions.className = "settings-actions";
+  actions.append(button("测试连接", () => test(row)));
+  if (!row.managed) {
+    actions.append(button("编辑", () => openEditor(row)), button("删除", () => confirmRemoval(row)));
+  }
+  const toggle = button("", () => withControls("正在保存开关…", async () => {
+    state = await request({action: "toggle", id: row.id, enabled: !row.enabled});
+    return row.name + (row.enabled ? " 已关闭。" : " 已开启。");
+  }));
+  toggle.className = "app-switch";
+  toggle.setAttribute("role", "switch");
+  toggle.setAttribute("aria-label", "允许 Agent 调用 " + row.name);
+  toggle.setAttribute("aria-checked", String(row.enabled));
+  toggle.disabled = !row.available && !row.enabled;
+  entry.append(info, actions, toggle);
+  if (results.has(row.id)) {
+    const result = results.get(row.id);
+    const report = document.createElement("p");
+    report.className = "provider-result";
+    report.dataset.ok = String(result.ok);
+    report.dataset.error = String(!result.ok);
+    report.textContent = result.message;
+    entry.append(report);
+  }
+  return entry;
+}
+
 function render() {
   const list = $("pool-list");
   list.replaceChildren();
   if (!state.pool.length) {
     const empty = document.createElement("p");
     empty.className = "minor";
-    empty.textContent = "API 池为空。点击「添加 API」填写第一个配置。";
+    empty.textContent = "AI 服务为空。点击「添加 API」填写第一个配置。";
     list.append(empty);
+    return;
   }
-  for (const row of state.pool) {
-    const entry = document.createElement("article");
-    entry.className = "provider-row";
-    const info = document.createElement("div");
-    const name = document.createElement("strong");
-    name.textContent = row.name;
-    const meta = document.createElement("span");
-    meta.className = "minor";
-    const kind = row.kind === "atlas" ? "Atlas Cloud" : "自定义 HTTPS";
-    const source = row.managed ? (row.available ? "本机自动检测" : "未检测到 CLI") : kind;
-    const key = row.hasStoredKey ? "Key 已保存" : row.hasKey ? "使用环境变量中的 Key" : "未填写 Key";
-    meta.textContent = [source, row.categories.map((category) => categories[category]).join("、"),
-      row.managed ? "" : key].filter(Boolean).join(" · ");
-    info.append(name, meta);
+  const groups = [
+    { key: "api", title: "API", rows: state.pool.filter((row) => row.group !== "cli") },
+    { key: "cli", title: "CLI", rows: state.pool.filter((row) => row.group === "cli") },
+  ];
+  for (const group of groups) {
+    if (!group.rows.length) continue;
+    const section = document.createElement("section");
+    section.className = "pool-group";
+    const header = document.createElement("div");
+    header.className = "pool-group-header";
+    const heading = document.createElement("h3");
+    heading.textContent = group.title;
+    const badge = document.createElement("span");
+    badge.className = "pool-group-count";
+    badge.textContent = String(group.rows.length);
+    header.append(heading, badge);
+    section.append(header, ...group.rows.map(buildProviderRow));
+    list.append(section);
+  }
+}
+
+function modelsStatus(message, error = false) {
+  const box = $("models-status");
+  box.textContent = message;
+  box.dataset.error = String(error);
+  box.hidden = !message;
+}
+
+function updateModelsSummary() {
+  $("models-summary").textContent = `已选 ${selectedModels.size} / ${fetchedModels.length}`;
+}
+
+function renderModelTabs() {
+  const tabs = $("models-tabs");
+  tabs.replaceChildren();
+  const entries = [["all", "全部", fetchedModels.length]];
+  for (const cat of modelCategoryOrder) {
+    const count = fetchedCounts[cat] || 0;
+    if (count > 0) entries.push([cat, modelCategoryLabels[cat], count]);
+  }
+  for (const [key, label, count] of entries) {
+    const tab = button(`${label} (${count})`, () => {
+      activeModelTab = key;
+      renderModelTabs();
+      renderModels();
+    });
+    tab.className = "models-tab";
+    tab.setAttribute("role", "tab");
+    tab.setAttribute("aria-pressed", String(activeModelTab === key));
+    tabs.append(tab);
+  }
+}
+
+function renderModels() {
+  const container = $("models-list");
+  container.replaceChildren();
+  const query = $("models-search").value.trim().toLowerCase();
+  const onlySelected = $("models-selected-only").checked;
+  const visible = fetchedModels.filter((model) => {
+    if (activeModelTab !== "all" && model.category !== activeModelTab) return false;
+    if (onlySelected && !selectedModels.has(model.id)) return false;
+    if (!query) return true;
+    const haystack = [model.name, model.id, model.owner, ...(model.tags || [])].join(" ").toLowerCase();
+    return haystack.includes(query);
+  });
+  updateModelsSummary();
+  if (!visible.length) {
+    const empty = document.createElement("p");
+    empty.className = "minor";
+    empty.textContent = fetchedModels.length ? "没有匹配的模型。" : "未获取到可用模型。";
+    container.append(empty);
+    return;
+  }
+  for (const cat of modelCategoryOrder) {
+    const items = visible.filter((model) => model.category === cat);
+    if (!items.length) continue;
+    const group = document.createElement("div");
+    group.className = "model-group";
+    const header = document.createElement("div");
+    header.className = "model-group-header";
+    const title = document.createElement("strong");
+    title.textContent = `${modelCategoryLabels[cat]} · ${items.length}`;
     const actions = document.createElement("div");
-    actions.className = "settings-actions";
-    actions.append(button("测试连接", () => test(row)));
-    if (!row.managed) {
-      actions.append(button("编辑", () => openEditor(row)), button("删除", () => confirmRemoval(row)));
+    actions.className = "model-group-actions";
+    actions.append(
+      button("全选本类", () => {
+        for (const item of items) selectedModels.add(item.id);
+        renderModels();
+      }),
+      button("取消本类", () => {
+        for (const item of items) selectedModels.delete(item.id);
+        renderModels();
+      }),
+    );
+    header.append(title, actions);
+    group.append(header);
+    for (const model of items) {
+      const label = document.createElement("label");
+      label.className = "model-item";
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.checked = selectedModels.has(model.id);
+      input.addEventListener("change", () => {
+        if (input.checked) selectedModels.add(model.id);
+        else selectedModels.delete(model.id);
+        updateModelsSummary();
+      });
+      const body = document.createElement("div");
+      body.className = "model-item-body";
+      const titleRow = document.createElement("div");
+      titleRow.className = "model-item-title";
+      const name = document.createElement("span");
+      name.textContent = model.name;
+      titleRow.append(name);
+      if (model.owner) {
+        const owner = document.createElement("span");
+        owner.className = "model-tag";
+        owner.textContent = model.owner;
+        titleRow.append(owner);
+      }
+      for (const tag of model.tags || []) {
+        const chip = document.createElement("span");
+        chip.className = "model-tag";
+        chip.textContent = tag;
+        titleRow.append(chip);
+      }
+      const idText = document.createElement("span");
+      idText.className = "model-id";
+      idText.textContent = model.id;
+      body.append(titleRow, idText);
+      label.append(input, body);
+      group.append(label);
     }
-    const toggle = button("", () => withControls("正在保存开关…", async () => {
-      state = await request({action: "toggle", id: row.id, enabled: !row.enabled});
-      return row.name + (row.enabled ? " 已关闭。" : " 已开启。");
-    }));
-    toggle.className = "app-switch";
-    toggle.setAttribute("role", "switch");
-    toggle.setAttribute("aria-label", "允许 Agent 调用 " + row.name);
-    toggle.setAttribute("aria-checked", String(row.enabled));
-    toggle.disabled = !row.available && !row.enabled;
-    entry.append(info, actions, toggle);
-    if (results.has(row.id)) {
-      const result = results.get(row.id);
-      const report = document.createElement("p");
-      report.className = "provider-result";
-      report.dataset.ok = String(result.ok);
-      report.dataset.error = String(!result.ok);
-      report.textContent = result.message;
-      entry.append(report);
-    }
-    list.append(entry);
+    container.append(group);
   }
+}
+
+async function fetchModels(row) {
+  $("models-refresh").disabled = $("models-save").disabled = true;
+  modelsStatus("正在拉取模型列表…");
+  $("models-list").replaceChildren();
+  $("models-tabs").replaceChildren();
+  try {
+    const payload = await request({ action: "models", id: row.id });
+    if (modelsProvider?.id !== row.id) return;
+    fetchedModels = payload.models || [];
+    fetchedCounts = payload.counts || {};
+    if (activeModelTab !== "all" && !(fetchedCounts[activeModelTab] > 0)) activeModelTab = "all";
+    renderModelTabs();
+    renderModels();
+    modelsStatus(`已拉取 ${fetchedModels.length} 个模型。`);
+  } catch (error) {
+    if (modelsProvider?.id !== row.id) return;
+    fetchedModels = [];
+    fetchedCounts = {};
+    renderModelTabs();
+    renderModels();
+    modelsStatus(error.message, true);
+  } finally {
+    $("models-refresh").disabled = $("models-save").disabled = false;
+  }
+}
+
+function updateEditorModelsSummary() {
+  $("editor-models-summary").textContent = editorModels.size > 0
+    ? `已选 ${editorModels.size} 个模型`
+    : "未限定模型";
+}
+
+function openModels(row) {
+  modelsProvider = row;
+  fetchedModels = [];
+  fetchedCounts = {};
+  selectedModels = new Set(editorModels);
+  activeModelTab = "all";
+  $("models-subtitle").textContent = row.name;
+  $("models-search").value = "";
+  $("models-selected-only").checked = false;
+  updateModelsSummary();
+  modelsDialog.showModal();
+  void fetchModels(row);
 }
 
 async function withControls(message, operation) {
@@ -102,7 +305,7 @@ async function withControls(message, operation) {
 }
 
 function load() {
-  return withControls("正在读取 API 池…", async () => {
+  return withControls("正在读取 AI 服务…", async () => {
     state = await request();
     results.clear();
     return "";
@@ -157,6 +360,10 @@ function openEditor(row = null) {
   $("clear-key").checked = false;
   $("clear-key-label").hidden = !row?.hasStoredKey;
   $("form-error").hidden = true;
+  editorModels = new Set(row?.models || []);
+  updateEditorModelsSummary();
+  $("open-models").disabled = !row;
+  $("editor-models-hint").hidden = Boolean(row);
   for (const checkbox of checkboxes) checkbox.checked = row ? row.categories.includes(checkbox.value) : true;
   updateEditor();
   editor.showModal();
@@ -171,6 +378,24 @@ $("clear-key").addEventListener("change", updateEditor);
 $("add").addEventListener("click", () => openEditor());
 $("refresh").addEventListener("click", load);
 $("cancel").addEventListener("click", () => editor.close());
+$("open-models").addEventListener("click", () => {
+  if (current) openModels(current);
+});
+$("models-search").addEventListener("input", renderModels);
+$("models-selected-only").addEventListener("change", renderModels);
+$("models-refresh").addEventListener("click", () => {
+  if (modelsProvider) void fetchModels(modelsProvider);
+});
+$("models-clear").addEventListener("click", () => {
+  selectedModels.clear();
+  renderModels();
+});
+$("models-cancel").addEventListener("click", () => modelsDialog.close());
+$("models-save").addEventListener("click", () => {
+  editorModels = new Set(selectedModels);
+  updateEditorModelsSummary();
+  modelsDialog.close();
+});
 editor.addEventListener("cancel", (event) => {
   if ($("save").disabled) event.preventDefault();
 });
@@ -188,7 +413,13 @@ $("provider-form").addEventListener("submit", async (event) => {
     checkboxes[0].focus();
     return;
   }
-  const data = { action: "save", name: $("name").value, kind: $("kind").value, categories: selected };
+  const data = {
+    action: "save",
+    name: $("name").value,
+    kind: $("kind").value,
+    categories: selected,
+    models: [...editorModels],
+  };
   if (current) data.id = current.id;
   if (data.kind === "http") {
     data.baseUrl = $("base-url").value;

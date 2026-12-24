@@ -2,8 +2,8 @@ export const projectId = new URLSearchParams(location.search).get("project");
 const projectQuery = projectId === null ? "" : `?${new URLSearchParams({ project: projectId })}`;
 
 export class ViewportSocket {
-  constructor({ frame, reload, done, status }) {
-    this.handlers = { frame, reload, done, status };
+  constructor({ frame, reload, done, status, proxyReady }) {
+    this.handlers = { frame, reload, done, status, proxyReady };
     this.id = 0;
     this.pending = null;
     this.activeSeek = null;
@@ -33,6 +33,7 @@ export class ViewportSocket {
         if (message.type === "frame") this.pending = message;
         else if (message.type === "reload") this.handlers.reload(message);
         else if (message.type === "ram_done") this.handlers.done(message);
+        else if (message.type === "proxy_ready") this.handlers.proxyReady?.(message);
         else if (message.type === "error") {
           this.finishSeek(message.requestId);
           this.handlers.status(message.detail, message.requestId);

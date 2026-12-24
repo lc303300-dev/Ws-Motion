@@ -67,12 +67,12 @@ from motionforge.studio import editorial, review, source_library
 
 WEB = Path(__file__).resolve().parent / "web"
 TASKS = WEB.parents[2] / "tasks"
-RAM_CHUNK_FRAMES = 16
+RAM_CHUNK_FRAMES = 32
 RAM_CACHE_BYTES = 256 * 1024 * 1024
 RAM_CACHE_FRAMES = 4096
 SEEK_CACHE_BYTES = 48 * 1024**2
 SEEK_CACHE_FRAMES = 96
-RAM_WORKERS = min(4, max(2, (os.cpu_count() or 4) // 4))
+RAM_WORKERS = min(8, max(2, (os.cpu_count() or 4) // 2))
 BAKE_CACHE_BYTES = 64 * 1024 * 1024
 BAKE_CACHE_ITEMS = 512
 RAM_QUALITIES = {"eighth": (.125, 240, 70), "quarter": (.25, 480, 75), "half": (.5, 960, 82),
@@ -93,12 +93,17 @@ def needs_precision_preview(layer):
     """Keep export sampling independent of the browser's live drawing support."""
     if not layer.enabled:
         return False
+    has_animated_effect = any(e.tracks for e in layer.effects)
     for obj in components(layer):
         for name, _ in tracks(obj):
             if name in NATIVE.get(type(obj), ()):
                 continue
-            if not layer.effects or (layer.type in ("image", "solid") and
-                                     all(e.type in ("tint", "ramp") for e in layer.effects)):
+            if not has_animated_effect and (
+                not layer.effects
+                or (layer.type in ("image", "solid") and all(e.type in ("tint", "ramp") for e in layer.effects))
+                or (layer.type in ("image", "shape", "text") and not layer.trim
+                    and not layer.textAnimator and not layer.shimmer)
+            ):
                 # The player also checks the SVG commands before enabling playback.
                 if isinstance(obj, Mask) and name == "path":
                     continue
@@ -184,6 +189,7 @@ class VersionTarget(BaseModel):
 
 class DeleteProject(BaseModel):
     projectId: str
+    taskIds: list[str] | None = None
 
 
 def publish_movie(pending: Path, target: Path, inspection: dict):
@@ -443,6 +449,7 @@ class Viewport:
         self.ram_bytes = 0
         self.ram_pool = ThreadPoolExecutor(max_workers=RAM_WORKERS, thread_name_prefix="motionforge-ram")
         self.ram_workers = {}
+        self.shared_images = {"lock": Lock(), "images": OrderedDict(), "scaled": OrderedDict(), "bytes": 0, "assets": None}
 
     def close(self):
         with self.lock:
@@ -461,6 +468,11 @@ class Viewport:
             self.ram_frames.clear()
             self.ram_bytes = 0
             self.ram_project = None
+            with self.shared_images["lock"]:
+                self.shared_images["images"].clear()
+                self.shared_images["scaled"].clear()
+                self.shared_images["bytes"] = 0
+                self.shared_images["assets"] = None
         self.ram_pool.shutdown(wait=False, cancel_futures=True)
 
     def _sync_ram_cache(self, project, revision, identity):
@@ -529,8 +541,8 @@ class Viewport:
 
         if misses:
             # Contiguous runs let a decoder and its held-frame cache do useful
-            # work before the next seek. Avoid four decoders for eight frames.
-            worker_count = min(RAM_WORKERS, math.ceil(len(misses) / 4))
+            # work before the next seek. Avoid eight decoders opening the same clip.
+            worker_count = min(RAM_WORKERS, math.ceil(len(misses) / 8))
             if quality == "sharp" and continuous_plate(project):
                 worker_count = 1
             chunk_size = math.ceil(len(misses) / worker_count)
@@ -551,7 +563,7 @@ class Viewport:
                         if renderer is not None:
                             renderer.close()
                         renderer = Renderer(project, self.root, preview=True, proxy_paths=proxy_paths,
-                                            playback_edge=video_edge)
+                                            playback_edge=video_edge, shared_images=self.shared_images)
                         slot_entry[1] = identity
                         slot_entry[2] = renderer
                     else:
@@ -612,7 +624,8 @@ class Viewport:
             clamped_edge = min(4096, max(240, max_edge))
             rc = project.meta.renderCanvas
             scale = min(scale, clamped_edge / max(rc.width, rc.height))
-        proxy_paths = {} if orig_scale == 1 or ram_quality == "sharp" else {
+        keep_proxies = orig_scale < 1 or (max_edge is not None and max_edge <= 960)
+        proxy_paths = {} if (not keep_proxies or ram_quality == "sharp") else {
             name: self.proxies[asset.src] for name, asset in project.assets.items()
             if asset.type == "video" and self.proxies.get(asset.src)
         }
@@ -636,13 +649,21 @@ class Viewport:
                 metadata, binary = self.seek_frames[seek_key]
                 return {**metadata, "serverMs": round((time.perf_counter() - start) * 1000, 2)}, binary
         renderer_key = "ram" if ram_index is not None else scale
-        _, video_edge, jpeg_quality = RAM_QUALITIES[ram_quality] if ram_quality else (None, None, 92 if orig_scale == 1 else 85)
+        if ram_quality:
+            _, video_edge, jpeg_quality = RAM_QUALITIES[ram_quality]
+        else:
+            jpeg_quality = 92 if orig_scale == 1 else 85
+            if scale < 1.0:
+                rc = project.meta.renderCanvas
+                video_edge = max(240, round(max(rc.width, rc.height) * scale))
+            else:
+                video_edge = None
         old_identity, renderer = self.renderers.get(renderer_key, (None, None))
         if renderer is None or old_identity != identity:
             if renderer is not None:
                 renderer.close()
             renderer = Renderer(project, self.root, preview=True, proxy_paths=proxy_paths,
-                                playback_edge=video_edge)
+                                playback_edge=video_edge, shared_images=self.shared_images)
             self.renderers[renderer_key] = identity, renderer
             if len(self.renderers) > 3:
                 _, (_, evicted) = self.renderers.popitem(last=False)
@@ -694,6 +715,7 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
         initial = StudioProject(library.paths[initial_id])
     opened = {initial_id: initial}
     viewports = {}
+    proxy_listeners = {}
     project_lock = RLock()
     jobs = {}
     selected_folders = set()
@@ -742,12 +764,44 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
             await asyncio.sleep(.18)
 
     async def prepare_proxies():
+        semaphore = asyncio.Semaphore(2)
+
+        def notify_proxy(project_key, asset_id):
+            with project_lock:
+                listeners = tuple(proxy_listeners.get(project_key, ()))
+            for callback in listeners:
+                try:
+                    callback(asset_id)
+                except Exception:
+                    pass
+
+        async def build_one(project_key, item, asset_id, asset, source):
+            async with semaphore:
+                if item not in open_projects(active_only=True):
+                    return
+                try:
+                    proxy = await asyncio.to_thread(generate_proxy, source, item.root / ".cache/proxy")
+                    if proxy is not None:
+                        item.proxies[asset.src] = proxy
+                        notify_proxy(project_key, asset_id)
+                    else:
+                        web_proxy = await asyncio.to_thread(generate_alpha_web_proxy, source, item.root / ".cache/proxy")
+                        if web_proxy is not None:
+                            item.web_proxies[asset.src] = web_proxy
+                            notify_proxy(project_key, asset_id)
+                except (OSError, ValueError, RuntimeError):
+                    return
+                except Exception as error:
+                    # A failed preview derivative never prevents native-source playback.
+                    print(f"MotionForge preview proxy: {error}")
+
         while True:
-            for item in open_projects(active_only=True):
+            with project_lock:
+                active_entries = [(key, opened[key]) for key in viewports if key in opened and key not in library.trashed]
+            tasks_to_run = []
+            for project_key, item in active_entries:
                 project, _ = item.store.snapshot()
-                for asset in project.assets.values():
-                    if item not in open_projects(active_only=True):
-                        break
+                for asset_id, asset in project.assets.items():
                     if asset.sourceKey:
                         try:
                             item.proxies[asset.src] = resolve_asset(item.root, asset.src)
@@ -762,18 +816,11 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                         if fingerprint in item.attempted_proxies:
                             continue
                         item.attempted_proxies.add(fingerprint)
-                        proxy = await asyncio.to_thread(generate_proxy, source, item.root / ".cache/proxy")
-                        if proxy is not None:
-                            item.proxies[asset.src] = proxy
-                        else:
-                            web_proxy = await asyncio.to_thread(generate_alpha_web_proxy, source, item.root / ".cache/proxy")
-                            if web_proxy is not None:
-                                item.web_proxies[asset.src] = web_proxy
+                        tasks_to_run.append(build_one(project_key, item, asset_id, asset, source))
                     except (OSError, ValueError, RuntimeError):
                         continue
-                    except Exception as error:
-                        # A failed preview derivative never prevents native-source playback.
-                        print(f"MotionForge preview proxy: {error}")
+            if tasks_to_run:
+                await asyncio.gather(*tasks_to_run, return_exceptions=True)
             await asyncio.sleep(.4)
 
     @asynccontextmanager
@@ -1115,6 +1162,10 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
             return directory
         return None
 
+    def safe_task(catalog, key):
+        return key != "." and deletable_task_dir(catalog.paths[key]) == tasks / key and (
+            catalog.paths[key] == tasks / key / "project" / "spec.json")
+
     @app.get("/api/projects")
     def list_projects():
         catalog = refresh_library()
@@ -1125,7 +1176,8 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
             entries.append({"id": root, "title": catalog.title(root) or name, "folder": name,
                             "versions": catalog.entries(root),
                             "archived": all(key.startswith("_archive/") for key in members),
-                            "canDelete": len(members) == 1 and root != "." and deletable_task_dir(path) is not None})
+                            "taskIds": sorted(members),
+                            "canDelete": all(safe_task(catalog, key) for key in members)})
         return {"initial": initial_id, "projects": entries}
 
     @app.get("/api/projects/cover")
@@ -1150,21 +1202,22 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
     @app.post("/api/projects/delete")
     def delete_project(body: DeleteProject):
         nonlocal initial, initial_id
-        paths = task_projects(tasks)
-        target_spec = paths.get(body.projectId)
-        if target_spec is None:
+        catalog = refresh_library()
+        if body.projectId not in catalog.paths:
             if body.projectId == initial_id and initial.store.path.is_file():
                 raise HTTPException(403, "不能删除系统或受保护目录")
             raise HTTPException(404, "找不到要删除的项目")
-        task_dir = deletable_task_dir(target_spec)
-        if task_dir is None:
+        members = sorted(catalog.groups.get(body.projectId, ()))
+        if not members or members != (sorted(body.taskIds) if body.taskIds is not None else [body.projectId]):
+            raise HTTPException(409, "项目目录列表已变化，请刷新项目面板后重新确认")
+        if not all(safe_task(catalog, key) for key in members):
             raise HTTPException(403, "不能删除系统或受保护目录")
         with job_lock:
-            if any(split_key(job["projectId"])[0] == body.projectId and job["status"] not in EXPORT_FINISHED
+            if any(split_key(job["projectId"])[0] in members and job["status"] not in EXPORT_FINISHED
                    for job in jobs.values()):
                 raise HTTPException(409, "该项目正在导出中，请等待导出完成后再删除")
         with project_lock:
-            keys = [key for key in opened if split_key(key)[0] == body.projectId]
+            keys = [key for key in opened if split_key(key)[0] in members]
             removed = [opened.pop(key) for key in keys]
             active_viewports = [v for key in keys for v in viewports.pop(key, ())]
         for item in removed:
@@ -1172,10 +1225,35 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
         for viewport in active_viewports:
             viewport.close()
         gc.collect()
+        # Move all confirmed directories out of the catalog before removing any files.
+        staging = tasks / ("_deleting-" + uuid4().hex)
+        moved = []
+        try:
+            staging.mkdir()
+            for key in members:
+                source = tasks / key
+                target = staging / key
+                target.parent.mkdir(parents=True, exist_ok=True)
+                source.rename(target)
+                moved.append((source, target))
+        except OSError as error:
+            failed = []
+            for source, target in reversed(moved):
+                try:
+                    target.rename(source)
+                except OSError:
+                    failed.append(str(target))
+            if failed:
+                raise HTTPException(409, "无法还原目录，请检查 " + "、".join(failed)) from error
+            raise HTTPException(409, f"无法移动项目目录，未删除文件：{error}") from error
+        remaining = refresh_library().groups
+        if split_key(initial_id)[0] in members and remaining:
+            initial_id = next(iter(remaining))
+            initial = workspace(initial_id)
         last_error = None
         for _ in range(6):
             try:
-                shutil.rmtree(task_dir)
+                shutil.rmtree(staging)
                 last_error = None
                 break
             except OSError as error:
@@ -1183,12 +1261,7 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                 time.sleep(0.1)
                 gc.collect()
         if last_error is not None:
-            raise HTTPException(409, f"无法删除项目目录（文件可能被其他程序占用）：{last_error}") from last_error
-        remaining = task_projects(tasks)
-        refresh_library()
-        if body.projectId == split_key(initial_id)[0] and remaining:
-            initial_id = next(iter(library.groups))
-            initial = workspace(initial_id)
+            raise HTTPException(409, f"项目已移出面板，部分文件未清理：{staging}（{last_error}）") from last_error
         return {"deleted": body.projectId, "nextProjectId": initial_id if remaining else None}
 
     @app.get("/api/project")
@@ -1663,14 +1736,15 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
         asset = document.assets.get(asset_id)
         if asset is None:
             raise HTTPException(404, "Unknown asset")
-        headers = {"Cache-Control": "private, max-age=60"}
+        ready_headers = {"Cache-Control": "private, max-age=300", "X-Proxy-State": "ready"}
+        source_headers = {"Cache-Control": "no-store", "X-Proxy-State": "source"}
         if asset.type == "video":
             proxy_path = item.proxies.get(asset.src)
             if proxy_path is not None and proxy_path.is_file():
-                return FileResponse(proxy_path, media_type="video/mp4", headers=headers)
+                return FileResponse(proxy_path, media_type="video/mp4", headers=ready_headers)
             web_proxy = item.web_proxies.get(asset.src)
             if web_proxy is not None and web_proxy.is_file():
-                return FileResponse(web_proxy, media_type="video/webm", headers=headers)
+                return FileResponse(web_proxy, media_type="video/webm", headers=ready_headers)
         try:
             source = resolve_asset(item.root, asset.src)
         except (OSError, ValueError) as error:
@@ -1680,22 +1754,22 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                 with item.proxy_lock:
                     proxy_path = item.proxies.get(asset.src)
                     if proxy_path is not None and proxy_path.is_file():
-                        return FileResponse(proxy_path, media_type="video/mp4", headers=headers)
+                        return FileResponse(proxy_path, media_type="video/mp4", headers=ready_headers)
                     web_proxy = item.web_proxies.get(asset.src)
                     if web_proxy is not None and web_proxy.is_file():
-                        return FileResponse(web_proxy, media_type="video/webm", headers=headers)
+                        return FileResponse(web_proxy, media_type="video/webm", headers=ready_headers)
                     proxy_dir = item.root / ".cache/proxy"
                     proxy = generate_proxy(source, proxy_dir)
                     if proxy is not None:
                         item.proxies[asset.src] = proxy
-                        return FileResponse(proxy, media_type="video/mp4", headers=headers)
+                        return FileResponse(proxy, media_type="video/mp4", headers=ready_headers)
                     web_proxy = generate_alpha_web_proxy(source, proxy_dir)
                     if web_proxy is not None:
                         item.web_proxies[asset.src] = web_proxy
-                        return FileResponse(web_proxy, media_type="video/webm", headers=headers)
+                        return FileResponse(web_proxy, media_type="video/webm", headers=ready_headers)
             except (OSError, ValueError, subprocess.SubprocessError):
                 pass
-        return FileResponse(source, headers=headers)
+        return FileResponse(source, headers=source_headers)
 
     def _cache_bake(item, key, payload, byte_len):
         if key in item.bake_cache:
@@ -1729,7 +1803,7 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                 return Response(content=png_bytes, media_type="image/png", headers=headers)
             renderer = _get_bake_renderer(item, doc)
             try:
-                png_bytes, (left, top, right, bottom) = renderer.bake_layer_sprite(comp, layer, scale=clamped_scale)
+                png_bytes, (left, top, right, bottom) = renderer.bake_layer_sprite(comp, layer, scale=clamped_scale, fast_png=True)
             except KeyError:
                 raise HTTPException(404, f"Unknown layer or composition: {comp}/{layer}") from None
             except (ValueError, RuntimeError) as error:
@@ -1759,7 +1833,7 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                 return payload
             renderer = _get_bake_renderer(item, doc)
             try:
-                png_bytes, meta = renderer.bake_text_blocks(comp, layer, scale=clamped_scale)
+                png_bytes, meta = renderer.bake_text_blocks(comp, layer, scale=clamped_scale, fast_png=True)
             except KeyError:
                 raise HTTPException(404, f"Unknown layer or composition: {comp}/{layer}") from None
             except (ValueError, RuntimeError) as error:
@@ -1784,15 +1858,27 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
         await ws.accept()
         store = item.store
         viewport = Viewport(item.root, item.proxies)
-        with project_lock:
-            viewports.setdefault(project_key, set()).add(viewport)
-        _, observed_revision = store.snapshot()
+        loop = asyncio.get_running_loop()
         send_lock = asyncio.Lock()
         precache = None
 
         async def send_message(message):
             async with send_lock:
                 await ws.send_json(message)
+
+        def on_proxy_ready(asset_id):
+            async def push():
+                try:
+                    await send_message({"type": "proxy_ready", "assetId": asset_id})
+                except Exception:
+                    pass
+            if not viewport.closed:
+                loop.call_soon_threadsafe(lambda: asyncio.create_task(push()))
+
+        with project_lock:
+            viewports.setdefault(project_key, set()).add(viewport)
+            proxy_listeners.setdefault(project_key, set()).add(on_proxy_ready)
+        _, observed_revision = store.snapshot()
 
         async def send_frame(meta, binary, request_id, ram):
             # An interactive seek can overtake prefetch, but its header and
@@ -1905,6 +1991,11 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                     peers.discard(viewport)
                     if not peers:
                         viewports.pop(project_key, None)
+                listeners = proxy_listeners.get(project_key)
+                if listeners is not None:
+                    listeners.discard(on_proxy_ready)
+                    if not listeners:
+                        proxy_listeners.pop(project_key, None)
             await asyncio.to_thread(viewport.close)
 
     from motionforge.studio.three import install_three

@@ -18,10 +18,13 @@ CAPS = {"butt": skia.Paint.kButt_Cap, "round": skia.Paint.kRound_Cap, "square": 
 JOINS = {"miter": skia.Paint.kMiter_Join, "round": skia.Paint.kRound_Join, "bevel": skia.Paint.kBevel_Join}
 
 
-def draw_media(canvas, image, width, height, fit, *, sampling=SAMPLING):
+def draw_media(canvas, image, width, height, fit, *, sampling=SAMPLING, paint=None):
     iw, ih = image.width(), image.height()
     if width == iw and height == ih:
-        canvas.drawImage(image, 0, 0)
+        if paint is None:
+            canvas.drawImage(image, 0, 0)
+        else:
+            canvas.drawImage(image, 0, 0, sampling, paint)
         return
     dst = skia.Rect.MakeWH(width, height)
     src = skia.Rect.MakeWH(iw, ih)
@@ -33,7 +36,7 @@ def draw_media(canvas, image, width, height, fit, *, sampling=SAMPLING):
         scale = min(width / iw, height / ih)
         sw, sh = iw * scale, ih * scale
         dst = skia.Rect.MakeXYWH((width - sw) / 2, (height - sh) / 2, sw, sh)
-    canvas.drawImageRect(image, src, dst, sampling)
+    canvas.drawImageRect(image, src, dst, sampling, paint)
 
 
 def draw_shape(canvas, layer, t):
