@@ -8,6 +8,8 @@
 
 ## Token 极简与 Agent 优先
 
+- 跨模块用 wsmotion_workspace 或 python -m motionforge workspace areas，按 path/fields/since/resultId 查。见 [指南](knowledge/guides/workspace-agent.md)。现有页用 sessions/state/control，明确延长选区可用 extend（内置试算）。复查用 inspect 的 ifFingerprint 或 context 的 since。
+
 - **Studio 主要服务于 Agent**。默认通过 MCP、CLI 和本地 API 读取状态、执行操作和验收，优先用无浏览器回归测试。开发新功能时同步提供 Agent 可调用的入口。避免通过截图、鼠标点击或模拟拖拽操作 Studio。仅在用户明确要求，或必须核验界面特有的交互且无法通过接口或测试验证时，才做最小范围的界面检查。
 
 - **严禁整文件读取大型 `spec.json`**：先用 `handoff`、离线 `python -m motionforge spec <工程> --summary`，或 `wsmotion_cut` 的 `{"action":"inspect","summary":true}` 获取分组与轨道大纲；再按 `target:{group,track,type,range,at,search}`、`fields:[...]` 或 `limit/offset` 精查目标片段。
@@ -15,6 +17,8 @@
 - **低成本验帧**：用 `contact-sheet`（局部修改传 `--start`/`--end` 窗口，默认长边上限 `1536` px）出拼图后 `read_file` 看图，严禁常规制片开浏览器。
 
 ## 核心硬约束
+
+- **逐镜决策**：新片先只读对照素材与目标动作，据此推荐制作方式。确认后、写脚本或提交生成前，按 [逐镜制作决策](knowledge/guides/shot-plan.md) 记录并运行 `shot-plan`。续作、改稿、补拍先 handoff，再复核受影响镜头。尊重 Agent 结合画面目标的判断，在免询额度内放心选用效果最好的手段；涉及真实表演、接触、遮挡、形变、光影、视差的缺失运动优先即梦整镜，已有合格运动素材与精确字标/包装留给 Motion（不误送生成）。**绝不为了替用户省积分或图写代码方便而选择效果更差的本地硬凑**，超额或未授权时直接停下问用户而非自行降级。验收检查动作与因果，出现明显人工感先重选方案。
 
 - **API 池授权**：调用即梦 CLI、Atlas Cloud 或池中其他服务之前，先读取 API 池，限用用户已开启且可用的配置。关闭时提示用户在设置中开启，不自行修改开关或绕行。
 
@@ -57,8 +61,8 @@
 
 涉及即梦视频或动态底图（即使已有逐镜提示词）时，在首次审稿、改稿或上传报价前：
 
-1. 在仓库根目录执行 `python -m motionforge dreamina-guides ad`（人物戏用 `drama`，补拍加 `pickup`，可组合）；若输出截断分段补读。
-2. 对照原图和动作逐镜复核，在任务 brief 记录实际读完的分册和审过镜号。
+1. 在仓库根目录按题材按需执行 `python -m motionforge dreamina-guides ad`（人物戏用 `drama`，补拍加 `pickup`，可组合）；若输出截断分段补读。
+2. 对照原图和动作逐镜构思，自由选用适合镜头的生成模式（`m2v`/`first_last_frame`/`t2v`）。
 3. 用 `python -m motionforge dreamina-prompt` 离线预览单镜成稿。模板仅供阅读，严禁直接提交。
 
 ## 极简 Token 读写与验帧闭环
@@ -79,11 +83,11 @@
 
 ## 生成式 AI 提示词
 
-按 `knowledge/guides/dreamina-prompts.md` 及对应分册（`drama`/`ad`/`pickup`）写作与复核，用【画面】【表演与对白】等抬头分段，末尾【声音】统领备注（默认「备注：仅生成音效，不生成音乐」；静音改「备注：不生成音效，不生成音乐」）。
+先按 `knowledge/guides/dreamina-prompts.md` 及对应分册（`ad`/`drama`/`pickup`）做空间层次、机位光学、节奏匹配与物理因果设计，再用正向视觉语言成稿（少堆负面禁令），自由选用 `m2v`/`first_last_frame`/`t2v`，【】抬头分段，末尾【声音】统领备注（默认「备注：仅生成音效，不生成音乐」；静音改「备注：不生成音效，不生成音乐」）。
 
 ## 工作区 API 池
 
-- 确认生成 BGM 用 `python -m motionforge music <任务目录> --prompt "..."`（Atlas Cloud Suno Chirp 纯器乐，核对 `https://www.atlascloud.ai/docs/models/audio`）。
+- 确认生成 BGM 用 `python -m motionforge music <任务目录> --prompt "..."`（Atlas Cloud Suno Chirp，默认纯器乐，需人声加 `--vocal`；核对 `https://www.atlascloud.ai/docs/models/audio`）。
 - 已开启的 AI 服务会按勾选的分类（视频/图片/音频）和已选模型自动汇总进调用库 `catalog`（`wsmotion_api_settings_read` / `workspace settings`）。**图片默认使用 Agent 内置模型，仅在 Agent 内置模型不可用时才回退调用 `python -m motionforge image`（使用已授权 `image` 分类 API）**。
 - `wsmotion_api_settings_read` 查看 API 池，每次调用前确认对应配置的 enabled 和 available 均为 true。关闭时请用户在设置中开启，不自行授权或绕行。更新工具支持 save、test、delete，测试仅限已开启的服务。需要手填 Key 时引导打开 `<Studio URL>/settings`。
 

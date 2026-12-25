@@ -337,8 +337,16 @@ def arguments(commands):
         "stop",
         "mix",
         "parameter",
+        "save",
+        "export",
     ):
         cmd = sub.add_parser(op)
+        if op in ("save", "export"):
+            cmd.add_argument("--target", required=True)
+            cmd.add_argument("--prefix", required=True, help="Project track prefix starting WSM:")
+            cmd.add_argument("--out", required=True, type=Path, help="New directory under WsMusic/runs")
+            if op == "export":
+                cmd.add_argument("--rate", type=int, choices=(44100, 48000), required=True)
         if op == "verify":
             cmd.add_argument("--mapping", type=Path)
             cmd.add_argument("--out", type=Path)
@@ -369,6 +377,10 @@ def arguments(commands):
 
 
 def execute(a):
+    if a.live in ("save", "export"):
+        from .live_io import run
+        with Client() as client:
+            return run(client, target_value(a.target), a)
     if a.live == "verify":
         if a.out and a.out.exists():
             raise FileExistsError(a.out)

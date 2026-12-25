@@ -1,4 +1,4 @@
-"""Optional Dreamina video background adapter with a local transform fallback."""
+"""Apply generated backgrounds or explicitly planned local motion."""
 from __future__ import annotations
 
 import hashlib
@@ -19,6 +19,7 @@ from motionforge.schema import Project
 
 MODEL = "seedance_2.6_flash"
 RESOLUTION = "720p"
+GENERATION_MODES = ("first_last_frame", "m2v")
 AUTO_CREDIT_CEILING = 100
 
 
@@ -96,8 +97,9 @@ def read_approval(path):
                     raise ValueError(f"{page} 的 promptFile 须在开工记录目录内且存在")
                 shot["prompt"] = MarkdownPrompt(source.read_text(encoding="utf-8-sig"))
             shot_prompt(plan, page)
-            if type(shot.get("slowMotion", False)) is not bool:
-                raise ValueError(f"{page} 的 slowMotion 须为布尔值")
+            for field in ("slowMotion", "interpolate60"):
+                if type(shot.get(field, False)) is not bool:
+                    raise ValueError(f"{page} 的 {field} 须为布尔值")
             for field in ("model", "resolution"):
                 if field in shot and not isinstance(shot[field], str):
                     raise ValueError(f"{page} 的 {field} 须采用即梦 CLI 模型目录中的参数")
@@ -106,6 +108,9 @@ def read_approval(path):
             if "lastFrame" in shot and (not isinstance(shot["lastFrame"], str)
                     or not re.fullmatch(r"[\w-]+\.(?:png|jpe?g)", shot["lastFrame"], re.IGNORECASE)):
                 raise ValueError(f"{page} 的 lastFrame 须为画板素材目录下的 PNG 或 JPEG 文件名")
+            if "generationMode" in shot and (not isinstance(shot["generationMode"], str)
+                    or shot["generationMode"] not in GENERATION_MODES):
+                raise ValueError(f"{page} 的 generationMode 须为 first_last_frame 或 m2v")
         if "creditCeiling" in shot and (type(shot["creditCeiling"]) is not int or shot["creditCeiling"] <= 0):
             raise ValueError(f"{page} 的积分上限须为用户批准的正整数")
         if "start" in shot and (type(shot["start"]) not in (int, float)
@@ -297,7 +302,7 @@ def generate(plan, gfx_dir, work_dir, title, duration, fps, budget, *, project_a
         if status:
             return status
         source = gfx_dir / page / "bg_pure.png"
-        smooth = shots[page].get("slowMotion") is True
+        smooth = shots[page].get("interpolate60") is True
         suffix = "-60.mp4" if smooth else ".mp4"
         target = (Path(project_assets) / page / "assets" / ("bg-video" + suffix)
                   if project_assets else root / (page + suffix))
@@ -307,6 +312,7 @@ def generate(plan, gfx_dir, work_dir, title, duration, fps, budget, *, project_a
         text = prompts[page]
         model = shot.get("model", MODEL)
         resolution = shot.get("resolution", RESOLUTION)
+        gen_mode = shot.get("generationMode", "first_last_frame")
         sources = [("image", source)]
         if "lastFrame" in shot:
             sources.append(("last-image", source.with_name(shot["lastFrame"])))
@@ -324,6 +330,8 @@ def generate(plan, gfx_dir, work_dir, title, duration, fps, budget, *, project_a
                 key.update(json.dumps([model, ratio, duration, prompt_text], ensure_ascii=False).encode("utf-8"))
                 if resolution != RESOLUTION:
                     key.update(resolution.encode("utf-8"))
+                if gen_mode != "first_last_frame":
+                    key.update(gen_mode.encode("utf-8"))
                 key.update(last_digest)
                 return key.hexdigest()
 
@@ -337,7 +345,7 @@ def generate(plan, gfx_dir, work_dir, title, duration, fps, budget, *, project_a
                           and (state.get("submissionStarted") or state.get("creditPending"))
                           and state.get("input") == fingerprint(shot["prompt"]))
                 if state.get("input") != current_input and not legacy:
-                    raise BackgroundError("已提交的镜头参数发生变化，保留原提交并使用本地运镜")
+                    raise BackgroundError("已提交的镜头参数发生变化，保留原提交，待复核")
             if not target.exists():
                 if not state.get("submissionStarted") and not state.get("creditPending"):
                     def key(kind):
@@ -356,18 +364,21 @@ def generate(plan, gfx_dir, work_dir, title, duration, fps, budget, *, project_a
                             "--resource-id", resource, "--import-kind", "local_upload", "--title", f"{page} {label}")
                         image_nodes.append(image)
                     refs = [arg for image in image_nodes for arg in ("--ref", f"node:{image}")]
-                    prompt = f"以 {{{{node:{image_nodes[0]}}}}} 为首帧。"
-                    if len(image_nodes) == 2:
-                        prompt += f"以 {{{{node:{image_nodes[1]}}}}} 为尾帧。"
+                    if gen_mode == "m2v":
+                        prompt = "".join(f"参考 {{{{node:{image}}}}}。" for image in image_nodes)
+                    else:
+                        prompt = f"以 {{{{node:{image_nodes[0]}}}}} 为首帧。"
+                        if len(image_nodes) == 2:
+                            prompt += f"以 {{{{node:{image_nodes[1]}}}}} 为尾帧。"
                     state.update({"imageNodeId": image_nodes[0], "videoNodeId": video, "input": current_input,
                                   "audioNote": text.rsplit("\n", 1)[-1]})
                     if len(image_nodes) == 2:
                         state["lastImageNodeId"] = image_nodes[1]
                     cli("node", "create", "video", "--project-id", project, "--node-id", video,
                         "--update-id", key("video-update"), "--title", f"{page} 视频底图",
-                        "--model", model, "--mode", "first_last_frame", *refs,
+                        "--model", model, "--mode", gen_mode, *refs,
                         "--ratio", ratio, "--duration", str(max(4, math.ceil(duration))),
-                        "--resolution", resolution, "--count", "1", "--prompt", prompt + text)
+                        "--resolution", resolution, "--count", "1", "--prompt", f"{prompt}\n{text}")
                     save_json(state_path, state)
                     quote = cli("node", "quote", "--project-id", project, "--node-id", video)
                     state.update(creditPending=True, minimumCreditCeiling=quote.get("totalMaxCredits"),
@@ -401,8 +412,13 @@ def generate(plan, gfx_dir, work_dir, title, duration, fps, budget, *, project_a
                     state.pop("submitError", None)
                     state["submissionStarted"] = True
                     save_json(state_path, state)
-                    cli("node", "run", "--project-id", project, "--node-id", node,
-                        "--submit-id", state["submitId"], *credit_args)
+                    try:
+                        cli("node", "run", "--project-id", project, "--node-id", node,
+                            "--submit-id", state["submitId"], *credit_args)
+                    except BackgroundError as exc:
+                        state["submitError"] = str(exc)
+                        save_json(state_path, state)
+                        raise
 
                 if not state.get("resourceId"):
                     error = state.get("submitError", "")
@@ -422,7 +438,12 @@ def generate(plan, gfx_dir, work_dir, title, duration, fps, budget, *, project_a
                         if state.get("submitError"):
                             raise BackgroundError(state["submitError"]) from None
                         raise
-                resource = smooth_resource(cli, state, state_path, deadline) if smooth else state["resourceId"]
+                resource = state["resourceId"]
+                if smooth:
+                    original = target.with_name(target.name.removesuffix("-60.mp4") + ".mp4")
+                    if not original.exists():
+                        download_video(cli, project, resource, original)
+                    resource = smooth_resource(cli, state, state_path, deadline)
                 download_video(cli, project, resource, target)
             check_video(target, ratio, duration, fps, deadline, smooth=smooth)
             return result(page, "generated", file=str(target), submitId=state["submitId"])
@@ -449,7 +470,8 @@ def generate(plan, gfx_dir, work_dir, title, duration, fps, budget, *, project_a
             with ThreadPoolExecutor(max_workers=3) as pool:
                 generated = list(pool.map(one, pages))
                 pending = [r for r in generated if r["status"] == "needs-credit"]
-                if pending and all(r["status"] in {"needs-credit", "generated"} for r in generated):
+                blockers = [r["page"] for r in generated if r["status"] not in {"needs-credit", "generated"}]
+                if pending and not blockers:
                     limits = batch_limits(pending)
                     if all("creditCeiling" in shots[r["page"]] for r in pending):
                         limits = {r["page"]: shots[r["page"]]["creditCeiling"] for r in pending}
@@ -458,6 +480,9 @@ def generate(plan, gfx_dir, work_dir, title, duration, fps, budget, *, project_a
                                           "creditCeiling", limits[r["page"]]) for r in pending):
                         updated = {r["page"]: r for r in pool.map(one, limits)}
                         generated = [updated.get(r["page"], r) for r in generated]
+                elif pending and blockers:
+                    for r in pending:
+                        r["batchBlockedBy"] = blockers
         except (BackgroundError, OSError, ValueError, subprocess.SubprocessError) as exc:
             reason = str(exc) if isinstance(exc, BackgroundError) else type(exc).__name__
             generated = [result(page, "fallback", reason=reason) for page in pages]
@@ -485,9 +510,101 @@ def run_pipeline(plan_path, motion_dir, gfx_dir, work_dir, title, budget):
     return {**output, "report": str(report)}
 
 
+def _camera_transform(width, height, duration, shot):
+    start = shot.get("start", 0)
+    end = max(start + .01, duration * .9)
+    zoom = shot.get("zoom", 1.016) * 100
+
+    def curve(a, b):
+        return {"k": [{"t": start, "v": a, "ease": "ease-in-out"}, {"t": end, "v": b}]}
+
+    return {"anchor": [width / 2, height / 2], "scale": curve([100, 100], [zoom, zoom]),
+            "x": curve(width / 2, width * (.5 + shot.get("xPercent", 0) / 100)),
+            "y": curve(height / 2, height * (.5 + shot.get("yPercent", 0) / 100))}
+
+
+def _is_number(value):
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def _is_auto_camera_transform(transform, width, height, duration, shot):
+    if not isinstance(transform, dict):
+        return False
+    if transform == _camera_transform(width, height, duration, shot):
+        return True
+    if set(transform.keys()) != {"anchor", "scale", "x", "y"}:
+        return False
+    anchor = transform["anchor"]
+    if (not isinstance(anchor, (list, tuple)) or len(anchor) != 2
+            or not all(_is_number(v) for v in anchor)
+            or abs(anchor[0] - width / 2) > 1e-6 or abs(anchor[1] - height / 2) > 1e-6):
+        return False
+    times = []
+    for axis in ("scale", "x", "y"):
+        track = transform[axis]
+        if not isinstance(track, dict) or set(track.keys()) != {"k"}:
+            return False
+        keys = track["k"]
+        if not isinstance(keys, list) or len(keys) != 2:
+            return False
+        k0, k1 = keys
+        if (not isinstance(k0, dict) or set(k0.keys()) != {"t", "v", "ease"}
+                or k0.get("ease") != "ease-in-out"
+                or not isinstance(k1, dict) or set(k1.keys()) != {"t", "v"}):
+            return False
+        t0, t1 = k0["t"], k1["t"]
+        if not (_is_number(t0) and _is_number(t1) and t0 >= 0):
+            return False
+        if abs(t1 - max(t0 + .01, duration * .9)) > 1e-6:
+            return False
+        times.append((t0, t1))
+    if any(abs(t[0] - times[0][0]) > 1e-6 or abs(t[1] - times[0][1]) > 1e-6 for t in times[1:]):
+        return False
+    s0, s1 = transform["scale"]["k"][0]["v"], transform["scale"]["k"][1]["v"]
+    if (not isinstance(s0, (list, tuple)) or len(s0) != 2
+            or not isinstance(s1, (list, tuple)) or len(s1) != 2
+            or not all(_is_number(v) for v in (*s0, *s1))):
+        return False
+    if abs(s0[0] - 100) > 1e-6 or abs(s0[1] - 100) > 1e-6:
+        return False
+    if abs(s1[0] - s1[1]) > 1e-6 or not (100 - 1e-6 <= s1[0] <= 130 + 1e-6):
+        return False
+    x0, x1 = transform["x"]["k"][0]["v"], transform["x"]["k"][1]["v"]
+    y0, y1 = transform["y"]["k"][0]["v"], transform["y"]["k"][1]["v"]
+    if not all(_is_number(v) for v in (x0, x1, y0, y1)):
+        return False
+    if abs(x0 - width / 2) > 1e-6 or abs(y0 - height / 2) > 1e-6:
+        return False
+    return True
+
+
 def apply_backgrounds(plan, results, motion_dir, duration):
     """Replace a project's background asset or add local motion through spec transforms."""
     for page, shot in plan.get("shots", {}).items():
+        mode = shot["mode"]
+        entry = results.setdefault("shots", {}).get(page, {})
+        footage = entry.get("file") if mode == "generate" and entry.get("status") == "generated" else None
+        if mode == "generate" and not footage:
+            pending = {**entry, "applied": "unchanged"}
+            if not entry.get("status") or entry["status"] == "generated":
+                pending.update(status="blocked", reason="缺少生成视频，保留原工程")
+            results["shots"][page] = pending
+            continue
+        src = None
+        if footage:
+            try:
+                candidate = Path(footage).resolve(strict=True)
+                if not candidate.is_file():
+                    raise FileNotFoundError(footage)
+                src = candidate
+            except OSError:
+                results["shots"][page] = {
+                    **entry,
+                    "status": "blocked",
+                    "reason": "生成视频文件已失效或不存在，保留原工程",
+                    "applied": "unchanged",
+                }
+                continue
         folder = Path(motion_dir) / page
         path = folder / "spec.json"
         spec = read_json(path)
@@ -497,12 +614,10 @@ def apply_backgrounds(plan, results, motion_dir, duration):
         if not candidates:
             raise ValueError(f"{page} 找不到可替换的视频底图图层")
         layer = candidates[0]
-        mode = shot["mode"]
-        entry = results.setdefault("shots", {}).get(page, {})
-        footage = entry.get("file") if entry.get("status") == "generated" else None
+        extra = {}
+        w, h = composition["width"], composition["height"]
         if footage:
-            src = Path(footage).resolve(strict=True)
-            name = "bg-video-60.mp4" if shot.get("slowMotion") else "bg-video.mp4"
+            name = "bg-video-60.mp4" if shot.get("interpolate60") is True else "bg-video.mp4"
             target = (folder / "assets" / name).resolve()
             target.parent.mkdir(parents=True, exist_ok=True)
             if src != target:
@@ -515,19 +630,16 @@ def apply_backgrounds(plan, results, motion_dir, duration):
             asset_id = "seedance-background"
             spec["assets"][asset_id] = {"type": "video", "src": "assets/" + name}
             layer.update(type="video", assetId=asset_id, fit="cover")
-        elif mode != "static":
-            start = shot.get("start", 0)
-            end = max(start + .01, duration * .9)
-            w, h = composition["width"], composition["height"]
-            zoom = shot.get("zoom", 1.016) * 100
-
-            def curve(a, b):
-                return {"k": [{"t": start, "v": a, "ease": "ease-in-out"}, {"t": end, "v": b}]}
-
-            layer["transform"] = {"anchor": [w / 2, h / 2], "scale": curve([100, 100], [zoom, zoom]),
-                                  "x": curve(w / 2, w * (.5 + shot.get("xPercent", 0) / 100)),
-                                  "y": curve(h / 2, h * (.5 + shot.get("yPercent", 0) / 100))}
+        if footage or mode == "static":
+            if layer.get("transform"):
+                if _is_auto_camera_transform(layer["transform"], w, h, duration, shot):
+                    layer.pop("transform", None)
+                    extra["clearedAutoCamera"] = True
+                else:
+                    extra["transformWarning"] = "保留既有自定义 transform，请确认是否会与底图叠加运镜"
+        elif mode == "camera":
+            layer["transform"] = _camera_transform(w, h, duration, shot)
         Project.model_validate(spec)
         atomic_json(path, spec)
-        results["shots"][page] = {**entry, "applied": "video" if footage else
+        results["shots"][page] = {**entry, **extra, "applied": "video" if footage else
                                   ("static" if mode == "static" else "camera")}

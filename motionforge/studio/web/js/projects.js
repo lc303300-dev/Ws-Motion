@@ -23,13 +23,15 @@ function element(tag, text, style) {
 }
 
 function remove(item) {
-  const prompt = "永久删除「" + item.title + "」所在的任务目录 " + item.folder + "？该目录下的 " +
-    item.versions.length + " 个版本、素材和交付文件都会被删除，无法撤销。";
+  const taskIds = item.taskIds ?? [item.id];
+  const prompt = "永久删除「" + item.title + "」的全部 " + taskIds.length + " 个任务目录？\n" +
+    taskIds.map(id => "• tasks/" + id).join("\n") +
+    "\n\n目录内所有版本、素材和交付文件都会被删除，无法撤销。";
   confirmDelete(prompt, async () => {
-    const result = await api("projects/delete", { projectId: item.id });
+    const result = await api("projects/delete", { projectId: item.id, taskIds });
     if (item.versions.some(v => v.id === active)) active = result.nextProjectId;
     await load();
-  });
+  }, load);
 }
 
 function showCover(link, preview, id) {
@@ -91,14 +93,16 @@ function card(item, matches) {
     select.onchange = () => showCover(link, preview, select.value);
     tools.append(select);
   }
-  if (item.canDelete) {
-    const button = element("button", "", "quiet delete");
-    button.title = "删除项目";
-    button.setAttribute("aria-label", "删除项目 " + item.title);
-    button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 13q0 2 2 2h8q2 0 2-2l1-13M10 10v7m4-7v7"/></svg>';
-    button.onclick = () => remove(item);
-    tools.append(button);
-  }
+  const button = element("button", "", "quiet delete");
+  button.disabled = !item.canDelete;
+  button.title = item.canDelete ? "删除项目" :
+    !item.taskIds && new Set(item.versions.map(v => v.taskId)).size > 1
+      ? "请重启 Studio 以启用整组删除"
+      : "项目包含受保护目录，无法删除";
+  button.setAttribute("aria-label", button.title + " " + item.title);
+  button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 13q0 2 2 2h8q2 0 2-2l1-13M10 10v7m4-7v7"/></svg>';
+  if (item.canDelete) button.onclick = () => remove(item);
+  tools.append(button);
   tile.append(tools);
   return tile;
 }

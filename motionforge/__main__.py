@@ -1098,7 +1098,8 @@ def grade_command(args):
 
 def music_command(args):
     from motionforge.importers.music import generate
-    report(generate(args.task, args.prompt, model=args.model, wait=args.wait))
+    report(generate(args.task, args.prompt, model=args.model, wait=args.wait,
+                    instrumental=not args.vocal))
 
 
 def image_command(args):
@@ -1144,6 +1145,14 @@ def dreamina_prompt_command(args):
     prompt = MarkdownPrompt(source) if args.source.suffix.lower() == ".md" else json.loads(source)
     print(video_prompt(prompt, duration=args.duration, sound_effects=not args.silent))
     return 0
+
+
+def shot_plan_command(args):
+    from motionforge.shot_plan import review_plan
+
+    result = review_plan(args.plan)
+    report(result)
+    return 1 if result["needsReview"] else 0
 
 
 def backgrounds_command(args):
@@ -1560,10 +1569,11 @@ def parser():
     grade.add_argument("--encoder", choices=("libx264", "h264_nvenc"), help="SDR apply only (default libx264)")
     grade.set_defaults(handler=grade_command)
 
-    music = commands.add_parser("music", help="Generate approved instrumental BGM via Atlas Cloud Suno")
+    music = commands.add_parser("music", help="Generate approved BGM via Atlas Cloud Suno")
     music.add_argument("task", type=Path, help="Task directory containing 02-work/intake.json")
     music.add_argument("--prompt", required=True)
     music.add_argument("--model", help="Override the default Suno Chirp model")
+    music.add_argument("--vocal", action="store_true", help="Allow vocals instead of instrumental-only")
     music.add_argument("--wait", type=int, default=600, help="Polling budget in seconds")
     music.set_defaults(handler=music_command)
 
@@ -1591,6 +1601,10 @@ def parser():
     prompt.add_argument("--duration", type=float, help="校验单镜头时长（秒）")
     prompt.add_argument("--silent", action="store_true", help="省略音效并使用静音备注")
     prompt.set_defaults(handler=dreamina_prompt_command)
+
+    plan = commands.add_parser("shot-plan", help="离线复核逐镜制作方案，见 knowledge/guides/shot-plan.md")
+    plan.add_argument("plan", type=Path, help="02-work/shot-plan.json")
+    plan.set_defaults(handler=shot_plan_command)
 
     backgrounds = commands.add_parser("backgrounds", help="Apply confirmed local or Dreamina artboard backgrounds")
     backgrounds.add_argument("projects", type=Path, help="Directory containing the extracted pNN projects")
@@ -1624,7 +1638,7 @@ def main(argv=None):
     from motionforge.agent_output import COMMAND
     # These commands already have explicit paging or a protocol/text contract.
     direct = {"workspace", "cut", "spec", "edit", "handoff", "quick", "studio",
-              "dreamina-guides", "dreamina-prompt", "inspire"}
+              "dreamina-guides", "dreamina-prompt", "inspire", "shot-plan"}
     raw = args.raw or os.environ.get("MOTIONFORGE_RAW") == "1" or args.command in direct
     token = COMMAND.set(None if raw else args.command)
     try:

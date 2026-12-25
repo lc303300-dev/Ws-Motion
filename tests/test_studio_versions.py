@@ -101,6 +101,40 @@ class StudioVersions(unittest.TestCase):
                 self.routes["/api/project", "GET"](key)
         self.assertEqual(len(list(self.spec.parent.iterdir())), 2)
 
+    def test_delete_group_requires_current_members_and_preserves_unrelated_tasks(self):
+        old = "_archive/2025/old"
+        for key in (old, "keep"):
+            spec = self.tasks / key / "project/spec.json"
+            spec.parent.mkdir(parents=True)
+            spec.write_bytes(self.spec.read_bytes())
+        atomic_json(self.tasks / old / "task.json", {"sourceTask": "cut"})
+        routes = self.endpoints(self.tasks / old / "project/spec.json")
+        listing = routes["/api/projects", "GET"]()["projects"]
+        card = next(item for item in listing if item["id"] == "cut")
+        self.assertTrue(card["canDelete"])
+        self.assertEqual(card["taskIds"], [old, "cut"])
+        delete = routes["/api/projects/delete", "POST"]
+        for key, ids in [("cut", None), ("cut", ["cut", "keep"]), (old, [old])]:
+            with self.assertRaises(HTTPException) as error:
+                delete(server.DeleteProject(projectId=key, taskIds=ids))
+            self.assertEqual(error.exception.status_code, 409)
+        request = server.DeleteProject(projectId="cut", taskIds=card["taskIds"])
+        rename = Path.rename
+
+        def locked(path, target):
+            if path == self.tasks / "cut":
+                raise PermissionError("locked")
+            return rename(path, target)
+
+        with patch.object(Path, "rename", locked), self.assertRaises(HTTPException):
+            delete(request)
+        self.assertTrue((self.tasks / old / "project/spec.json").is_file())
+        self.assertTrue(self.spec.is_file())
+        self.assertEqual(delete(request)["nextProjectId"], "keep")
+        self.assertFalse((self.tasks / old).exists())
+        self.assertFalse((self.tasks / "cut").exists())
+        self.assertTrue((self.tasks / "keep/project/spec.json").is_file())
+
     def test_legacy_versions_share_one_entry_and_do_not_load_sibling_specs(self):
         legacy = self.tasks / "old/project/spec.json"
         legacy.parent.mkdir(parents=True)

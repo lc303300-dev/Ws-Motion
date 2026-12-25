@@ -2,6 +2,19 @@
 
 常规制作直接使用 wsmusic produce，工作环境不需要运行 Live。此目录用于已经启动的桌面 Live，OSC 通过进程内的 MIDI 远程脚本控制它。OSC 无法替代宿主的保存与导出授权。
 
+## 无桌面操作的保存和实时导出
+
+在 WsMotion 根目录运行下列命令。Studio 的 Ableton 开关需开启，Live 12 Suite 已连接 WsMusicOSC 协议 2，当前工程停止播放。两条命令都不会启动宿主、发送按键或调用窗口。生成文件放在 WsMusic/runs 的新子目录中。请替换轨名前缀和输出目录。已保存的工程用当前 WSM-*.als 的绝对路径替换 scratch。
+
+~~~powershell
+& .venv/Scripts/python.exe -m motionforge live save --target scratch --prefix WSM:Plume- --out WsMusic/runs/PlumeSet02
+& .venv/Scripts/python.exe -m motionforge live export --target scratch --prefix WSM:Plume- --rate 44100 --out WsMusic/runs/PlumePrint02
+~~~
+
+- save 从宿主回读指定轨道，用已安装的 Live 12 默认工程和 Core Library 片段结构生成 WSM-Arrangement.als 和 Samples。支持等长、从零开始的 4/4 固定速度编曲，原速立体声 WAV、零增益变化、无设备、静音 MIDI 谱轨。生成后校验音符与音源。仅保存这些编曲内容，不含宿主全局设置、自动化、返回效果和未选轨道。当前会话仍保留未保存状态。
+- export 会通过 OSC 正常播放并停止，播放声可听见，播放头停在曲末附近。Windows 版本至少为 build 20348，使用默认位置的 Live 12 Suite 和 Windows 共享音频驱动。按音频设置选择 44100 或 48000。仅采集 OSC 监听进程树，禁止自动改录系统总声或麦克风。使用三个时间段的分轨波形匹配定位，裁去传输延迟，写出 24 位立体声 Live.wav。需确认外部输入监听、节拍器、独奏、提示音、循环均不会干扰输出。ASIO、过长静音、低相关度或掉音可能导致校验失败。检查原因后再执行，不自动切换为离线混音。
+- 两个命令分别生成 session.json 和 report.json。实测 12.4.17 的 Song 没有暴露原生保存和文件渲染方法。上述功能由 OSC 客户端提供，不会改变 Live 的文件路径或调用“导出音频/视频”对话框。
+
 ## 原开发机记录
 
 本机已在 Live 12 Suite 12.4.17 的第 6 个控制界面槽读到 WsMusicOSC。宿主入口只在主版本为 12 时加载 OSC 模块并申请端口。客户端会先要求主版本 12 和协议 2，其他版本直接报错。脚本为 [AbletonOSC](https://github.com/ideoforms/AbletonOSC/tree/0ca68214bd62c9b5cb641ca34006cfd70ba94430) 的本地适配版，保留上游 MIT 许可。仅监听 127.0.0.1 UDP 11000，响应 11001。只保留上游版本、轨数、速度、连接测试和本地操作入口。使用时保持端口独占。回环地址不防范本机其他进程，停用时可在 Live 的 Link / Tempo / MIDI 将对应槽改回“无”。

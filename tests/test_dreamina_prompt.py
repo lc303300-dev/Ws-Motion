@@ -210,7 +210,7 @@ class DreaminaPromptTests(unittest.TestCase):
         args, = [call.args[0] for call in cli.call_args_list if "--prompt" in call.args[0]]
         text = args[args.index("--prompt") + 1]
         self.assertIn("为首帧。", text)
-        self.assertIn("为尾帧。", text)
+        self.assertIn("为尾帧。\n", text)
         self.assertTrue(text.endswith(bg.video_prompt(self.prompt, sound_effects=False, duration=5)))
         self.assertEqual(args[args.index("--model") + 1], "seedance_2.6_flash")
         self.assertEqual(args[args.index("--resolution") + 1], "720p")
@@ -219,3 +219,11 @@ class DreaminaPromptTests(unittest.TestCase):
         plan["shots"]["p01"]["prompt"]["camera"] = "改为固定机位。"
         self.assertEqual(generate()["status"], "fallback")
         cli.assert_not_called()
+
+    def test_director_guide_stays_lean_and_visual(self):
+        prompts = EXAMPLE.with_name("dreamina-prompts.md").read_text(encoding="utf-8")
+        self.assertLessEqual(len(prompts), 2800)
+        self.assertIn("正向描写优先", prompts)
+        for token in ("m2v", "first_last_frame", "t2v", "备注：仅生成音效，不生成音乐"):
+            self.assertIn(token, prompts)
+        self.assertNotRegex(prompts, r"T1[–-]T5")

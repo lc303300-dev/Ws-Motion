@@ -1,0 +1,72 @@
+"""Offline review of shot requirements supplied by the directing agent."""
+
+import json
+from pathlib import Path
+
+
+SCENE = {
+    "performance": "表演、姿态和动作连续",
+    "interaction": "主体接触、遮挡和反应同步",
+    "material": "流体、布料或光影随运动变化",
+    "space": "视差、遮挡和新露出的空间可信",
+    "change": "形态演化和前后状态连贯",
+}
+NEEDS = set(SCENE) | {"edit", "graphics", "geometry"}
+ROUTES = {"reuse", "motion", "dreamina", "blender"}
+
+
+def review_shot(shot):
+    if not isinstance(shot, dict) or any(
+        not isinstance(shot.get(k), str) or not shot[k].strip()
+        for k in ("id", "goal", "evidence", "check")
+    ):
+        raise ValueError("每镜须填写 id、goal、evidence、check")
+    needs = shot.get("needs")
+    if not isinstance(needs, list) or not needs or any(
+        not isinstance(n, str) or n not in NEEDS for n in needs
+    ):
+        raise ValueError(f"{shot['id']} needs 请选择 {sorted(NEEDS)}")
+    if type(shot.get("covered")) is not bool:
+        raise ValueError(f"{shot['id']} covered 须明确已有素材是否包含所需运动")
+    scene = [reason for key, reason in SCENE.items() if key in needs]
+    post = []
+    if shot["covered"]:
+        route, reason = "reuse", "已有素材满足目标，按验收点核对选段"
+    elif "geometry" in needs:
+        route, reason = "blender", "精确几何或机械约束需要可控三维"
+        if scene:
+            post.append("分离精确结构，评估即梦生成可独立合成的环境或表演")
+    elif scene:
+        route, reason = "dreamina", "整镜优先，" + "、".join(scene)
+    else:
+        route, reason = "motion", "可由剪辑、图形或精确排版完成"
+    compatible = {route}
+    if route == "reuse" and not scene and "geometry" not in needs and (
+        "graphics" in needs or "edit" in needs
+    ):
+        compatible.add("motion")
+    if "graphics" in needs and route != "motion":
+        post.append("字标、版式和精确图形留给 Motion")
+    proposed = shot.get("proposed")
+    if not isinstance(proposed, str) or proposed not in ROUTES:
+        raise ValueError(f"{shot['id']} proposed 请选择 {sorted(ROUTES)}")
+    result = dict(id=shot["id"], route=route, reason=reason, post=post, check=shot["check"])
+    if proposed not in compatible:
+        why = shot.get("override")
+        if not isinstance(why, str) or not why.strip():
+            result["review"] = f"原方案 {proposed} 与建议 {route} 不同：确认效果更佳时用 override 说明判断（勿为省积分降级），否则改用建议方案"
+        else:
+            result.update(proposed=proposed, override=why)
+    return result
+
+
+def review_plan(path):
+    shots = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    if not isinstance(shots, list) or not shots:
+        raise ValueError("镜头计划须为非空 JSON 数组")
+    results = [review_shot(s) for s in shots]
+    if len({s["id"].strip() for s in results}) != len(results):
+        raise ValueError("镜头 id 重复")
+    return {"shots": results, "needsReview": [s["id"] for s in results if "review" in s],
+            "overridden": [s["id"] for s in results if "override" in s],
+            "notice": "仅供选型。执行前核对用户授权、服务开关和整批报价。"}

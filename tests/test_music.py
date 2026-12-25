@@ -62,3 +62,11 @@ class MusicTest(unittest.TestCase):
                 music.generate(self.task, "piano", model="suno/chirp-v4-5-plus")
             api.assert_called_once()
             self.assertEqual(api.call_args.args[2]["model"], "suno/chirp-v4-5-plus")
+
+    def test_vocal_option_preserves_default_instrumental(self):
+        with patch.object(music, "_api", side_effect=TimeoutError) as api:
+            with self.assertRaises(TimeoutError):
+                music.generate(self.task, "流行人声副歌", instrumental=False)
+            self.assertFalse(api.call_args.args[2]["instrumental"])
+        with self.assertRaises(ValueError):
+            music.generate(self.task, "钢琴", instrumental="no")

@@ -52,18 +52,20 @@ def _download(url, folder, index):
     return target.name
 
 
-def generate(task, prompt, *, model=None, wait=600):
+def generate(task, prompt, *, model=None, wait=600, instrumental=True):
     work = task / "02-work"
     audio = read_approval(work / "intake.json")["audio"]
     if not audio["generateMusic"] or audio["musicProvided"]:
         raise ValueError("仅在已确认生成新配乐且未沿用音乐时调用 Suno")
+    if type(instrumental) is not bool:
+        raise ValueError("instrumental 须为布尔值")
     model = model or DEFAULT_MODEL
     if not re.fullmatch(r"suno/chirp-v[0-9][a-z0-9.-]*", model):
         raise ValueError("请指定有效的 Suno Chirp 模型")
     prompt = prompt.strip()
     if not 1 <= len(prompt) <= 3000 or wait < 0:
         raise ValueError("配乐提示词须为 1 至 3000 字符，等待时间不能为负")
-    body = {"model": model, "prompt": prompt, "instrumental": True, "custom": False}
+    body = {"model": model, "prompt": prompt, "instrumental": instrumental, "custom": False}
     digest = hashlib.sha256(json.dumps(body, sort_keys=True).encode("utf-8")).hexdigest()
     folder = work / "music" / digest[:16]
     folder.mkdir(parents=True, exist_ok=True)

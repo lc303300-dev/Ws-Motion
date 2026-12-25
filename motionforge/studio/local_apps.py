@@ -110,7 +110,7 @@ def live_command(args):
     cli = music_cli()
     if not cli:
         raise ValueError("找不到 WsMusic")
-    if args.operation not in ("status", "plan", "stop") and not {"-h", "--help"}.intersection(args.options):
+    if args.operation not in ("status", "plan", "stop", "save", "export") and not {"-h", "--help"}.intersection(args.options):
         status, detail = ensure_live()
         if status != "已连接":
             raise RuntimeError(detail)

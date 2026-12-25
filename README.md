@@ -233,9 +233,11 @@ Motion 的[即梦 Agent 模板入口](knowledge/guides/dreamina-prompts.md)按�
 
 本工作区即梦生成任务的免询问额度为每批合计 **100 积分（含）**。用户已授权在此额度内按实际报价执行，服务端要求凭证时按官方流程办理。超过上限或报价不明时整批暂停，列明分项、合计，获用户明确同意后再执行。不得拆单绕过上限。免费补帧仍限定 0 积分。
 
-即梦视频与动态底图默认使用 Seedance 2.6 Flash（`seedance_2.6_flash`），分辨率 `720p`。慢放、慢推等需要流畅运动的镜头，默认先在即梦原视频节点免费补到 **60 fps**（`node interpolate video --node-id <原节点> --fps 60 --wait`），完成后下载补帧产物，再剪辑。使用 MotionForge 时为这些生成镜头在 `shots.pNN` 记录 `"slowMotion": true` 以启用自动补帧。先核对有效帧率，已达目标则复用。若需扣积分或免费权益不可用，暂停并告知用户，禁止擅自付费或以复制帧代替。保留原片，另存新素材，核对实际帧率、连续帧、时长及音画同步。此类整片默认使用 60 fps 时间轴，按秒保留剪辑点和图文动画。用户另有明确要求时按其要求执行。
+即梦视频与动态底图默认使用 Seedance 2.6 Flash（`seedance_2.6_flash`），分辨率 `720p`。默认使用原片。慢放、慢推不触发补帧，整片沿用项目帧率。出现明显卡顿时按[制作指南](knowledge/guides/production-workflow.md#即梦生成额度模型与补帧)评估是否需要局部补帧。
 
-逐画板底图命令使用包含 `pNN/spec.json` 的工程目录。开工记录的 `shots` 按画板编号设置 `static`、`camera` 或 `generate`，生成镜头还需要 `prompt`。使用即梦时，`--gfx` 指向含 `pNN/bg_pure.png` 和 `pNN/gfx.json` 的分层素材目录。将第二张图放在同一画板目录，填写镜头的 `lastFrame` 文件名即可传入首、尾两帧。所有即梦底图默认采用 **2.6 Flash**（`seedance_2.6_flash`）与 **720p**，按明确要求可在单个镜头填写 `model` 或 `resolution`。待确认积分会记录在报告中，获批后将该镜的 `creditCeiling` 写入方案并用相同工作目录续跑。成功素材回写工程，未取得生成素材的镜头可用本地运镜预览。
+新增或修改镜头动作时，先按[逐镜制作决策](knowledge/guides/shot-plan.md)运行 `python -m motionforge shot-plan <任务目录>/02-work/shot-plan.json`，复核素材、制作方式和验收目标。
+
+逐画板底图命令使用包含 `pNN/spec.json` 的工程目录。开工记录的 `shots` 按画板编号设置 `static`、`camera` 或 `generate`，生成镜头还需要 `prompt`。使用即梦时，`--gfx` 指向含 `pNN/bg_pure.png` 和 `pNN/gfx.json` 的分层素材目录。将第二张图放在同一画板目录，填写镜头的 `lastFrame` 文件名即可传入首、尾两帧；需要多模态参考（不锁死起止静帧）时可设为 `"generationMode": "m2v"`。所有即梦底图默认采用 **2.6 Flash**（`seedance_2.6_flash`）与 **720p**，按明确要求可在单个镜头填写 `model` 或 `resolution`。待确认积分会记录在报告中，获批后将该镜的 `creditCeiling` 写入方案并用相同工作目录续跑。成功素材回写工程，未取得生成素材的镜头保持原状，只有明确选择 `camera` 才应用本地运镜。
 
 ```powershell
 & $py -m motionforge backgrounds "$task/02-work/artboards" --approval "$task/02-work/intake.json" --work "$task/02-work" --gfx "$task/02-work/gfx"

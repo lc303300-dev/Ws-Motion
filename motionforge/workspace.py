@@ -89,7 +89,8 @@ def inventory(spec, area):
                 else:
                     for key, row in data.get("shots", {}).items():
                         rows.append(dict(page=key, **{k:row[k] for k in ("status","state","reason","submitId",
-                                         "minimumCreditCeiling","file") if k in row}))
+                                         "minimumCreditCeiling","applied","file","clearedAutoCamera",
+                                         "transformWarning","batchBlockedBy") if k in row}))
             except (OSError, ValueError, AttributeError, TypeError):
                 rows.append({"file":path.name,"status":"unreadable"})
         return rows

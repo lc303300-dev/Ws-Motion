@@ -136,7 +136,7 @@ def quick_handoff(query, *, brief_limit=None, tasks=TASKS):
     if data["result"] != "found":
         return data
     result = {k: data[k] for k in ("result", "projectId", "currentVersion", "confirmedIntake",
-                                    "brief", "briefTruncated", "issues", "lastEdit") if data.get(k)}
+                                    "brief", "briefTruncated", "issues", "lastEdit", "shotPlan") if data.get(k)}
     project = data.get("project") or {}
     result["project"] = {k: project[k] for k in ("title", "duration", "fps", "renderCanvas", "tracks") if k in project}
     result["versionCount"] = len(data["versions"])
@@ -221,6 +221,7 @@ def handoff(query: str, tasks: Path = TASKS, *, brief_limit: int | None = None, 
         "task": "task.json",
         "spec": spec_path,
         "intake": "02-work/intake.json",
+        "shotPlan": "02-work/shot-plan.json",
         "references": "01-ref",
         "work": "02-work",
         "delivery": delivery_for(spec_path),
@@ -262,6 +263,7 @@ def handoff(query: str, tasks: Path = TASKS, *, brief_limit: int | None = None, 
         "projectId": version_key(base, requested_version),
         "versions": library.entries(base) if base in library.paths else [],
         "paths": paths,
+        "shotPlan": {"path": paths["shotPlan"], "action": "新增或改变画面动作前，按 knowledge/guides/shot-plan.md 复核受影响镜头"},
         "project": project,
         "confirmedIntake": {
             key: intake[key]

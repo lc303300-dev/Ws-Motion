@@ -40,10 +40,12 @@ nav [aria-pressed=true] { color: var(--accent); background: #233b40; border-colo
 .card-tools .minor svg { width: 14px; height: 14px; }
 .card-tools select { min-width: 0; max-width: 64%; text-overflow: ellipsis; padding: 4px 6px; font-size: 12px; }
 .delete { display: grid; place-items: center; padding: 5px; color: var(--muted); }
-.delete:hover { color: var(--danger); background: #422830; }
+.delete:enabled:hover { color: var(--danger); background: #422830; }
+.delete:disabled { opacity: .45; cursor: not-allowed; pointer-events: auto; }
 @media (max-width: 620px) {
   main { margin-top: 20px; }
   #library { gap: 14px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 205px), 1fr)); }
   .search-box { width: 100%; }
   .project-link strong { font-size: 14px; }
 }
+.confirm-message { white-space: pre-line; max-height: 45vh; overflow: auto; }

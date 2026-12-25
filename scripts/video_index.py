@@ -10,8 +10,6 @@ from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-import av
-
 BASE = Path(__file__).resolve().parents[1] / "tasks" / "_video-index"
 VIDEO = set(".mp4 .mov .m4v .mxf .mkv .webm .avi .mts .m2ts .mpg .mpeg .wmv .ts .flv .3gp .r3d .braw .insv .lrf".split())
 SIDE = {".srt", ".vtt", ".xml", ".cpf"}
@@ -32,7 +30,19 @@ def save(path, value):
 def library(name):
     if not re.fullmatch(r"[\w-]+", name):
         raise ValueError("库名仅用汉字、字母、数字、下划线或连字符")
-    return BASE / name
+    folder = BASE / name
+    pointer = folder / "shared.json"
+    if pointer.is_file():
+        folder = Path(read(pointer)["path"])
+        if not folder.is_absolute() or folder.name != name or not (folder / "manifest.json").is_file():
+            raise ValueError(f"共享库不可用，请检查 {pointer} 和网络连接")
+    return folder
+
+
+def libraries():
+    names = {p.parent.name for pattern in ("*/manifest.json", "*/shared.json")
+             for p in BASE.glob(pattern)}
+    return [library(name) for name in sorted(names)]
 
 
 def stream(container):
@@ -40,6 +50,7 @@ def stream(container):
 
 
 def probe(path):
+    import av
     try:
         with av.open(str(path)) as c:
             v = stream(c)
@@ -68,7 +79,9 @@ def inventory(folder, root, refs):
     counts = Counter()
     def fail(error):
         raise error
-    for parent, _, names in os.walk(root, onerror=fail):
+    for parent, dirs, names in os.walk(root, onerror=fail):
+        if Path(parent) == root and (root / "_视频索引" / "tasks" / "_video-index").is_dir():
+            dirs[:] = [d for d in dirs if d != "_视频索引"]
         for name in names:
             path = Path(parent) / name
             ext = path.suffix.lower()
@@ -118,8 +131,7 @@ def intake(root, name=None, mode="visual", sound_keys=()):
     """Read directory metadata and current notes without decoding or persisting anything."""
     resolved = root.resolve(strict=True)
     if not name:
-        matches = sorted(p.parent.name for p in BASE.glob("*/manifest.json")
-                         if Path(read(p)["root"]) == resolved)
+        matches = [p.name for p in libraries() if Path(read(p / "manifest.json")["root"]) == resolved]
         if len(matches) > 1:
             raise ValueError(f"多个库对应同一目录，用 --name 指定其中一个 {matches}")
         name = matches[0] if matches else re.sub(r"[^\w-]+", "-", resolved.name).strip("-") or "视频素材"
@@ -384,6 +396,7 @@ def audit(folder, data, limit):
 
 
 def frame_at(folder, w, at):
+    import av
     if not w["start"] <= at < w["end"]:
         raise ValueError("抽查时间须在工作段内，使用原片秒数")
     with av.open(w["path"]) as c:
@@ -437,6 +450,7 @@ def lookup(folder, data, action, role, words, fresh=False, need=None):
 
 def packet(folder, w, step, *, audio=False, tolerate_audio_error=False):
     """Decode a complete window and retain timed previews and abrupt changes."""
+    import av
     import subprocess
     import numpy as np
     from PIL import Image, ImageDraw
@@ -556,7 +570,7 @@ def main():
             parser.error("ALL 保留给跨库检索")
         return report(folder, scan(folder, a.root, a.reference))
     if a.action in {"find", "next"}:
-        folders = sorted(p.parent for p in BASE.glob("*/manifest.json")) if (
+        folders = libraries() if (
             a.action == "find" and a.name == "ALL") else [folder]
         if a.offset < 0 or a.limit <= 0:
             parser.error("offset >= 0, limit > 0")

@@ -59,7 +59,14 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(workspace.inspect("projects", query="demo")["total"],1)
         task=self.spec.parent.parent
         atomic_json(task/"02-work/music/demo/job.json",{"id":"music","request":{"prompt":"secret"},"status":"done"})
-        atomic_json(task/"02-work/video-backgrounds.json",{"shots":{"p01":{"status":"needs-credit","minimumCreditCeiling":101}}})
+        atomic_json(task/"02-work/video-backgrounds.json",{"shots":{"p01":{
+            "status":"needs-credit","minimumCreditCeiling":101,"applied":"unchanged",
+            "clearedAutoCamera":True,"transformWarning":"warn","batchBlockedBy":["p02"]}}})
+        bg_row = workspace.inspect("backgrounds",project="demo")["data"][0]
+        self.assertEqual(bg_row["applied"],"unchanged")
+        self.assertTrue(bg_row["clearedAutoCamera"])
+        self.assertEqual(bg_row["transformWarning"],"warn")
+        self.assertEqual(bg_row["batchBlockedBy"],["p02"])
         atomic_json(task/"02-work/blender/work.json",{})
         atomic_json(delivery_for(self.spec)/"after-effects/manifest.json",{})
         for area in ("deliveries","music","backgrounds","blender"):

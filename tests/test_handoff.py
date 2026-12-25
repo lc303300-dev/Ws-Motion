@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from motionforge.handoff import handoff
+from motionforge.handoff import handoff, quick_handoff
 
 
 def write_json(path, value):
@@ -50,6 +50,9 @@ class HandoffTests(unittest.TestCase):
         (task / "00-brief.md").write_text("# 观澜\n\n## 当前接手状态\n加快书写", encoding="utf-8")
 
         context = handoff("Studio 工程名", self.tasks)
+        self.assertIsNone(context["shotPlan"]["path"])
+        write_json(task / "02-work/shot-plan.json", [])
+        self.assertEqual(quick_handoff("active", tasks=self.tasks)["shotPlan"]["path"], "02-work/shot-plan.json")
         self.assertEqual(context["confirmedIntake"]["ratio"], "9:16")
         self.assertEqual(context["recentHistory"], [{"note": "加快书写"}])
         self.assertIn("当前接手状态", context["brief"])

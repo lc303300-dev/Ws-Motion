@@ -76,7 +76,9 @@ def main():
                 )
         print(json.dumps(result, indent=2, ensure_ascii=False))
     except Exception as exc:
-        if out and out.parent.is_dir() and a.action != "check":
+        if out and out.parent.is_dir() and a.action != "check" and not (
+            a.action == "live" and a.live in ("save", "export")
+        ):
             build.log(out, a.action, started, error=str(exc))
         print(f"wsmusic: {exc}", file=sys.stderr)
         return 1
