@@ -37,7 +37,7 @@ class DirectCompiler(Compiler):
 
     def check_bake(self, layer):
         if layer.compId in self.synced_comps:
-            raise ValueError(f"「{layer.name or layer.id}」包含同步摄像机，不能转为 PNG 序列，请使用旧版引擎。")
+            raise ValueError(f"「{layer.name or layer.id}」包含同步摄像机，不能转为烘焙素材，请使用 After Effects 写入。")
 
     def bake(self, layer, comp):
         self.check_bake(layer)
@@ -66,7 +66,7 @@ class DirectCompiler(Compiler):
                            if (track := record.get(name)))
         if entry and entry.get("cameraSync"):
             if unsupported:
-                raise ValueError(f"「{entry['label']}」的遮罩、效果或复杂变换需要旧版引擎才能保留摄像机。")
+                raise ValueError(f"「{entry['label']}」的遮罩、效果或复杂变换需要 After Effects 写入才能保留摄像机。")
             # Retime the enclosing shot, never the rendered plate alone.
             if (layer.timeRemap or layer.loop or layer.playbackRate != 1 or layer.mediaStart or layer.reverseTrim
                     or entry["vdur"] > entry["sourceDuration"] + 1e-7):
@@ -83,7 +83,7 @@ class DirectCompiler(Compiler):
         if entry and (unsupported or entry["t"] in {"text", "vsvg"}
                       or entry.get("rate", 1) == 0):
             if any(child.parent == layer.id for child in comp.layers):
-                raise ValueError(f"「{layer.name or layer.id}」有子图层且使用了直写暂不支持的属性，请使用旧版导出引擎。")
+                raise ValueError(f"「{layer.name or layer.id}」有子图层且使用了直写暂不支持的属性，请使用 After Effects 写入。")
             if (_layer_local_content_is_static(layer) and layer.transform.skew == 0
                     and not any(track.get("loop") or any(len(key) > 2 and isinstance(key[2], dict) and key[2].get("fx")
                                 for key in track.get("k", ()))
@@ -99,7 +99,7 @@ class DirectCompiler(Compiler):
                 return self.bake_static(layer, comp, comp_cid)
             return self.bake(layer, comp)
         if unsupported:
-            raise ValueError(f"「{layer.name or layer.id}」的空对象动画需要旧版导出引擎。")
+            raise ValueError(f"「{layer.name or layer.id}」的空对象动画需要 After Effects 写入。")
         nodes.extend(native_nodes)
         return entry
 
@@ -379,7 +379,7 @@ def write_aep(manifest, compiled, output, progress, before_publish=None):
                 if entry["pngs"] > 1 and entry.get("startF"):
                     layer.start_time = entry["startF"] / fps
             else:
-                raise ValueError(f"「{entry['label']}」需要旧版导出引擎。")
+                raise ValueError(f"「{entry['label']}」需要 After Effects 写入。")
             layer.in_point = round(entry["inF"], 6) / fps
             layer.out_point = round(entry["outF"], 6) / fps
             layer.enabled = entry.get("enabled", True)

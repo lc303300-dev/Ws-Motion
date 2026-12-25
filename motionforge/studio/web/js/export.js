@@ -216,7 +216,7 @@ function renderExportList(items) {
       : item.format.toUpperCase();
     const name = document.createElement("span");
     name.className = "export-name";
-    name.textContent = item.engine === "legacy" ? `${item.name}（旧版）` : item.name;
+    name.textContent = item.engine === "legacy" ? `${item.name}（AE 写入）` : item.name;
     name.title = item.path;
     const details = document.createElement("small");
     const date = new Date(item.mtime * 1000).toLocaleString("zh-CN", { hour12: false });

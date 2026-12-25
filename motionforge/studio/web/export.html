@@ -134,9 +134,9 @@
       </select>
       <label for="export-engine" data-bundle-for="aep" hidden>导出引擎</label>
       <select id="export-engine" data-bundle-for="aep" hidden>
-        <option value="direct">Python 直写</option><option value="legacy">旧版（需要 After Effects）</option>
+        <option value="direct">Python 直写</option><option value="legacy">After Effects 写入</option>
       </select>
-      <p data-bundle-for="aep" class="minor" hidden>直写可能将部分效果和文字转为图片序列。需要更多原生图层时，可选旧版引擎。</p>
+      <p data-bundle-for="aep" class="minor" hidden>Python 直写无需启动 AE，部分复杂效果会烘焙为无损透明素材；需要更多原生可编辑图层时，可选 After Effects 写入（需本机安装 AE）。</p>
       <p class="minor bundle-dest-hint">使用当前页面的「标题」和「导出至」保存位置。</p>
       <div class="confirm-actions">
         <button id="bundle-cancel" class="quiet" type="button">取消</button>
@@ -144,6 +144,6 @@
       </div>
     </form>
   </dialog>
-  <script type="module" src="/static/js/export.js?v=13"></script>
+  <script type="module" src="/static/js/export.js?v=14"></script>
 </body>
 </html>
