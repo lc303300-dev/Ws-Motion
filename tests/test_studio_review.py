@@ -117,7 +117,8 @@ class ReviewTests(unittest.TestCase):
         self.assertIsNone(plain_feedback("普通文字"))
         self.assertIsNone(plain_feedback("https://b23.tv.invalid/video"))
         self.assertIsNone(plain_feedback("Motion 微信反馈 · 示例\nhttps://b23.tv/test"))
-        self.assertEqual(plain_feedback("单条文字", True)["text"], "单条文字")
+        for ordinary in ["单条文字", "这里有[链接]占位符", "安排在2026年12月26日  0:32", "https://example.org"]:
+            self.assertIsNone(plain_feedback(ordinary))
 
     def test_video_with_shares_and_unavailable_files(self):
         path = self.tasks.parent / "xwechat_files/user/temp/RWTemp/test.mp4"

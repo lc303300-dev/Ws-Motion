@@ -215,11 +215,11 @@ def wechat_owner(cb):
         return False
 
 
-def plain_feedback(text, from_wechat=False):
+def plain_feedback(text):
     text = text.replace("\r", "").strip()
     if not text or text.startswith(("Motion 微信反馈 ·", "Motion 审阅意见 ·")):
         return None
-    if (from_wechat or re.match(r"^[^\n]+\n\d{4}年\d{1,2}月\d{1,2}日\s+\d{1,2}:\d{2}\n", text)
+    if (re.match(r"^[^\n]+\n\d{4}年\d{1,2}月\d{1,2}日[ \t]+\d{1,2}:\d{2}(?::\d{2})?\n", text)
             or re.match(r"^\[(视频号|文件|链接|小程序|公众号|视频|文章|小红书|B站|哔哩哔哩|抖音|快手)\]", text)
             or re.search(r"https?://(?:[\w-]+\.)*(?:xiaohongshu\.com|xhslink\.com|bilibili\.com|b23\.tv|"
                          r"weixin\.qq\.com|douyin\.com|kuaishou\.com|weibo\.com|weibo\.cn|v\.qq\.com)(?=[/?#\s]|$)", text, re.I)):
@@ -250,10 +250,9 @@ def wechat_clipboard():
         try:
             kind, fmt = wechat_format(cb)
             if not kind:
-                owner = wechat_owner(cb)
-                drops = cb.GetClipboardData(15) if owner and cb.IsClipboardFormatAvailable(15) else ()
+                drops = cb.GetClipboardData(15) if cb.IsClipboardFormatAvailable(15) and wechat_owner(cb) else ()
                 if not drops:
-                    return plain_feedback(cb.GetClipboardData(13), owner) if cb.IsClipboardFormatAvailable(13) else None
+                    return plain_feedback(cb.GetClipboardData(13)) if cb.IsClipboardFormatAvailable(13) else None
                 entries = [{"file": path} for path in drops]
             else:
                 raw = cb.GetClipboardData(fmt)
@@ -271,9 +270,9 @@ def wechat_clipboard():
         try:
             entries = json.loads(raw.rstrip(b"\0"))
             if entries and isinstance(entries, list):
-                return wechat_messages(entries, drops)
+                return {**wechat_messages(entries, drops), "multiselect": True}
         except (TypeError, ValueError, AttributeError):
             pass
-        return plain_feedback(fallback, True)
+        return plain_feedback(fallback)
     except (pywintypes.error, OSError, ValueError, TypeError, AttributeError) as error:
         raise HTTPException(422, "微信图文读取失败，请重新复制或粘贴聊天截图。") from error

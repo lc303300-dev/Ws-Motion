@@ -62,7 +62,15 @@ function share(text) {
   if (!marker && !host) return null;
   const label = platform || marker?.[1] || "链接";
   const title = text.slice(marker?.[0].length || 0).replace(link || "", "").trim();
-  return { label, title, host, marker: marker?.[0] || "" };
+  return { label, title, host, marker: marker?.[0] || "", platform };
+}
+
+function isChatText(value) {
+  const text = value.replaceAll("\r", "").trim();
+  if (!text || /^Motion (微信反馈|审阅意见) ·/.test(text)) return false;
+  if (/^[^\n]+\n\d{4}年\d{1,2}月\d{1,2}日[ \t]+\d{1,2}:\d{2}(?::\d{2})?\n/.test(text)) return true;
+  const info = share(text);
+  return !!(info?.marker || info?.platform || /^\[(图片|视频|文件)\]/.test(text));
 }
 
 function shareCard(info) {
@@ -306,7 +314,8 @@ export function chatImport({ enabled, pause, read, copy }) {
     try {
       const data = await read();
       if (!enabled()) return;
-      if (!data || (!data.text.trim() && !data.images.length)) {
+      if (!data || !(data.multiselect || data.images.length || data.videos?.length ||
+          data.documents?.length || isChatText(data.text))) {
         return notify("未检测到微信消息，请先在微信中多选复制或截图");
       }
       open();
@@ -322,9 +331,8 @@ export function chatImport({ enabled, pause, read, copy }) {
     if (!enabled() || busy || !event.clipboardData || document.querySelector("dialog[open]:not(#review-chat)")) return;
     const files = Array.from(event.clipboardData.files);
     const text = event.clipboardData.getData("text/plain");
-    const wechat = /\[(图片|视频|文件|链接|视频号|小程序)\]|\d{4}年\d{1,2}月\d{1,2}日\s+\d{1,2}:\d{2}/.test(text);
-    if (!files.length && !wechat && event.target.closest("textarea,input,[contenteditable]")) return;
-    if (!files.length && !text) return;
+    const wechat = isChatText(text);
+    if (!files.length && !wechat) return;
     event.preventDefault();
     const native = wechat || files.some(f => !f.type.startsWith("image/") || /^[a-f0-9]{32}\./i.test(f.name));
     if (!dialog.open) open();

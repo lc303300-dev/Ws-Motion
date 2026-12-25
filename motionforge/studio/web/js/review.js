@@ -1,5 +1,5 @@
 import { confirmDelete } from "./confirm.js";
-import { chatImport, conversation } from "./review-chat.js?v=7";
+import { chatImport, conversation } from "./review-chat.js?v=8";
 
 const $ = id => document.getElementById(id);
 const wantsReview = () => new URLSearchParams(location.search).get("review") === "1";
