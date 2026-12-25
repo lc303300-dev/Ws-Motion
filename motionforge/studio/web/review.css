@@ -113,6 +113,21 @@ body:not(.reviewing) .review-only,
 .mine .wx-bubble::before { left: auto; right: -4px; }
 .wx-photo { display: block; padding: 0; border: none; background: transparent; cursor: zoom-in; }
 .wx-photo img { display: block; max-width: 100%; max-height: 245px; border-radius: 6px; }
+.wx-video { display: block; background: #111; width: min(320px, 100%); max-height: 300px; border-radius: 8px; }
+.wx-content:has(.wx-video) { width: min(320px, 78%); }
+.wx-share { display: grid; gap: 6px; max-width: 300px; }
+.wx-share strong { font-size: 13px; }
+.wx-share small { border-top: 1px solid #8885; padding-top: 6px; opacity: .8; }
+.wx-content:has(.wx-document) { width: min(380px, 78%); }
+.wx-document { background: #343434; padding: 10px 12px; border-radius: 8px; }
+.wx-document summary { cursor: pointer; overflow-wrap: anywhere; }
+.wx-document small { display: block; color: #bcbcbc; margin-top: 4px; }
+.wx-document[open] summary { border-bottom: 1px solid #555; padding-bottom: 8px; }
+.wx-doc-body { margin-top: 8px; }
+.wx-doc-body pre { font: inherit; white-space: pre-wrap; max-height: 230px; overflow: auto; margin: 0; }
+.wx-doc-body .wx-photo img { width: 100%; object-fit: contain; }
+.wx-doc-pages { display: flex; align-items: center; justify-content: space-between; margin-top: 8px; font-size: 12px; }
+.wx-doc-pages button { padding: 4px 6px; }
 .wx-content:has(.wx-edit) { width: 78%; }
 .wx-edit { width: 100%; }
 #chat-photo { padding: 0; border: none; background: transparent; }

@@ -1414,6 +1414,27 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
         review.review_path(workspace(project).store.path, tasks, project)
         return review_images.clipboard_files(tasks, images)
 
+    @app.get("/api/review/video/{ticket}")
+    def preview_chat_video(ticket: str):
+        path = review_images.ticket_source(ticket, review_images.VIDEO_TYPES)
+        return FileResponse(path, media_type="video/webm" if path.suffix.lower() == ".webm" else "video/mp4",
+                            headers={"X-Content-Type-Options": "nosniff", "Cross-Origin-Resource-Policy": "same-origin"})
+
+    @app.post("/api/review/videos")
+    def copy_chat_videos(project: str, tickets: list[str]):
+        review.review_path(workspace(project).store.path, tasks, project)
+        return review_images.clipboard_attachments(tasks, tickets, review_images.VIDEO_TYPES)
+
+    @app.get("/api/review/document/{ticket}")
+    def preview_chat_document(ticket: str, page: int = 1):
+        from motionforge.studio.review_documents import preview
+        return preview(review_images.ticket_source(ticket, review_images.DOCUMENT_TYPES), page)
+
+    @app.post("/api/review/documents")
+    def copy_chat_documents(project: str, tickets: list[str]):
+        review.review_path(workspace(project).store.path, tasks, project)
+        return review_images.clipboard_attachments(tasks, tickets, review_images.DOCUMENT_TYPES)
+
     @app.get("/api/review/image")
     def review_image(project: str, name: str):
         sheet = review.review_path(workspace(project).store.path, tasks, project)

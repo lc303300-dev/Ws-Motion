@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from zipfile import ZipFile
 from unittest.mock import Mock, patch
 
 from fastapi import HTTPException
@@ -11,7 +12,7 @@ from pydantic import ValidationError
 
 from motionforge.io import atomic_json
 from motionforge.studio import review, server
-from motionforge.studio.review_images import wechat_format, wechat_messages
+from motionforge.studio.review_images import plain_feedback, wechat_format, wechat_messages
 from motionforge.versions import create_version
 
 
@@ -108,14 +109,92 @@ class ReviewTests(unittest.TestCase):
                 probe(req, "demo")
             check.assert_called_once()
 
+    def test_text_only_feedback_and_shares(self):
+        for text in ["甲\r\n2026年12月26日  0:32\r\n修改字幕", "[链接]", "[视频号] 标题",
+                     "分享 https://xhslink.com/a/1", "https://www.xiaohongshu.com/discovery/item/test",
+                     "https://b23.tv/test", "https://www.bilibili.com/video/test"]:
+            self.assertEqual(plain_feedback(text)["text"], text.replace("\r", ""))
+        self.assertIsNone(plain_feedback("普通文字"))
+        self.assertIsNone(plain_feedback("https://b23.tv.invalid/video"))
+        self.assertIsNone(plain_feedback("Motion 微信反馈 · 示例\nhttps://b23.tv/test"))
+        self.assertEqual(plain_feedback("单条文字", True)["text"], "单条文字")
+
+    def test_video_with_shares_and_unavailable_files(self):
+        path = self.tasks.parent / "xwechat_files/user/temp/RWTemp/test.mp4"
+        path.parent.mkdir(parents=True)
+        raw = b"\0\0\0\x18ftypisom" + bytes(32)
+        path.write_bytes(raw)
+        prefix = "甲\n2026年12月26日  0:27\n"
+        items = [{"text": prefix + "[视频] 微信视频.mp4", "file": str(path)}]
+        items.extend({"text": prefix + value} for value in [
+            "[链接] 标题 https://www.xiaohongshu.com/test", "[视频号] 作品", "[链接]", "调整细节"])
+        data = wechat_messages(items, [str(path)])
+        ticket, = data["videos"]
+        self.assertEqual(data["text"].count(prefix), 5)
+        self.assertIn("[视频 1]", data["text"])
+        self.assertNotIn(str(path), str(data))
+        self.assertEqual(self.routes["preview_chat_video"](ticket).path, path)
+        copy = self.routes["copy_chat_videos"]
+        self.assertEqual(copy("demo", []), [])
+        with self.assertRaises(HTTPException):
+            copy("demo", [str(path)])
+        saved, = copy("demo", [ticket])
+        path.unlink()
+        self.assertEqual(Path(saved).read_bytes(), raw)
+        self.assertFalse(self.path.exists())
+        with self.assertRaises(HTTPException):
+            self.routes["preview_chat_video"](ticket)
+        result = wechat_messages(items, [str(path)])
+        self.assertIn("视频未附带", result["text"])
+        self.assertIn("调整细节", result["text"])
+
+    def test_document_previews_and_originals(self):
+        import pymupdf
+        root = self.tasks.parent / "xwechat_files/user/temp/RWTemp"
+        root.mkdir(parents=True)
+        pdf = root / "样稿.pdf"
+        with pymupdf.open() as doc:
+            doc.new_page()
+            doc.new_page()
+            doc.save(pdf)
+        parts = {
+            "docx": ("word/document.xml", "<p><r><t>正文</t></r></p>"),
+            "pptx": ("ppt/slides/slide1.xml", "<p><r><t>标题</t></r></p>"),
+            "xlsx": ("xl/worksheets/sheet1.xml", '<row><c t="inlineStr"><is><t>表格</t></is></c></row>'),
+        }
+        files = [pdf]
+        for ext, (name, content) in parts.items():
+            path = root / ("附件." + ext)
+            with ZipFile(path, "w") as archive:
+                archive.writestr(name, '<doc xmlns="urn:test">' + content + '</doc>')
+            files.append(path)
+        messages = [{"text": "甲\n2026年12月26日  0:27\n[文件] " + f.name, "file": str(f)} for f in files]
+        data = wechat_messages(messages, list(map(str, files)))
+        tickets = [d["ticket"] for d in data["documents"]]
+        self.assertEqual(len(tickets), 4)
+        self.assertIn("[文档 4]", data["text"])
+        preview = self.routes["preview_chat_document"]
+        self.assertEqual(preview(tickets[0], 2)["pages"], 2)
+        with self.assertRaises(HTTPException):
+            preview(tickets[0], 3)
+        self.assertEqual([preview(t)["text"] for t in tickets[1:]], ["正文", "标题", "表格"])
+        with self.assertRaises(HTTPException):
+            self.routes["preview_chat_video"](tickets[0])
+        copied = self.routes["copy_chat_documents"]("demo", [tickets[1]])
+        self.assertEqual(len(copied), 1)
+        self.assertEqual(Path(copied[0]).read_bytes(), files[1].read_bytes())
+        self.assertFalse(self.path.exists())
+
     def test_chat_attachments(self):
         tmp = self.tasks.parent / "xwechat_files/user/temp/RWTemp/image.jpg"
         tmp.parent.mkdir(parents=True)
         Image.new("RGB", (3, 4)).save(tmp)
         raw = tmp.read_bytes()
         messages = [{"text": "甲\n[图片] a.dat", "file": str(tmp)}, {"text": "甲\n这里多停一会"}]
-        with self.assertRaises(HTTPException):
-            wechat_messages(messages, [])
+        missing = wechat_messages(messages, [])
+        self.assertIn("未附带", missing["text"])
+        self.assertIn("这里多停一会", missing["text"])
+        self.assertFalse(missing["images"])
         data = wechat_messages(messages, [str(tmp)])
         self.assertEqual(data["text"], "甲\n[图 1]\n\n甲\n这里多停一会")
         tmp.unlink()

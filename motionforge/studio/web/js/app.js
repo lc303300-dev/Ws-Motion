@@ -1,5 +1,5 @@
 import { ViewportSocket, api, projectId } from "./ws.js?v=10";
-import { reviewMode } from "./review.js?v=6";
+import { reviewMode } from "./review.js?v=8";
 import { Gizmo, inverseVector } from "./gizmo.js?v=2";
 import { alignDelta, canMove, canvasBox, references } from "./alignment.js";
 import { Timeline } from "./timeline.js?v=25";

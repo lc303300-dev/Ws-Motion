@@ -6,6 +6,9 @@ import io
 import json
 import os
 import re
+import shutil
+import threading
+import time
 from pathlib import Path
 from uuid import uuid4
 
@@ -15,6 +18,72 @@ from PIL import Image
 
 LIMIT = 24 * 1024 * 1024
 TYPES = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp"}
+VIDEO_TYPES = {".mp4", ".mov", ".m4v", ".webm"}
+DOCUMENT_TYPES = {".pdf", ".docx", ".xlsx", ".pptx", ".doc", ".xls", ".ppt", ".txt", ".md", ".csv", ".rtf"}
+_tickets = {}
+_lock = threading.Lock()
+
+
+def video_ticket(path):
+    """Keep paths server-side. Only explicitly selected videos are cached."""
+    stat = path.stat()
+    if not 0 < stat.st_size <= 512 * 1024 ** 2:
+        raise ValueError("video size")
+    with path.open("rb") as stream:
+        header = stream.read(12)
+    if not (header[4:8] == b"ftyp" if path.suffix.lower() != ".webm" else header.startswith(b"\x1aE\xdf\xa3")):
+        raise ValueError("video format")
+    return issue_ticket(path, stat)
+
+
+def issue_ticket(path, stat):
+    ticket = uuid4().hex
+    with _lock:
+        while len(_tickets) >= 128:
+            _tickets.pop(next(iter(_tickets)))
+        _tickets[ticket] = (path, stat.st_size, stat.st_mtime_ns, time.monotonic())
+    return ticket
+
+
+def ticket_source(ticket, allowed):
+    with _lock:
+        entry = _tickets.get(ticket)
+    if entry:
+        path, size, stamp, created = entry
+        try:
+            stat = path.stat()
+            if (path.suffix.lower() in allowed and time.monotonic() - created < 3600 and path.resolve() == path
+                    and (size, stamp) == (stat.st_size, stat.st_mtime_ns)):
+                return path
+        except OSError:
+            pass
+    raise HTTPException(410, "微信附件已过期或文件已变动，请重新复制。")
+
+
+def clipboard_attachments(tasks, tickets, allowed):
+    folder = tasks / "_cache" / "wechat"
+    if folder.resolve() != folder or len(tickets) > 20:
+        raise HTTPException(422, "无效缓存目录或附件数量超过 20 条。")
+    sources = [ticket_source(ticket, allowed) for ticket in tickets]
+    files = []
+    try:
+        for source in sources:
+            folder.mkdir(parents=True, exist_ok=True)
+            tmp = folder / f"{uuid4().hex}.tmp"
+            try:
+                shutil.copyfile(source, tmp)
+                with tmp.open("rb") as stream:
+                    digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                path = folder / (digest + source.suffix.lower())
+                if path.resolve() != path:
+                    raise HTTPException(403, "无效的附件缓存路径。")
+                tmp.replace(path)
+                files.append(path.as_posix())
+            finally:
+                tmp.unlink(missing_ok=True)
+    except OSError as error:
+        raise HTTPException(503, "微信附件缓存失败，请检查源文件和磁盘空间。") from error
+    return files
 
 
 def unpack(images):
@@ -76,27 +145,86 @@ def save_images(sheet, images, created):
 
 
 def wechat_messages(messages, drops):
-    lines, images = [], []
+    lines, images, videos, documents = [], [], [], []
     total = 0
     for item in messages:
-        text = item.get("text", "")
-        if "file" in item:
+        text = item.get("text", "").replace("\r", "")
+        if item.get("file"):
+            prefix = text.rpartition("\n")[0]
             source = Path(item["file"])
-            if (str(source) not in drops or not source.is_absolute() or source.drive.startswith("\\\\")
-                    or "RWTemp" not in source.parts or "xwechat_files" not in source.parts
-                    or source.resolve() != source or source.suffix.lower()[1:] not in TYPES.values()):
-                raise HTTPException(422, "微信附件不可用或不是图片，请重新复制图文或直接粘贴截图。")
-            total += source.stat().st_size
-            if total > LIMIT or len(images) >= 20:
-                raise HTTPException(413, "请分批复制，每次最多 20 张、合计 24 MB。")
-            encoded = base64.b64encode(source.read_bytes()).decode("ascii")
-            mime = "jpeg" if source.suffix.lower() == ".jpg" else source.suffix[1:].lower()
-            images.append(f"data:image/{mime};base64,{encoded}")
-            text = text.rpartition("\n")[0] + f"\n[图 {len(images)}]"
-        elif "[图片]" in text:
-            raise HTTPException(422, "微信只提供了图片占位符，请重新复制或粘贴截图。")
+            try:
+                if (str(source) not in drops or not source.is_absolute() or source.drive.startswith("\\\\")
+                        or "RWTemp" not in source.parts or "xwechat_files" not in source.parts
+                        or source.resolve() != source):
+                    raise ValueError
+                ext = source.suffix.lower()
+                if ext in DOCUMENT_TYPES:
+                    stat = source.stat()
+                    if not 0 < stat.st_size <= 128 * 1024 ** 2:
+                        raise ValueError
+                    name = text.split("\n")[-1].removeprefix("[文件]").strip()
+                    if not name.lower().endswith(ext):
+                        name = source.name
+                    documents.append({"ticket": issue_ticket(source, stat), "name": Path(name).name,
+                                      "size": stat.st_size, "type": ext[1:]})
+                    text = f"{prefix}\n[文档 {len(documents)}]"
+                elif ext in VIDEO_TYPES:
+                    videos.append(video_ticket(source))
+                    text = f"{prefix}\n[视频 {len(videos)}]"
+                elif ext[1:] in (*TYPES.values(), "jpeg"):
+                    size = source.stat().st_size
+                    if total + size > LIMIT or len(images) >= 20:
+                        raise ValueError
+                    total += size
+                    encoded = base64.b64encode(source.read_bytes()).decode("ascii")
+                    mime = "jpeg" if ext == ".jpg" else ext[1:]
+                    images.append(f"data:image/{mime};base64,{encoded}")
+                    text = f"{prefix}\n[图 {len(images)}]"
+                else:
+                    raise ValueError
+            except (OSError, ValueError):
+                label = "视频" if source.suffix.lower() in VIDEO_TYPES else "附件"
+                text = f"{prefix}\n[{label}未附带，请重新复制或补发]"
+        else:
+            text = re.sub(r"(?m)^\[(图片|视频|文件)\].*$", r"[\1未附带，请重新复制或补发]", text)
         lines.append(text.strip())
-    return {"text": "\n\n".join(lines), "images": images}
+    result = {"text": "\n\n".join(lines), "images": images}
+    if documents:
+        result["documents"] = documents
+    if videos:
+        result["videos"] = videos
+    return result
+
+
+def wechat_owner(cb):
+    import win32api
+    import win32process
+    import pywintypes
+
+    try:
+        hwnd = cb.GetClipboardOwner()
+        if not hwnd:
+            return False
+        pid = win32process.GetWindowThreadProcessId(hwnd)[1]
+        handle = win32api.OpenProcess(0x0410, False, pid)
+        try:
+            return Path(win32process.GetModuleFileNameEx(handle, 0)).name.lower() in {"weixin.exe", "wechat.exe"}
+        finally:
+            handle.Close()
+    except pywintypes.error:
+        return False
+
+
+def plain_feedback(text, from_wechat=False):
+    text = text.replace("\r", "").strip()
+    if not text or text.startswith(("Motion 微信反馈 ·", "Motion 审阅意见 ·")):
+        return None
+    if (from_wechat or re.match(r"^[^\n]+\n\d{4}年\d{1,2}月\d{1,2}日\s+\d{1,2}:\d{2}\n", text)
+            or re.match(r"^\[(视频号|文件|链接|小程序|公众号|视频|文章|小红书|B站|哔哩哔哩|抖音|快手)\]", text)
+            or re.search(r"https?://(?:[\w-]+\.)*(?:xiaohongshu\.com|xhslink\.com|bilibili\.com|b23\.tv|"
+                         r"weixin\.qq\.com|douyin\.com|kuaishou\.com|weibo\.com|weibo\.cn|v\.qq\.com)(?=[/?#\s]|$)", text, re.I)):
+        return wechat_messages([{"text": text}], ())
+    return None
 
 
 def wechat_format(cb):
@@ -122,16 +250,30 @@ def wechat_clipboard():
         try:
             kind, fmt = wechat_format(cb)
             if not kind:
-                return None
-            raw = cb.GetClipboardData(fmt)
+                owner = wechat_owner(cb)
+                drops = cb.GetClipboardData(15) if owner and cb.IsClipboardFormatAvailable(15) else ()
+                if not drops:
+                    return plain_feedback(cb.GetClipboardData(13), owner) if cb.IsClipboardFormatAvailable(13) else None
+                entries = [{"file": path} for path in drops]
+            else:
+                raw = cb.GetClipboardData(fmt)
             if kind == "screenshot":
                 if len(raw) > LIMIT:
                     raise HTTPException(413, "截图超过 24 MB，请缩小后再粘贴。")
                 return {"text": "[图 1]", "images": [
                     "data:image/png;base64," + base64.b64encode(raw).decode("ascii")]}
+            fallback = cb.GetClipboardData(13) if cb.IsClipboardFormatAvailable(13) else ""
             drops = cb.GetClipboardData(15) if cb.IsClipboardFormatAvailable(15) else ()
         finally:
             cb.CloseClipboard()
-        return wechat_messages(json.loads(raw.rstrip(b"\0")), drops)
+        if not kind:
+            return wechat_messages(entries, drops)
+        try:
+            entries = json.loads(raw.rstrip(b"\0"))
+            if entries and isinstance(entries, list):
+                return wechat_messages(entries, drops)
+        except (TypeError, ValueError, AttributeError):
+            pass
+        return plain_feedback(fallback, True)
     except (pywintypes.error, OSError, ValueError, TypeError, AttributeError) as error:
         raise HTTPException(422, "微信图文读取失败，请重新复制或粘贴聊天截图。") from error

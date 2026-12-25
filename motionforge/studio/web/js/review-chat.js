@@ -10,12 +10,22 @@ function node(tag, cls, text = "") {
   return el;
 }
 
-function messages(text, urls) {
+function messages(text, urls, videos = [], documents = []) {
   const rows = [], used = new Set();
   const header = /^([^\n]+)\n(\d{4}年\d{1,2}月\d{1,2}日\s+\d{1,2}:\d{2}(?::\d{2})?)\n/;
   for (const block of text.replaceAll("\r", "").split(/\n\n(?=[^\n]+\n\d{4}年\d{1,2}月\d{1,2}日\s+\d{1,2}:\d{2})/)) {
     const [, name = "", time = ""] = header.exec(block) || [];
-    for (const part of block.replace(header, "").split(/(\[图 \d+\])/)) {
+    for (const part of block.replace(header, "").split(/(\[(?:图|视频|文档) \d+\])/)) {
+      const doc = documents[Number(/^\[文档 (\d+)\]$/.exec(part)?.[1]) - 1];
+      if (doc) {
+        rows.push({ name, time, doc });
+        continue;
+      }
+      const ticket = videos[Number(/^\[视频 (\d+)\]$/.exec(part)?.[1]) - 1];
+      if (ticket) {
+        rows.push({ name, time, ticket });
+        continue;
+      }
       const index = Number(/^\[图 (\d+)\]$/.exec(part)?.[1]) - 1;
       if (urls[index]) {
         used.add(index);
@@ -25,6 +35,91 @@ function messages(text, urls) {
   }
   urls.forEach((url, i) => { if (!used.has(i)) rows.push({ url }); });
   return rows;
+}
+
+const platforms = [
+  ["小红书", "xiaohongshu.com", "xhslink.com"],
+  ["哔哩哔哩", "bilibili.com", "b23.tv"],
+  ["视频号", "channels.weixin.qq.com"],
+  ["公众号", "mp.weixin.qq.com"],
+  ["抖音", "douyin.com"], ["快手", "kuaishou.com"],
+  ["微博", "weibo.com", "weibo.cn"], ["腾讯视频", "v.qq.com"],
+];
+
+function share(text) {
+  const marker = /^\[(链接|小程序|视频号|公众号|文章|小红书|哔哩哔哩|B站|抖音|快手)\]/.exec(text);
+  const link = text.match(/https?:\/\/[^\s<>]+/i)?.[0].replace(/[，。！？；）】]+$/, "");
+  let host = "", platform;
+  if (link) {
+    try {
+      const url = new URL(link);
+      host = url.hostname;
+      platform = platforms.find(([, ...domains]) =>
+        domains.some(d => host === d || host.endsWith("." + d)))?.[0];
+      if (host === "weixin.qq.com" && url.pathname.startsWith("/sph/")) platform = "视频号";
+    } catch { /* Keep malformed share text intact. */ }
+  }
+  if (!marker && !host) return null;
+  const label = platform || marker?.[1] || "链接";
+  const title = text.slice(marker?.[0].length || 0).replace(link || "", "").trim();
+  return { label, title, host, marker: marker?.[0] || "" };
+}
+
+function shareCard(info) {
+  const card = node("div", "wx-bubble wx-share");
+  card.append(node("strong", "", info.label));
+  if (info.title) card.append(node("div", "", info.title));
+  card.append(node("small", "", info.host || "微信未附网址，请补发链接"));
+  return card;
+}
+
+function documentCard(doc) {
+  const card = node("details", "wx-document"), summary = node("summary", "");
+  const size = doc.size >= 1048576 ? (doc.size / 1048576).toFixed(1) + " MB" : Math.ceil(doc.size / 1024) + " KB";
+  const previewable = !["doc", "xls", "ppt", "rtf"].includes(doc.type);
+  summary.append(node("strong", "", doc.name), node("small", "", doc.type.toUpperCase() + " · " + size +
+    (previewable ? " · 点击预览" : " · 仅传原件")));
+  card.append(summary);
+  if (!previewable) return card;
+  const body = node("div", "wx-doc-body"), controls = node("div", "wx-doc-pages");
+  const prev = node("button", "", "上一页"), next = node("button", "", "下一页"), label = node("span", "");
+  controls.append(prev, label, next);
+  controls.hidden = true;
+  card.append(body, controls);
+  let current = 0, pending = false;
+  async function load(page) {
+    if (pending) return;
+    pending = prev.disabled = next.disabled = true;
+    body.textContent = "正在读取…";
+    try {
+      const response = await fetch("/api/review/document/" + encodeURIComponent(doc.ticket) + "?page=" + page);
+      const data = await response.json();
+      if (!response.ok) throw Error(data.detail);
+      current = page;
+      body.replaceChildren(data.image ? picture(data.image) : node("pre", "", data.text));
+      controls.hidden = !(data.pages > 1);
+      label.textContent = page + " / " + data.pages;
+      prev.disabled = page === 1;
+      next.disabled = page >= data.pages;
+    } catch (error) {
+      current = 0;
+      controls.hidden = true;
+      body.textContent = error.message;
+    } finally { pending = false; }
+  }
+  card.ontoggle = () => { if (card.open && !current) void load(1); };
+  prev.onclick = () => load(current - 1);
+  next.onclick = () => load(current + 1);
+  return card;
+}
+
+function videoPlayer(ticket) {
+  const video = node("video", "wx-video");
+  video.controls = video.playsInline = true;
+  video.preload = "metadata";
+  video.src = "/api/review/video/" + encodeURIComponent(ticket);
+  video.onerror = () => video.replaceWith(node("div", "wx-bubble", "视频无法预览，请检查文件或重新复制"));
+  return video;
 }
 
 function picture(url) {
@@ -69,7 +164,9 @@ function thread(rows, update, editing = false) {
     }
     const content = node("div", "wx-content");
     if (name) content.append(node("div", "wx-name", name));
-    if (url) content.append(picture(url));
+    if (row.doc) content.append(documentCard(row.doc));
+    else if (row.ticket) content.append(videoPlayer(row.ticket));
+    else if (url) content.append(picture(url));
     else if (editing) {
       const input = node("textarea", "wx-edit");
       input.value = row.text;
@@ -77,7 +174,10 @@ function thread(rows, update, editing = false) {
       input.setAttribute("aria-label", "编辑" + (name || "") + "消息");
       input.oninput = () => { row.text = input.value; update(); };
       content.append(input);
-    } else content.append(node("div", "wx-bubble", row.text));
+    } else {
+      const info = share(row.text);
+      content.append(info ? shareCard(info) : node("div", "wx-bubble", row.text));
+    }
     msg.append(content);
     line.append(msg);
     group.append(line);
@@ -106,26 +206,35 @@ export function chatImport({ enabled, pause, read, copy }) {
   let rows = [], busy = false, editing = false;
 
   function selected() {
-    const images = [], parts = [];
+    const images = [], videos = [], documents = [], parts = [];
     for (const row of rows) {
-      if (row.skip || (!row.url && !row.text.trim())) continue;
+      if (row.skip || (!row.url && !row.ticket && !row.doc && !row.text.trim())) continue;
       const prefix = row.name ? row.name + "\n" + row.time + "\n" : "";
-      parts.push(prefix + (row.url ? "[图 " + images.push(row.url) + "]" : row.text.trim()));
+      if (row.doc) parts.push(prefix + "[文档 " + documents.push(row.doc.ticket) + "] " + row.doc.name);
+      else if (row.ticket) parts.push(prefix + "[视频 " + videos.push(row.ticket) + "]");
+      else if (row.url) parts.push(prefix + "[图 " + images.push(row.url) + "]");
+      else {
+        const text = row.text.trim(), info = share(text);
+        const label = info ? "[" + info.label + (info.host ? "" : " · 未附网址") + "] " : "";
+        parts.push(prefix + label + (info ? text.slice(info.marker.length).trim() : text));
+      }
     }
     if (field.value.trim()) parts.push(field.value.trim());
-    return { text: parts.join("\n\n"), images, count: parts.length };
+    return { text: parts.join("\n\n"), images, videos, documents, count: parts.length };
   }
 
   function update(loading = false, message = "") {
     busy = loading;
     field.readOnly = close.disabled = self.disabled = edit.disabled = busy;
     stream.inert = busy;
-    const { text, images, count } = selected();
+    const { text, images, videos, documents, count } = selected();
     const problem = text.length > 10000 ? "文字超过一万字，请删减。" :
       text.includes("[图片]") ? "图片缺失，请取消勾选占位消息并补粘截图。" : "";
     send.disabled = busy || !!problem || !count;
     status.textContent = message || problem || (rows.length ?
-      "已选 " + count + " 条 · " + images.length + " 张图片 · 不加入审阅列表" : "按 Ctrl+V 粘贴聊天记录或截图");
+      "已选 " + count + " 条" + (images.length ? " · " + images.length + " 张图片" : "") +
+      (videos.length ? " · " + videos.length + " 个视频" : "") +
+      (documents.length ? " · " + documents.length + " 份文档" : "") + " · 不加入审阅列表" : "按 Ctrl+V 粘贴聊天记录或截图");
   }
 
   function preview() {
@@ -164,7 +273,7 @@ export function chatImport({ enabled, pause, read, copy }) {
     update(true, "正在读取图文…");
     try {
       const data = native ? await read() : null;
-      if (data) rows.push(...messages(data.text, data.images));
+      if (data) rows.push(...messages(data.text, data.images, data.videos, data.documents));
       else {
         if (files.some(f => !/^image\/(jpeg|png|webp)$/.test(f.type)))
           throw Error("仅支持 JPG、PNG、WebP，请粘贴截图。");
@@ -201,7 +310,7 @@ export function chatImport({ enabled, pause, read, copy }) {
         return notify("未检测到微信消息，请先在微信中多选复制或截图");
       }
       open();
-      rows = messages(data.text, data.images);
+      rows = messages(data.text, data.images, data.videos, data.documents);
       preview();
     } catch (e) {
       if (enabled()) notify(e.message);
@@ -213,11 +322,11 @@ export function chatImport({ enabled, pause, read, copy }) {
     if (!enabled() || busy || !event.clipboardData || document.querySelector("dialog[open]:not(#review-chat)")) return;
     const files = Array.from(event.clipboardData.files);
     const text = event.clipboardData.getData("text/plain");
-    const wechat = /\[图片\]|\d{4}年\d{1,2}月\d{1,2}日 \d{1,2}:\d{2}/.test(text);
+    const wechat = /\[(图片|视频|文件|链接|视频号|小程序)\]|\d{4}年\d{1,2}月\d{1,2}日\s+\d{1,2}:\d{2}/.test(text);
     if (!files.length && !wechat && event.target.closest("textarea,input,[contenteditable]")) return;
     if (!files.length && !text) return;
     event.preventDefault();
-    const native = (wechat || files.some(f => /^[a-f0-9]{32}\./i.test(f.name)));
+    const native = wechat || files.some(f => !f.type.startsWith("image/") || /^[a-f0-9]{32}\./i.test(f.name));
     if (!dialog.open) open();
     void paste(text, files, native);
   });
