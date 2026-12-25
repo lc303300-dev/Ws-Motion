@@ -35,7 +35,7 @@ function status(text, error = false) {
   $("notice").dataset.error = String(error);
 }
 function savedExportOptions(format) {
-  if (["jianying","premiere"].includes(format)) return { resolution: "native" };
+  if (["jianying","premiere","bundle_full","bundle_light"].includes(format)) return { resolution: "native" };
   const saved = exportPreferences[format] || {};
   const resolution = Array.from($("resolution").options).some(option => option.value === saved.resolution)
     ? saved.resolution : "native";
@@ -57,9 +57,15 @@ function loadExportOptions() {
   const format = exportFormat.value;
   const options = savedExportOptions(format);
   const bitrate = $("export-bitrate"), engine = $("export-engine");
-  const draft = ["jianying","premiere"].includes(format);
-  $("export-options-title").textContent = format==="jianying" ? "剪映工程" : `${format.toUpperCase()} 导出设置`;
-  $("export").textContent = format==="jianying" ? "打包剪映工程" : "开始导出";
+  const draft = ["jianying","premiere","bundle_full","bundle_light"].includes(format);
+  $("export-options-title").textContent = format === "jianying" ? "剪映工程"
+    : format === "bundle_full" ? "全量工程包"
+    : format === "bundle_light" ? "轻量工程包"
+    : `${format.toUpperCase()} 导出设置`;
+  $("export").textContent = format === "jianying" ? "打包剪映工程"
+    : format === "bundle_full" ? "打包全量工程"
+    : format === "bundle_light" ? "打包轻量工程"
+    : "开始导出";
   for (const id of ["resolution", "export-fps"]) {
     $(id).hidden = document.querySelector(`label[for="${id}"]`).hidden = draft;
   }
@@ -121,7 +127,10 @@ function renderExportList(items) {
     row.className = "export-item";
     const badge = document.createElement("span");
     badge.className = "export-badge";
-    badge.textContent = item.format === "jianying" ? "剪映" : item.format.toUpperCase();
+    badge.textContent = item.format === "jianying" ? "剪映"
+      : item.format === "bundle_full" ? "全量包"
+      : item.format === "bundle_light" ? "轻量包"
+      : item.format.toUpperCase();
     const name = document.createElement("span");
     name.className = "export-name";
     name.textContent = item.engine === "legacy" ? `${item.name}（旧版）` : item.name;
@@ -225,7 +234,8 @@ function showExportJob(info) {
       return false;
     }
     const baked = info.render?.bakedLayers?.length;
-    const result = info.verification?.kind === "draft" ? `剪映包已校验 · ${info.render.shots} 镜 · ` : info.verification?.kind === "xml" ? "Pr XML 结构已校验 · " : info.verification?.kind === "structure"
+    const result = info.verification?.kind === "bundle" ? `工程包已校验 · ${info.render.specs?.length || 1} 版本 · `
+      : info.verification?.kind === "draft" ? `剪映包已校验 · ${info.render.shots} 镜 · ` : info.verification?.kind === "xml" ? "Pr XML 结构已校验 · " : info.verification?.kind === "structure"
       ? (baked ? `AEP 已导出 · ${baked} 个图层已转换为 PNG 序列 · ` : "AEP 已导出 · 结构校验通过 · ")
       : info.status === "done" ? "质检通过 · " : "质检发现差异 · ";
     const notice = info.warning && info.render?.aep ? `AE 工程已导出 · 对帧未通过 · ${info.warning} · `
@@ -245,6 +255,10 @@ function showExportJob(info) {
     : info.format === "jianying" && phase === "rendering" && !info.total ? "正在准备镜头…"
     : info.format === "jianying" && phase === "rendering" ? `正在打包原片 · ${percent}%`
     : info.format === "jianying" && phase === "finalizing" ? "正在打包剪映工程…"
+    : ["bundle_full","bundle_light"].includes(info.format) && phase === "rendering" && !info.total ? "正在收集工程依赖…"
+    : ["bundle_full","bundle_light"].includes(info.format) && phase === "rendering" ? `正在打包工程素材 · ${percent}%`
+    : ["bundle_full","bundle_light"].includes(info.format) && phase === "finalizing" ? "正在写入工程清单…"
+    : ["bundle_full","bundle_light"].includes(info.format) && phase === "verifying" ? `正在校验工程包 · ${percent}%`
     : `${exportLabels[phase] || phase} · ${percent}%`;
   if (exportMessage.textContent !== message) exportMessage.textContent = message;
   exportProgress.hidden = false;

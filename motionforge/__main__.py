@@ -37,6 +37,56 @@ def report(value, destination=None, *, display=None):
         print(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
 
 
+def pack_command(args):
+    from motionforge.export.bundle import pack_bundle
+    from motionforge.studio.export_destination import export_name, next_output
+    path = spec_path(args.project)
+    project = load_project(path)
+    if args.all_versions:
+        all_versions = True
+    elif args.single_version:
+        all_versions = False
+    else:
+        all_versions = path.name == "spec.json"
+    if args.output:
+        output = args.output.resolve()
+    else:
+        deliver = delivery_for(path)
+        deliver.mkdir(parents=True, exist_ok=True)
+        suffix_label = "全量工程包" if args.mode == "full" else "轻量工程包"
+        base_name = f"{export_name(project.meta.title)}-{suffix_label}"
+        output = next_output(deliver, base_name, ".zip")
+    report(pack_bundle(
+        path,
+        output,
+        mode=args.mode,
+        all_versions=all_versions,
+        include_refs=args.include_refs,
+    ))
+    return 0
+
+
+def unpack_command(args):
+    from motionforge.export.bundle import unpack_bundle
+    report(unpack_bundle(
+        args.bundle,
+        dest_root=args.dest,
+        name=args.name,
+        relink_root=args.relink,
+    ))
+    return 0
+
+
+def relink_command(args):
+    from motionforge.export.bundle import relink_project
+    report(relink_project(
+        args.project,
+        args.source_root,
+        manifest_path=args.manifest,
+    ))
+    return 0
+
+
 def render_three_command(args):
     from motionforge.export.three import render_script
     report(render_script(args))
@@ -50,7 +100,13 @@ def render_command(args):
     if warnings:
         from motionforge.agent_output import brief, compact
         print(compact(brief({"fontWarnings": warnings})), file=sys.stderr)
-    output = args.output or (delivery_for(path) / f"motion.{args.format or 'mp4'}")
+    if args.output:
+        output = args.output
+    else:
+        from motionforge.studio.export_destination import export_name, next_output
+        deliver = delivery_for(path)
+        deliver.mkdir(parents=True, exist_ok=True)
+        output = next_output(deliver, export_name(project.meta.title), f".{args.format or 'mp4'}")
     if args.format and output.suffix.lower() != f".{args.format}":
         raise ValueError("output extension does not match --format")
     report(render_project(project, path.parent, output, bitrate_mbps=args.bitrate))
@@ -1504,6 +1560,27 @@ def parser():
     ae_verify.add_argument("project", type=Path)
     ae_verify.add_argument("movie", type=Path)
     ae_verify.set_defaults(handler=verify_ae_command)
+    pack = commands.add_parser("pack", help="Collect a portable MotionForge project bundle (.zip)")
+    pack.add_argument("project", type=Path, help="Task/project directory or spec.json path")
+    pack.add_argument("--mode", choices=("full", "light"), default="full",
+                      help="full includes camera originals; light omits them for relinking")
+    pack.add_argument("-o", "--output", type=Path, help="Output .zip path")
+    pack_versions = pack.add_mutually_exclusive_group()
+    pack_versions.add_argument("--all-versions", action="store_true", help="Bundle main spec and all named versions")
+    pack_versions.add_argument("--single-version", action="store_true", help="Bundle only the specified spec")
+    pack.add_argument("--include-refs", action="store_true", help="Also include 01-ref/ files")
+    pack.set_defaults(handler=pack_command)
+    unpack = commands.add_parser("unpack", help="Unpack a MotionForge project bundle into a task directory")
+    unpack.add_argument("bundle", type=Path, help="Bundle .zip path")
+    unpack.add_argument("--dest", type=Path, help="Destination tasks root directory")
+    unpack.add_argument("--name", help="Target task directory name")
+    unpack.add_argument("--relink", type=Path, help="Optional camera originals root to relink immediately")
+    unpack.set_defaults(handler=unpack_command)
+    relink = commands.add_parser("relink", help="Relink external camera originals for an unpacked project")
+    relink.add_argument("project", type=Path, help="Task directory, project directory, or spec.json")
+    relink.add_argument("--source-root", type=Path, required=True, help="Directory containing original media files")
+    relink.add_argument("--manifest", type=Path, help="Optional path to bundle-manifest.json")
+    relink.set_defaults(handler=relink_command)
     studio = commands.add_parser("studio", help="Serve Studio Lite in a visible terminal")
     studio.add_argument("project", nargs="?", help="Task ID, project directory, or spec.json path")
     studio.add_argument("--port", type=int, default=8765)
@@ -1638,7 +1715,8 @@ def main(argv=None):
     from motionforge.agent_output import COMMAND
     # These commands already have explicit paging or a protocol/text contract.
     direct = {"workspace", "cut", "spec", "edit", "handoff", "quick", "studio",
-              "dreamina-guides", "dreamina-prompt", "inspire", "shot-plan"}
+              "dreamina-guides", "dreamina-prompt", "inspire", "shot-plan",
+              "pack", "unpack", "relink"}
     raw = args.raw or os.environ.get("MOTIONFORGE_RAW") == "1" or args.command in direct
     token = COMMAND.set(None if raw else args.command)
     try:

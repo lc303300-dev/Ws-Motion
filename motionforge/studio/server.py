@@ -146,7 +146,7 @@ class Patch(Revision):
 class Export(Revision):
     outputName: str | None = Field(default=None, max_length=160)
     outputDirectory: str | None = None
-    format: Literal["mp4", "mov", "aep", "ae", "jianying", "premiere"]
+    format: Literal["mp4", "mov", "aep", "ae", "jianying", "premiere", "bundle_full", "bundle_light"]
     neural: bool | None = None
     resolution: Literal["native", "720", "1080", "1440", "2160"] = "native"
     fps: float | None = Field(default=None, ge=1, le=240)
@@ -222,15 +222,22 @@ def list_exports(spec: Path):
             continue
         suffix = file.suffix.lower()
         draft = suffix == ".zip" and file.name.startswith("剪映工程-")
+        bundle_fmt = None
         if suffix == ".zip" and not draft:
             import zipfile
             try:
                 with zipfile.ZipFile(file) as archive:
-                    draft = "relink.ps1" in archive.namelist() and any(
-                        n.endswith("/draft_content.json") for n in archive.namelist())
-            except (OSError, zipfile.BadZipFile):
+                    names = archive.namelist()
+                    if "bundle-manifest.json" in names:
+                        manifest = json.loads(archive.read("bundle-manifest.json").decode("utf-8"))
+                        if manifest.get("format") == "motionforge-bundle":
+                            bundle_fmt = "bundle_light" if manifest.get("mode") == "light" else "bundle_full"
+                    if not bundle_fmt:
+                        draft = "relink.ps1" in names and any(
+                            n.endswith("/draft_content.json") for n in names)
+            except (OSError, ValueError, zipfile.BadZipFile):
                 continue
-        if suffix not in {".mp4", ".mov", ".xml"} and not draft:
+        if suffix not in {".mp4", ".mov", ".xml"} and not draft and not bundle_fmt:
             continue
         try:
             stat = file.stat()
@@ -240,7 +247,7 @@ def list_exports(spec: Path):
             "relPath": file.relative_to(deliver).as_posix(),
             "path": str(file),
             "name": file.name,
-            "format": "jianying" if draft else "premiere" if suffix == ".xml" else suffix.lstrip("."),
+            "format": bundle_fmt or ("jianying" if draft else "premiere" if suffix == ".xml" else suffix.lstrip(".")),
             "mtime": stat.st_mtime,
             "size": stat.st_size,
         })
@@ -878,12 +885,19 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                 "spec": doc, "revision": revision, "canUndo": can_undo, "canRedo": can_redo,
                 "fingerprint": digest,
                 "fontWarnings": FontRegistry(project, item.root).warnings(), "assets": metadata, "externalError": external_error,
-                "outputName": export_name(title or project.meta.title),
+                "outputName": default_output_name(current, project),
                 "outputDirectory": str(delivery_for(store.path).resolve()),
                 "exports": export_history(store.path, current),
                 "aeExportSupported": ae_export_supported(),
                 "previewQualities": {mode: {"scale": ratio, "maxEdge": edge}
                                      for mode, (ratio, edge, _) in RAM_QUALITIES.items()}}
+
+    def default_output_name(project_key, project):
+        base, _ = split_key(project_key)
+        catalog = library
+        root = catalog.roots.get(base, base)
+        title = catalog.title(root) if root in catalog.paths and root != "." else project.meta.title
+        return export_name(title or project.meta.title)
 
     def stage(job_id, **values):
         with job_lock:
@@ -930,6 +944,25 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                 result = export_xml(item.store.path, project, target, check_cancel, begin_publish)
                 stage(job_id, status="done", progress=1, render=result, verification={"pass": True, "kind": "xml"})
                 return
+            if kind in ("bundle_full", "bundle_light"):
+                from motionforge.export.bundle import pack_bundle
+                bundle_mode = "full" if kind == "bundle_full" else "light"
+                suffix_label = "全量工程包" if bundle_mode == "full" else "轻量工程包"
+                base_name = name or f"{default_output_name(item.store.path.parent.name, project)}-{suffix_label}"
+                target = next_output(folder, base_name, ".zip")
+                result = pack_bundle(
+                    item.store.path,
+                    target,
+                    mode=bundle_mode,
+                    all_versions=(bundle_mode == "full" and item.store.path.name == "spec.json"),
+                    progress=report,
+                    check_cancel=check_cancel,
+                    before_publish=begin_publish,
+                )
+                stage(job_id, status="done", progress=1, render=result,
+                      verification={"pass": True, "kind": "bundle"},
+                      warning=" · ".join(result["warnings"]) or None)
+                return
             if kind == "jianying":
                 from motionforge.export.jianying_zip import export_zip
                 target = next_output(folder, name, ".zip") if name else None
@@ -973,14 +1006,20 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                 started = time.monotonic()
                 key = movie_key(project, item.root, bitrate, check_cancel)
                 cached = item.verified_movies.get(kind)
-                files = (path, path.with_suffix(".verify.json"))
-                if (cached and key is not None and cached[0] == key and Path(cached[2]["output"]) == path
-                        and fingerprints(files, check_cancel) == cached[1]):
-                    begin_publish()
-                    result = {**cached[2], "reused": True, "seconds": round(time.monotonic() - started, 3)}
-                    stage(job_id, status="done", progress=1, render=result, verification=cached[3],
-                          warning="工程、素材和成片均未变化，已复用上次通过质检的文件。")
-                    return
+                if cached and key is not None and cached[0] == key:
+                    cached_path = Path(cached[2]["output"])
+                    name_match = (
+                        cached_path.parent.resolve() == folder.resolve()
+                        and cached_path.suffix == "." + kind
+                        and (cached_path.stem == name or cached_path.stem.startswith(f"{name}("))
+                    ) if name else cached_path == path
+                    cached_files = (cached_path, cached_path.with_suffix(".verify.json"))
+                    if name_match and fingerprints(cached_files, check_cancel) == cached[1]:
+                        begin_publish()
+                        result = {**cached[2], "reused": True, "seconds": round(time.monotonic() - started, 3)}
+                        stage(job_id, status="done", progress=1, render=result, verification=cached[3],
+                              warning="工程、素材和成片均未变化，已复用上次通过质检的文件。")
+                        return
                 with tempfile.TemporaryDirectory(prefix=".studio-export-", dir=path.parent) as directory:
                     pending = Path(directory) / path.name
                     report("rendering")
@@ -1005,6 +1044,7 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                             warnings.append("所有帧均完全透明，请检查可见图层")
                     result["output"] = str(path)
                     if key is not None and inspection["pass"] and not warnings:
+                        files = (path, path.with_suffix(".verify.json"))
                         outputs = fingerprints(files, check_cancel)
                         if outputs is not None:
                             item.verified_movies[kind] = key, outputs, result, inspection
@@ -1535,16 +1575,18 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
         kind = "aep" if body.format == "ae" else body.format
         try:
             folder = destination(item.store.path, body.outputDirectory, selected_folders, tasks)
-            name = export_name(body.outputName, kind) if body.outputName is not None else (
-                export_name(document.meta.title) if body.outputDirectory else None)
+            name = export_name(body.outputName, kind) if body.outputName is not None else default_output_name(project, document)
         except (ValueError, OSError) as error:
             raise HTTPException(422, str(error)) from error
+        if kind in ("bundle_full", "bundle_light"):
+            if body.fps is not None or body.resolution != "native":
+                raise HTTPException(422, "工程包跟随项目画布和帧率")
         if kind in ("jianying", "premiere"):
             if body.fps is not None or body.resolution != "native":
                 raise HTTPException(422, "剪映和 Pr 工程跟随项目画布和帧率")
             if body.neural or any(f.kind=="neural" and f.enabled for f in document.adjustments):
                 raise HTTPException(422, "请先在时间线上关闭神经增强，再导出剪映或 Pr 工程")
-        if body.neural is not None and kind != "aep":
+        if body.neural is not None and kind not in ("aep", "bundle_full", "bundle_light"):
             document = document.model_copy(deep=True)
             for fx in document.adjustments:
                 if fx.kind == "neural":

@@ -8,19 +8,25 @@ from motionforge.versions import delivery_for
 
 INVALID = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 DEVICE = re.compile(r"^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\..*)?$", re.I)
+DEFAULT_PREFIX = "奕尚影像丨"
 
 
 def export_name(title, kind=None):
     name = title.strip().rstrip(". ")
     if kind:
-        suffix = "." + {"jianying": "zip", "premiere": "xml", "ae": "aep"}.get(kind, kind)
+        suffix = "." + {"jianying": "zip", "bundle_full": "zip", "bundle_light": "zip", "premiere": "xml", "ae": "aep"}.get(kind, kind)
         if name.lower().endswith(suffix):
             name = name[:-len(suffix)].rstrip(". ")
         if not name or name.startswith(".") or INVALID.search(name) or DEVICE.fullmatch(name):
             raise ValueError("请填写有效的文件名称，不要包含路径或系统保留字符")
         return name
-    name = INVALID.sub("_", name).lstrip(". ")[:120].rstrip(". ") or "未命名工程"
-    return "项目-" + name if DEVICE.fullmatch(name) else name
+    name = INVALID.sub("_", name).lstrip(". ")
+    if name.startswith(DEFAULT_PREFIX):
+        name = name[len(DEFAULT_PREFIX):].lstrip(". ")
+    base = name[:120 - len(DEFAULT_PREFIX)].rstrip(". ") or "未命名工程"
+    if DEVICE.fullmatch(base):
+        base = "项目-" + base
+    return DEFAULT_PREFIX + base
 
 
 def destination(spec, directory, approved, tasks):
