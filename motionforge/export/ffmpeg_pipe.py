@@ -247,7 +247,7 @@ def render_project(project: Project, root: Path, output: Path, *, bitrate_mbps=2
             try:
                 from motionforge.export.cut_fx import prepared
                 split = count // 2 if any(x.enabled and x.kind == "neural" for x in project.adjustments) else 0
-                before = (lambda i,n: progress(int(split*i/n),count)) if progress else None
+                before = (lambda i, n: progress(int(split * i / max(1, n)), count)) if progress else None
                 after = (lambda i,n: progress(split+int((count-split)*i/n),count)) if progress and split else progress
                 with prepared(project, root, cancel=check_cancel, progress=before) as plates:
                     _stream_frames(project, root, process.stdin, count, render_workers, alpha, check_cancel, after, plates)
