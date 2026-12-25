@@ -10,6 +10,7 @@ import re
 import stat
 import tempfile
 import zipfile
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Callable, Literal
@@ -483,6 +484,7 @@ def pack_bundle(
 
     total_bytes = sum(src.stat().st_size for src in files.values()) + sum(len(b) for b in memory.values())
     done_bytes = 0
+    written: dict[str, tuple[int, int, int]] = {}
 
     with tempfile.TemporaryDirectory(dir=target.parent, prefix=".mf-bundle-") as staging:
         pending = Path(staging) / "bundle.zip"
@@ -496,31 +498,52 @@ def pack_bundle(
                     max(1980, mtime.year), mtime.month, mtime.day,
                     mtime.hour, mtime.minute, mtime.second,
                 )
-                info.compress_type = _compression_for(arcname)
-                with src.open("rb") as reader, archive.open(info, "w", force_zip64=True) as writer:
+                compress_type = _compression_for(arcname)
+                info.compress_type = compress_type
+                crc = 0
+                size = 0
+                open_kwargs = {"force_zip64": True}
+                if compress_type == zipfile.ZIP_DEFLATED:
+                    archive.compresslevel = 1
+                with src.open("rb") as reader, archive.open(info, "w", **open_kwargs) as writer:
                     while block := reader.read(CHUNK_SIZE):
                         cancel_point()
+                        crc = zlib.crc32(block, crc)
+                        size += len(block)
                         writer.write(block)
                         done_bytes += len(block)
                         notify("rendering", min(done_bytes, total_bytes), max(1, total_bytes))
+                written[arcname] = (compress_type, size, crc & 0xFFFFFFFF)
 
             notify("finalizing")
             for arcname in sorted(memory):
                 cancel_point()
                 data = memory[arcname]
-                archive.writestr(arcname, data, compress_type=zipfile.ZIP_DEFLATED)
+                archive.writestr(arcname, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=1)
+                written[arcname] = (zipfile.ZIP_DEFLATED, len(data), zlib.crc32(data) & 0xFFFFFFFF)
                 done_bytes += len(data)
 
-        # Verify archive integrity
+        # Verify central directory, stored-media CRC/size from streaming write,
+        # and fully decode deflated / small metadata entries without re-reading
+        # multi-GB stored video streams off disk a second time.
         notify("verifying")
         with zipfile.ZipFile(pending, "r") as archive:
             entries = archive.infolist()
+            if len(entries) != len(written):
+                raise RuntimeError("工程包条目数量校验失败。")
             for idx, entry in enumerate(entries):
                 cancel_point()
                 notify("verifying", idx, max(1, len(entries)))
-                with archive.open(entry, "r") as stream:
-                    while stream.read(CHUNK_SIZE):
-                        cancel_point()
+                expected = written.get(entry.filename)
+                if expected is None:
+                    raise RuntimeError(f"工程包出现未知条目：{entry.filename}")
+                compress_type, size, crc = expected
+                if entry.file_size != size or (entry.CRC & 0xFFFFFFFF) != crc:
+                    raise RuntimeError(f"工程包条目校验失败：{entry.filename}")
+                if compress_type != zipfile.ZIP_STORED or size <= 2 * 1024 * 1024:
+                    with archive.open(entry, "r") as stream:
+                        while stream.read(CHUNK_SIZE):
+                            cancel_point()
 
         if before_publish is not None:
             before_publish()

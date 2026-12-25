@@ -909,6 +909,7 @@
           else if (L.t === "video") {
             var videoItem = importFile(L.src, { folder: fVideo, name: L.assetName });
             if (L.straightAlpha && videoItem.mainSource.hasAlpha) videoItem.mainSource.alphaMode = AlphaMode.STRAIGHT;
+            else if (L.premulAlpha && videoItem.mainSource.hasAlpha) { videoItem.mainSource.alphaMode = AlphaMode.PREMULTIPLIED; videoItem.mainSource.premulColor = [0, 0, 0]; }
             var vl = footageLayer(comp, L, L.cameraSync ? cameraShot(L, videoItem) : videoItem);
             remapTime(vl, L, L.sourceDuration || vl.source.duration, L.sourceFps);
             if (vl.hasAudio) {

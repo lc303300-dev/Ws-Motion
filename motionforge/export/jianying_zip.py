@@ -4,6 +4,7 @@ import io
 import json
 import tempfile
 import zipfile
+import zlib
 from pathlib import Path
 
 from motionforge.core import cut_color
@@ -68,6 +69,7 @@ def _pack(folder, target, table, cancel, report):
             if style.get("font"):
                 style["font"]["path"] = ""
         text["content"] = json.dumps(label, ensure_ascii=False)
+    written = {}
     with zipfile.ZipFile(target, "w") as archive:
         archive.writestr("使用说明.txt", _GUIDE.replace("Draft ", name + " ").encode("utf-8-sig"))
         archive.writestr("镜头对照.csv", table.encode("utf-8-sig"))
@@ -94,12 +96,18 @@ def _pack(folder, target, table, cancel, report):
                     if kind=="effects":
                         filename = "LUT/"+filename
                     paths[src] = "Resources/" + filename
-                    with src.open("rb") as reader, archive.open(name+"/"+paths[src],"w",force_zip64=True) as out:
+                    arcname = name + "/" + paths[src]
+                    crc = 0
+                    size = 0
+                    with src.open("rb") as reader, archive.open(arcname,"w",force_zip64=True) as out:
                         while block := reader.read(8*1024**2):
                             cancel()
+                            crc = zlib.crc32(block, crc)
+                            size += len(block)
                             out.write(block)
                             done += len(block)
                             report("rendering",min(done,total),total)
+                    written[arcname] = (size, crc & 0xFFFFFFFF)
                 item["path"] = paths[src]+(";" + item["path"].partition(";")[2] if kind=="effects" else "")
         for group in meta.get("draft_materials",[]):
             for entry in group.get("value",[]):
@@ -108,6 +116,7 @@ def _pack(folder, target, table, cancel, report):
         report("finalizing")
         for kind, obj in (("content", data), ("meta_info", meta)):
             archive.writestr(f"{name}/draft_{kind}.json", json.dumps(obj, ensure_ascii=False, indent=2))
+    return written
 
 
 def export_zip(path, project, report, cancel, publish, *, target=None):
@@ -125,11 +134,18 @@ def export_zip(path, project, report, cancel, publish, *, target=None):
         folder = Path(draft["folder"])
         target = target or delivery / f"剪映工程-{folder.parent.name}.zip"
         pending = Path(staging) / "draft.zip"
-        _pack(folder, pending, table, cancel, report)
+        written = _pack(folder, pending, table, cancel, report)
         report("verifying")
         with zipfile.ZipFile(pending) as archive:
             for i, entry in enumerate(archive.infolist()):
                 report("verifying", i, len(archive.filelist))
+                expected = written.get(entry.filename)
+                if expected is not None:
+                    size, crc = expected
+                    if entry.file_size != size or (entry.CRC & 0xFFFFFFFF) != crc:
+                        raise RuntimeError(f"剪映工程包校验失败：{entry.filename}")
+                    if size > 2 * 1024 * 1024 and entry.compress_type == zipfile.ZIP_STORED:
+                        continue
                 with archive.open(entry) as stream:
                     while stream.read(1024**2):
                         cancel()

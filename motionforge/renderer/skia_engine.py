@@ -77,6 +77,7 @@ class Renderer:
         self.tail_start = self._still_tail()
         self.tail_frames = {}
         self.last_bgra_key = None
+        self.last_bgra_bytes = None
 
     def __enter__(self):
         return self
@@ -123,14 +124,16 @@ class Renderer:
         self.tail_start = self._still_tail()
         self.tail_frames.clear()
         self.last_bgra_key = None
+        self.last_bgra_bytes = None
 
     def size(self, scale=1.0):
         size = self.project.meta.renderCanvas
         return max(1, round(size.width * scale)), max(1, round(size.height * scale))
 
-    def surface(self, scale, alpha):
+    def surface(self, scale, alpha, premul=False):
         width, height = self.size(scale)
-        key = width, height, alpha
+        want_premul = bool(alpha and premul)
+        key = width, height, alpha, want_premul
         if key not in self.buffers:
             # Draw in BGRA, Skia's native SwiftShader/CPU format on Windows. An
             # RGBA_8888 raster makes every drawImage pay a per-pixel channel swap:
@@ -139,8 +142,8 @@ class Renderer:
             # swaps channels once only when it actually needs RGBA.
             info = skia.ImageInfo.Make(width, height, BGRA, PREMUL if alpha else skia.kOpaque_AlphaType)
             surface = skia.Surface.MakeRaster(info)
-            output_info = skia.ImageInfo.Make(width, height, BGRA,
-                                              skia.kUnpremul_AlphaType if alpha else skia.kOpaque_AlphaType)
+            out_alpha = (PREMUL if want_premul else skia.kUnpremul_AlphaType) if alpha else skia.kOpaque_AlphaType
+            output_info = skia.ImageInfo.Make(width, height, BGRA, out_alpha)
             if surface is None:
                 raise ValueError(f"could not allocate {width}×{height} raster surface")
             self.buffers[key] = surface, None, output_info
@@ -225,15 +228,16 @@ class Renderer:
     def rgba(self, t, *, alpha=False, scale=1.0):
         return self._pixels(t, alpha, scale, None)
 
-    def write_bgra(self, t, destination, *, alpha=False):
-        """Read straight BGRA directly into a caller-owned FFmpeg frame slot."""
+    def write_bgra(self, t, destination, *, alpha=False, premul=False):
+        """Read BGRA directly into a caller-owned FFmpeg frame slot."""
         width, height = self.size()
         if len(destination) != width * height * 4:
             raise ValueError("Expected one tightly packed BGRA frame")
         # A full-rate video changes on virtually every output frame. Render it
         # straight into the pipe slot rather than caching and reading it back.
         # A video at the bottom also guarantees no static-prefix snapshot can
-        # outlive the borrowed slot. Alpha output still needs unpremultiplication.
+        # outlive the borrowed slot. Alpha output still needs unpremultiplication
+        # unless the caller explicitly requests premultiplied pixels (e.g. FFmpeg).
         comp = self.project.compositions["main"]
         first = comp.layers[0] if comp.layers else None
         if (not alpha and first and first.type == "video" and first.enabled
@@ -244,14 +248,15 @@ class Renderer:
             if surface is not None:
                 self._draw_frame(surface, t, False, False, "main")
                 return
-        self._pixels(t, alpha, 1.0, destination)
+        self._pixels(t, alpha, 1.0, destination, premul=premul)
 
-    def _pixels(self, t, alpha, scale, destination):
+    def _pixels(self, t, alpha, scale, destination, premul=False):
         if alpha and self.opaque_plate_covers(t, scale):
             # Premultiplied and straight RGBA coincide when the bottom layer covers every pixel opaquely.
             alpha = False
+        want_premul = bool(alpha and premul)
         tail = self.tail_start is not None and self.tail_start <= t < self.project.compositions["main"].duration
-        key = scale, alpha, destination is None
+        key = scale, alpha, want_premul, destination is None
         if tail and key in self.tail_frames:
             if destination is not None:
                 destination[:] = self.tail_frames[key]
@@ -266,17 +271,21 @@ class Renderer:
         # A lower-rate plate can span several output frames. Only skip drawing
         # when all visible layers and actual decoded source frames agree.
         signature = self.frame_key(t) if destination is not None and not tail else None
-        if signature is None or self.last_bgra_key != (alpha, signature):
-            self.render(t, scale=scale, alpha=alpha)
-            if signature is not None:
-                self.last_bgra_key = alpha, signature
-        surface, _, output_info = self.surface(scale, alpha)
+        cache_key = (alpha, want_premul, signature)
+        if signature is not None and self.last_bgra_key == cache_key and self.last_bgra_bytes is not None:
+            destination[:] = self.last_bgra_bytes
+            return
+        surface, _, output_info = self.surface(scale, alpha, want_premul)
+        self._draw_frame(surface, t, alpha, False, "main")
         width, height = surface.width(), surface.height()
         row_bytes = width * 4
         buffer = bytearray(row_bytes * height) if destination is None else destination
         if not surface.readPixels(output_info, buffer, row_bytes):
             raise RuntimeError("failed to read BGRA from Skia")
         if destination is not None:
+            if signature is not None:
+                self.last_bgra_key = cache_key
+                self.last_bgra_bytes = bytes(buffer)
             if tail:
                 self.tail_frames[key] = bytes(buffer)
             return

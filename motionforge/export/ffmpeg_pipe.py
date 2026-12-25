@@ -22,10 +22,10 @@ FORMATS = {"mp4": ".mp4", "mov": ".mov", "webm": ".webm"}
 
 # Skia CPU rendering is GIL-bound:
 # a thread pool gives almost no speedup. Workers render disjoint frame blocks in
-# separate processes. Measured on the 293-layer project: 1 process 1.04 fps,
-# 4 processes 3.61 fps, 6 processes 3.11 fps (oversubscribed), so cap at 4.
-MAX_RENDER_PROCESSES = 4
-FRAME_POOL_BYTES = 256 * 1024**2
+# separate processes. Measured on 16-core Windows: 6 processes beat 4 by ~15%
+# with a larger 512MB frame pool so 4K timelines still batch efficiently.
+MAX_RENDER_PROCESSES = 6
+FRAME_POOL_BYTES = 512 * 1024**2
 _PROCESS_RENDERER = None
 _PROCESS_FRAMES = None
 
@@ -43,7 +43,7 @@ def _process_render_block(start, stop, offset, stride, alpha):
     renderer = _PROCESS_RENDERER
     for index in range(start, stop):
         with _PROCESS_FRAMES.buf[offset:offset + stride] as frame:
-            renderer.write_bgra(index / renderer.project.meta.fps, frame, alpha=alpha)
+            renderer.write_bgra(index / renderer.project.meta.fps, frame, alpha=alpha, premul=alpha)
         offset += stride
 
 
@@ -57,7 +57,7 @@ def _stream_local(project, root, pipe, stop, count, stride, alpha, check_cancel,
             if check_cancel is not None:
                 check_cancel()
             frame = buffers[index % 2]
-            renderer.write_bgra(index / project.meta.fps, frame, alpha=alpha)
+            renderer.write_bgra(index / project.meta.fps, frame, alpha=alpha, premul=alpha)
             if pending is not None:
                 pending.result()
                 if progress is not None:
@@ -82,7 +82,7 @@ def _stream_frames(project, root, pipe, count, workers, alpha, check_cancel, pro
     shared = None
     if workers > 1:
         slots = workers + 1
-        block = min(12, budget // (slots * stride), math.ceil(count / slots))
+        block = min(16, budget // (slots * stride), math.ceil(count / slots))
         try:
             shared = SharedMemory(create=True, size=slots * block * stride)
         except OSError:
@@ -177,10 +177,11 @@ def encoder_options(ext, bitrate_mbps, threads=4, *, use_nvenc=None):
                 "-threads:v", str(threads), "-b:v", rate, "-maxrate", rate, "-bufsize", rate,
                 "-x264-params", "nal-hrd=cbr",
                 "-g", "100000", "-sc_threshold", "0", "-movflags", "+faststart"]
+    unpremul = "format=gbrap,setparams=alpha_mode=premultiplied,unpremultiply=inplace=1,format=bgra,"
     if ext == ".mov":
-        return ["-vf", scale709 + "yuva444p10le", "-c:v", "prores_aw", "-threads:v", str(threads)]
+        return ["-vf", unpremul + scale709 + "yuva444p10le", "-c:v", "prores_aw", "-threads:v", str(threads)]
     if ext == ".webm":
-        return ["-vf", scale709 + "yuva420p", "-c:v", "libvpx-vp9", "-lossless", "1", "-b:v", "0",
+        return ["-vf", unpremul + scale709 + "yuva420p", "-c:v", "libvpx-vp9", "-lossless", "1", "-b:v", "0",
                 "-deadline", "realtime", "-cpu-used", "8", "-threads:v", str(min(8, threads + 2)),
                 "-row-mt", "1", "-tile-columns", "2", "-lag-in-frames", "0", "-auto-alt-ref", "0"]
     raise ValueError(f"unsupported export extension: {ext}")
@@ -234,7 +235,7 @@ def render_project(project: Project, root: Path, output: Path, *, bitrate_mbps=2
     # Windows spawn/import costs dominate short clips. Keep a sequential
     # decoder for those and amortise worker startup over longer timelines.
     frames_per_worker = 32 if per_frame_filters(project) else 128
-    render_workers = min(MAX_RENDER_PROCESSES, max(1, cpu // 4), max(1, count // frames_per_worker))
+    render_workers = min(MAX_RENDER_PROCESSES, max(1, cpu // 3), max(1, count // frames_per_worker))
     if continuous_plate(project):
         # Keep long-GOP decoding sequential on short clips. Two workers suffice
         # to feed the encoder on long plates without decoding each GOP four times.

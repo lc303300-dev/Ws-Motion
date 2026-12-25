@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>导出 · MotionForge</title>
   <link rel="stylesheet" href="/static/style.css?v=10">
-  <link rel="stylesheet" href="/static/export.css?v=6">
+  <link rel="stylesheet" href="/static/export.css?v=9">
   <link rel="stylesheet" href="/static/navigation.css?v=1">
   <script type="module" src="/static/js/navigation.js?v=1"></script>
 </head>
@@ -13,6 +13,7 @@
   <header class="toolbar">
     <span class="toolbar-divider"></span>
     <strong>导出</strong><span class="spacer"></span>
+    <button id="pack-bundle" type="button" class="toolbar-action" disabled>打包工程</button>
     <a id="back" class="toolbar-link" href="/">返回</a>
   </header>
   <main>
@@ -36,12 +37,7 @@
             <button type="button" id="reset-folder" class="quiet" hidden>恢复默认位置</button>
           </div>
           <label for="format">导出格式</label>
-          <select id="format"><option value="mp4">MP4</option><option value="mov">MOV（透明）</option><option value="aep">AEP</option><option value="bundle_full">MotionForge · 全量工程包 ZIP</option><option value="bundle_light">MotionForge · 轻量工程包 ZIP（换机重连原片）</option><option value="jianying">剪映 · 原片工程 ZIP</option><option value="premiere">Premiere Pro · XML</option></select>
-          <p id="native-block" class="minor" hidden>神经增强已开启。请先回到时间线关闭所有神经增强图层，再导出剪映或 Pr 工程。</p>
-          <p data-export-for="bundle_full" class="minor" hidden>打包全部版本、素材、LUT、字体与外置相机原片，拷到其他电脑后用 <code>python -m motionforge unpack</code> 一键解包即可继续编辑。</p>
-          <p data-export-for="bundle_light" class="minor" hidden>打包工程、代理、图文、音频、LUT、字体与原片校验清单（不含超大相机原片）。换机解包后用 <code>--relink</code> 或 <code>relink</code> 命令重连原片目录。</p>
-          <p data-export-for="jianying" class="minor" hidden>打包完整原片，每个源文件仅保存一次。保留剪点、恒定变速、片段调节、字幕和分轨音频。LUT 随包提供，图文转为分组静帧。请预留足够的磁盘空间。</p>
-          <p data-export-for="premiere" class="minor" hidden>通过 XML 引用本机原片和音频，保留剪点、恒定变速和分轨音频。字幕和调色清单另存，需在 Pr 内复核速度与调色。</p>
+          <select id="format"><option value="mp4">MP4</option><option value="mov">MOV（透明）</option></select>
           <label for="resolution">分辨率</label>
           <select id="resolution"><option value="native">项目分辨率</option><option value="720">720p（短边）</option><option value="1080">1080p（短边）</option><option value="1440">2K（短边 1440）</option><option value="2160">4K（短边 2160）</option></select>
           <label for="export-fps">帧率</label>
@@ -64,11 +60,6 @@
             <option value="50">高</option>
           </select>
           <p class="minor" data-export-for="mov" hidden>ProRes 4444 · 保留 Alpha 通道。需要排除底图时，请让 Agent 设置透明导出范围。</p>
-          <label for="export-engine" data-export-for="aep" hidden>导出引擎</label>
-          <select id="export-engine" data-export-for="aep" hidden>
-            <option value="direct">Python 直写</option><option value="legacy">旧版（需要 After Effects）</option>
-          </select>
-          <p data-export-for="aep" hidden>直写可能将部分效果和文字转为图片序列。需要更多原生图层时，可选旧版引擎。</p>
           <div id="neural-options" hidden>
             <label>AI 神经增强<input id="export-neural" type="checkbox" aria-describedby="neural-hint"></label>
             <p class="minor" id="neural-hint"></p>
@@ -99,6 +90,60 @@
       <button id="confirm-ok" class="danger-btn" type="button">确认删除</button>
     </div>
   </dialog>
-  <script type="module" src="/static/js/export.js?v=10"></script>
+  <dialog id="bundle-dialog" class="confirm-dialog bundle-dialog" aria-labelledby="bundle-title">
+    <h2 id="bundle-title" class="confirm-title">导出 / 打包工程</h2>
+    <form id="bundle-form" class="bundle-form">
+      <label id="bundle-format-label" for="bundle-format-trigger">工程格式</label>
+      <select id="bundle-format" hidden>
+        <option value="bundle">MotionForge · 工程包 ZIP</option>
+        <option value="aep">After Effects · AEP</option>
+        <option value="jianying">剪映 · 原片工程 ZIP</option>
+        <option value="premiere">Premiere Pro · XML</option>
+      </select>
+      <div class="bundle-select" id="bundle-select">
+        <button id="bundle-format-trigger" type="button" class="bundle-select-trigger" aria-haspopup="listbox" aria-expanded="false" aria-controls="bundle-format-menu">
+          <span class="bundle-select-value" id="bundle-format-value"></span>
+          <svg class="bundle-select-caret" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+        <div id="bundle-format-menu" class="bundle-select-menu" role="listbox" aria-labelledby="bundle-format-label" hidden></div>
+      </div>
+      <p id="native-block" class="minor" hidden>神经增强已开启。请先回到时间线关闭所有神经增强图层，再导出剪映或 Pr 工程。</p>
+      <label for="bundle-mode" data-bundle-for="bundle">打包方式</label>
+      <select id="bundle-mode" data-bundle-for="bundle">
+        <option value="bundle_full">全量工程包（含相机原片）</option>
+        <option value="bundle_light">轻量工程包（换机重连原片）</option>
+      </select>
+      <p data-bundle-mode="bundle_full" class="minor">打包全部版本、素材、LUT、字体与外置相机原片，拷到其他电脑后用 <code>python -m motionforge unpack</code> 一键解包即可继续编辑。</p>
+      <p data-bundle-mode="bundle_light" class="minor" hidden>打包工程、代理、图文、音频、LUT、字体与原片校验清单（不含超大相机原片）。换机解包后用 <code>--relink</code> 或 <code>relink</code> 命令重连原片目录。</p>
+      <p data-bundle-for="jianying" class="minor" hidden>打包完整原片，每个源文件仅保存一次。保留剪点、恒定变速、片段调节、字幕和分轨音频。LUT 随包提供，图文转为分组静帧。请预留足够的磁盘空间。</p>
+      <p data-bundle-for="premiere" class="minor" hidden>通过 XML 引用本机原片和音频，保留剪点、恒定变速和分轨音频。字幕和调色清单另存，需在 Pr 内复核速度与调色。</p>
+      <label for="aep-resolution" data-bundle-for="aep" hidden>分辨率</label>
+      <select id="aep-resolution" data-bundle-for="aep" hidden><option value="native">项目分辨率</option><option value="720">720p（短边）</option><option value="1080">1080p（短边）</option><option value="1440">2K（短边 1440）</option><option value="2160">4K（短边 2160）</option></select>
+      <label for="aep-fps" data-bundle-for="aep" hidden>帧率</label>
+      <select id="aep-fps" data-bundle-for="aep" hidden>
+        <option value="native">跟随项目</option>
+        <option value="23.976">23.976 fps</option>
+        <option value="24">24 fps</option>
+        <option value="25">25 fps</option>
+        <option value="29.97">29.97 fps</option>
+        <option value="30">30 fps</option>
+        <option value="48">48 fps</option>
+        <option value="50">50 fps</option>
+        <option value="59.94">59.94 fps</option>
+        <option value="60">60 fps</option>
+      </select>
+      <label for="export-engine" data-bundle-for="aep" hidden>导出引擎</label>
+      <select id="export-engine" data-bundle-for="aep" hidden>
+        <option value="direct">Python 直写</option><option value="legacy">旧版（需要 After Effects）</option>
+      </select>
+      <p data-bundle-for="aep" class="minor" hidden>直写可能将部分效果和文字转为图片序列。需要更多原生图层时，可选旧版引擎。</p>
+      <p class="minor bundle-dest-hint">使用当前页面的「标题」和「导出至」保存位置。</p>
+      <div class="confirm-actions">
+        <button id="bundle-cancel" class="quiet" type="button">取消</button>
+        <button id="bundle-ok" class="primary" type="submit">打包全量工程</button>
+      </div>
+    </form>
+  </dialog>
+  <script type="module" src="/static/js/export.js?v=13"></script>
 </body>
 </html>

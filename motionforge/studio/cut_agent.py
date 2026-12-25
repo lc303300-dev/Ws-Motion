@@ -441,7 +441,7 @@ class Studio:
                     "importedAssetId", "importedClip") if k in result}}
         if action == "export":
             options = request["options"]
-            if options.keys()-{"format", "fps", "resolution", "bitrateMbps", "engine"}:
+            if options.keys()-{"format", "fps", "resolution", "bitrateMbps", "engine", "outputName", "outputDirectory"}:
                 raise ValueError("导出参数不支持")
             return self.call("export", {**options, **payload})
         if action in ("edit", "apply"):

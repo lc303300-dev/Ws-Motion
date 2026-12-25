@@ -6,8 +6,11 @@ import math
 import os
 import re
 import shutil
+import subprocess
+import tempfile
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from fractions import Fraction
 from pathlib import Path
 from queue import SimpleQueue
 from threading import Lock
@@ -240,16 +243,29 @@ class Compiler:
             return self.media[asset_id]
         asset = self.project.assets[asset_id]
         src = resolve_asset(self.root, asset.src)
+        size = src.stat().st_size
         with src.open("rb") as stream:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()[:20]
+            if size > 16 * 1024 * 1024:
+                h = hashlib.sha256()
+                h.update(size.to_bytes(8, "little"))
+                h.update(stream.read(1024 * 1024))
+                stream.seek(max(0, size - 1024 * 1024))
+                h.update(stream.read(1024 * 1024))
+                digest = h.hexdigest()[:20]
+            else:
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()[:20]
         dest = self.output / "assets" / (digest + src.suffix.lower())
         if not dest.exists():
-            tmp = dest.with_name(dest.name + f".{uuid.uuid4().hex}.tmp")
+            dest.parent.mkdir(parents=True, exist_ok=True)
             try:
-                shutil.copyfile(src, tmp)
-                os.replace(tmp, dest)
-            finally:
-                tmp.unlink(missing_ok=True)
+                os.link(src, dest)
+            except OSError:
+                tmp = dest.with_name(dest.name + f".{uuid.uuid4().hex}.tmp")
+                try:
+                    shutil.copyfile(src, tmp)
+                    os.replace(tmp, dest)
+                finally:
+                    tmp.unlink(missing_ok=True)
         info = {"src": dest.relative_to(self.output).as_posix(), "assetName": src.name, "assetKind": asset.type}
         if asset.type == "image":
             with Image.open(src) as photo:
@@ -550,75 +566,87 @@ class Compiler:
 
         anim_end = _layer_animation_end(layer, comp)
         active_span = min(span, max(1, math.ceil(anim_end * self.fps) - in_f + 1)) if anim_end is not None else span
-        workers = min(6, max(1, os.cpu_count() or 4)) if active_span >= 8 else 1
-        if workers == 1:
+        if active_span == 1:
             with Renderer(isolated, self.root) as renderer:
-                last_bytes = b""
-                for idx in range(active_span):
-                    surface, _ = renderer.render((in_f + idx) / self.fps, alpha=True, composition=cid)
-                    last_bytes = _encode_fast_png(surface)
-                    (directory / f"f_{idx:05d}.png").write_bytes(last_bytes)
-                    if self.layer_progress:
-                        self.layer_progress((idx + 1) / span)
-                for idx in range(active_span, span):
-                    (directory / f"f_{idx:05d}.png").write_bytes(last_bytes)
-                if self.layer_progress and active_span < span:
-                    self.layer_progress(1.0)
-        else:
-            slots = [[Lock(), None] for _ in range(workers)]
-            free = SimpleQueue()
-            for slot_idx in range(workers):
-                free.put(slot_idx)
-            chunk_size = max(1, math.ceil(active_span / workers))
-            slices = [range(s, min(active_span, s + chunk_size)) for s in range(0, active_span, chunk_size)]
+                surface, _ = renderer.render(in_f / self.fps, alpha=True, composition=cid)
+                (directory / "f_00000.png").write_bytes(_encode_fast_png(surface))
+            if self.layer_progress:
+                self.layer_progress(1.0)
+            self.notes.append(f"{layer.id}: static PNG fallback (1 frame) in {directory.name}.")
+            return {"t": "seq", "k": layer.id, "label": layer.name or layer.id, "labelColor": 11,
+                    "blend": layer.blend,
+                    "dir": directory.relative_to(self.output).as_posix(),
+                    "pngs": 1, "seqFps": self.fps, "startF": in_f, "inF": in_f, "outF": out_f,
+                    **transform_fields(Transform(), self.fps)}
 
-            def bake_slice(indices):
-                slot_idx = free.get()
-                try:
-                    slot_lock, r = slots[slot_idx]
-                    with slot_lock:
-                        if r is None:
-                            r = Renderer(isolated, self.root)
-                            slots[slot_idx][1] = r
-                        tail_data = None
-                        for idx in indices:
-                            surface, _ = r.render((in_f + idx) / self.fps, alpha=True, composition=cid)
-                            png_data = _encode_fast_png(surface)
-                            (directory / f"f_{idx:05d}.png").write_bytes(png_data)
-                            if idx == active_span - 1:
-                                tail_data = png_data
-                    return len(indices), tail_data
-                finally:
-                    free.put(slot_idx)
-
-            done_count = 0
-            tail_bytes = None
+        # Encode animated fallbacks as a single lossless premultiplied-alpha
+        # QuickTime Animation (qtrle) MOV via FFmpeg. Premultiplied readPixels
+        # avoids Skia's ~45ms/frame unpremul pass and eliminates hundreds/thousands
+        # of slow PNG encodes; held tail frames use native AE Time Remapping.
+        directory.rmdir()
+        mov_path = self.output / "assets" / ("baked-" + digest + ".mov")
+        mov_path.parent.mkdir(parents=True, exist_ok=True)
+        width, height = comp.width, comp.height
+        rate = Fraction(self.fps).limit_denominator(1000000)
+        threads = str(min(12, os.cpu_count() or 4))
+        cmd = [
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+            "-f", "rawvideo", "-pixel_format", "bgra", "-video_size", f"{width}x{height}",
+            "-framerate", str(rate), "-i", "pipe:0",
+            "-vf", "format=argb", "-c:v", "qtrle", "-threads:v", threads, str(mov_path),
+        ]
+        premul_info = skia.ImageInfo.Make(width, height, skia.kBGRA_8888_ColorType, skia.kPremul_AlphaType)
+        row_bytes = width * 4
+        frame_buf = bytearray(row_bytes * height)
+        with tempfile.TemporaryFile(dir=mov_path.parent, mode="w+", encoding="utf-8", errors="replace") as log:
+            proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=log)
             try:
-                with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="mf-ae-bake") as pool:
-                    for fut in as_completed([pool.submit(bake_slice, sl) for sl in slices]):
-                        cnt, maybe_tail = fut.result()
-                        done_count += cnt
-                        if maybe_tail is not None:
-                            tail_bytes = maybe_tail
+                with Renderer(isolated, self.root) as renderer:
+                    for idx in range(active_span):
+                        surface, _ = renderer.render((in_f + idx) / self.fps, alpha=True, composition=cid)
+                        if not surface.readPixels(premul_info, frame_buf, row_bytes):
+                            raise RuntimeError(f"failed to read premultiplied BGRA for {layer.id}")
+                        proc.stdin.write(frame_buf)
                         if self.layer_progress:
-                            self.layer_progress(done_count / span)
-                if tail_bytes is not None and active_span < span:
-                    for idx in range(active_span, span):
-                        (directory / f"f_{idx:05d}.png").write_bytes(tail_bytes)
-                    if self.layer_progress:
-                        self.layer_progress(1.0)
-            finally:
-                for slot_lock, r in slots:
-                    with slot_lock:
-                        if r is not None:
-                            r.close()
+                            self.layer_progress((idx + 1) / active_span)
+                proc.stdin.close()
+                proc.wait(timeout=300)
+            except BaseException:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+                mov_path.unlink(missing_ok=True)
+                raise
+            if proc.returncode != 0 or not mov_path.is_file() or not mov_path.stat().st_size:
+                mov_path.unlink(missing_ok=True)
+                log.seek(0)
+                raise RuntimeError(f"FFmpeg qtrle bake failed for {layer.id} ({proc.returncode}): {log.read().strip()}")
 
-        self.notes.append(f"{layer.id}: PNG sequence fallback, {span} frames in {directory.name}.")
-        return {"t": "seq", "k": layer.id, "label": layer.name or layer.id, "labelColor": 11,
-                "blend": layer.blend,
-                "dir": directory.relative_to(self.output).as_posix(),
-                "pngs": span, "seqFps": self.fps, "startF": in_f, "inF": in_f, "outF": out_f,
-                **transform_fields(Transform(), self.fps)}
+        entry = {
+            "t": "video", "k": layer.id, "label": layer.name or layer.id, "labelColor": 11,
+            "blend": layer.blend, "src": mov_path.relative_to(self.output).as_posix(),
+            "assetName": mov_path.name, "assetKind": "video",
+            "w": width, "h": height, "nw": width, "nh": height,
+            "fit": "fill", "opos": ["center", "center"], "r": 0,
+            "premulAlpha": True,
+            "vstart": in_f / self.fps, "mediaStart": 0, "rate": 1, "loop": False,
+            "vdur": (out_f - in_f) / self.fps,
+            "sourceFps": self.fps, "sourceDuration": active_span / self.fps,
+            "muted": True, "inF": in_f, "outF": out_f,
+            **transform_fields(Transform(), self.fps),
+        }
+        if active_span < span:
+            hold_end_t = (active_span - 1) / self.fps
+            entry["timeRemap"] = {
+                "k": [[in_f, [0.0]], [in_f + active_span - 1, [hold_end_t]]],
+                "e": True,
+            }
+            self.notes.append(
+                f"{layer.id}: lossless alpha MOV fallback, {active_span} active / {span} total frames (tail held) in {mov_path.name}."
+            )
+        else:
+            self.notes.append(f"{layer.id}: lossless alpha MOV fallback, {active_span} frames in {mov_path.name}.")
+        return entry
 
     def compile(self, *, progress=None):
         self.output.mkdir(parents=True, exist_ok=True)

@@ -92,7 +92,7 @@ class ExportPerfTests(unittest.TestCase):
 
                 class Pipe:
                     def write(self, data):
-                        expected = reference.rgba(len(writes) / 30, alpha=alpha)
+                        expected = reference._pixels(len(writes) / 30, alpha=alpha, scale=1.0, destination=None, premul=alpha)
                         rgba = np.frombuffer(expected, np.uint8).reshape(-1, 4)
                         writes.append(bytes(data) == rgba[:, [2, 1, 0, 3]].tobytes())
 
@@ -123,12 +123,24 @@ class ExportPerfTests(unittest.TestCase):
 
     def test_named_export_location_and_collision(self):
         from fastapi import HTTPException
+        from motionforge.studio.export_destination import DEFAULT_PREFIX, export_name
         spec = self._fixture()
         app = create_app(spec, tasks=self.root)
         api = {r.path: r.endpoint for r in app.routes if hasattr(r, "endpoint")}
         initial = api["/api/project"]()
-        self.assertEqual(initial["outputName"], "Export")
+        self.assertEqual(initial["outputName"], f"{DEFAULT_PREFIX}Export")
+        self.assertEqual(export_name(f"{DEFAULT_PREFIX}Export"), f"{DEFAULT_PREFIX}Export")
+        self.assertEqual(export_name("   "), f"{DEFAULT_PREFIX}未命名工程")
+        self.assertEqual(export_name("NUL"), f"{DEFAULT_PREFIX}项目-NUL")
         self.assertEqual(Path(initial["outputDirectory"]), self.root / "04-deliver")
+        default_job = api["/api/export"](Export(format="mp4"))
+        for _ in range(500):
+            default_state = api["/api/export/{job_id}"](default_job["jobId"])
+            if default_state["status"] in ("done", "failed"):
+                break
+            time.sleep(.05)
+        self.assertEqual(default_state["status"], "done", default_state)
+        self.assertEqual(Path(default_state["render"]["output"]), self.root / "04-deliver" / f"{DEFAULT_PREFIX}Export.mp4")
         folder = self.root / "交付 副本"
         folder.mkdir()
         with patch("motionforge.studio.server.pick_folder", return_value=str(folder)):
@@ -316,10 +328,12 @@ class ExportPerfTests(unittest.TestCase):
         self.assertFalse(export().get("reused"))
         self.assertFalse(export(30).get("reused"))
         _write_png(self.assets / "card.png", 170, 90)
-        self.assertFalse(export(30).get("reused"))
-        Path(result["output"]).write_bytes(b"replaced")
-        self.assertFalse(export(30).get("reused"))
-        Path(result["output"]).with_suffix(".verify.json").unlink()
+        latest = export(30)
+        self.assertFalse(latest.get("reused"))
+        Path(latest["output"]).write_bytes(b"replaced")
+        latest = export(30)
+        self.assertFalse(latest.get("reused"))
+        Path(latest["output"]).with_suffix(".verify.json").unlink()
         self.assertFalse(export(30).get("reused"))
 
     def test_export_sampling_and_software_bitrate(self):
@@ -444,11 +458,13 @@ class ExportPerfTests(unittest.TestCase):
         self.assertEqual(len(list((out_dir / static_entry["dir"]).glob("*.png"))), 1)
 
         anim_entry = compiler.bake(comp.layers[1], comp)
-        self.assertEqual(anim_entry["pngs"], 30)
-        self.assertEqual(anim_entry["startF"], 30)
+        self.assertEqual(anim_entry["t"], "video")
+        self.assertTrue(anim_entry["premulAlpha"])
+        self.assertTrue(anim_entry["src"].endswith(".mov"))
         self.assertEqual(anim_entry["inF"], 30)
         self.assertEqual(anim_entry["outF"], 60)
-        self.assertEqual(len(list((out_dir / anim_entry["dir"]).glob("*.png"))), 30)
+        self.assertAlmostEqual(anim_entry["sourceDuration"], 1.0, places=5)
+        self.assertTrue((out_dir / anim_entry["src"]).is_file())
 
     def test_direct_export_bakes_static_text_sprite_with_native_opacity_keys(self):
         spec = {

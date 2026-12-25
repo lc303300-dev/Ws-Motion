@@ -8,6 +8,52 @@ const exportButton = $("export"), exportStatus = $("export-status"), exportMessa
 const exportEta = $("export-eta"), exportProgress = $("export-progress");
 const cancelExport = $("cancel-export");
 const outputName = $("output-name"), directory = $("output-directory"), picker = $("pick-folder");
+const packBundleButton = $("pack-bundle"), bundleDialog = $("bundle-dialog");
+const bundleForm = $("bundle-form"), bundleFormat = $("bundle-format"), bundleMode = $("bundle-mode"), bundleOk = $("bundle-ok");
+const bundleSelect = $("bundle-select"), bundleTrigger = $("bundle-format-trigger");
+const bundleValue = $("bundle-format-value"), bundleMenu = $("bundle-format-menu");
+
+const BUNDLE_ICONS = {
+  bundle: '<svg class="app-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="1" y="1" width="22" height="22" rx="5" fill="#132c33" stroke="#58d5c9" stroke-width="1.5"/><path d="M5.5 16.5V7.5l3.2 4.3 3.2-4.3v9m3.6 0V7.5h3.5m-3.5 4.2h2.9" fill="none" stroke="#58d5c9" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  aep: '<svg class="app-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="1" y="1" width="22" height="22" rx="5" fill="#00005B" stroke="#9999FF" stroke-width="1.5"/><text x="12" y="16" text-anchor="middle" fill="#9999FF" font-family="system-ui,Segoe UI,sans-serif" font-size="11.5" font-weight="700">Ae</text></svg>',
+  jianying: '<svg class="app-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="1" y="1" width="22" height="22" rx="5" fill="#18181b" stroke="#52525b" stroke-width="1.5"/><path d="M5.5 7.5 13 12l-7.5 4.5M18.5 7.5 11 12l7.5 4.5" fill="none" stroke="#f4f4f5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  premiere: '<svg class="app-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="1" y="1" width="22" height="22" rx="5" fill="#00005B" stroke="#EA77FF" stroke-width="1.5"/><text x="12" y="16" text-anchor="middle" fill="#EA77FF" font-family="system-ui,Segoe UI,sans-serif" font-size="11.5" font-weight="700">Pr</text></svg>',
+};
+
+const selectedBundleFormat = () => bundleFormat.value === "bundle" ? bundleMode.value : bundleFormat.value;
+
+function setBundleMenuOpen(open) {
+  bundleMenu.hidden = !open;
+  bundleTrigger.setAttribute("aria-expanded", String(open));
+}
+
+function renderBundleSelect() {
+  const selected = bundleFormat.selectedOptions[0] || bundleFormat.options[0];
+  if (selected) {
+    bundleValue.innerHTML = (BUNDLE_ICONS[selected.value] || "") + "<span></span>";
+    bundleValue.querySelector("span").textContent = selected.textContent;
+  }
+  const items = Array.from(bundleFormat.options).map(opt => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "bundle-option";
+    btn.setAttribute("role", "option");
+    btn.setAttribute("aria-selected", String(opt.value === bundleFormat.value));
+    btn.disabled = opt.disabled;
+    btn.innerHTML = (BUNDLE_ICONS[opt.value] || "") + "<span></span>";
+    btn.querySelector("span").textContent = opt.textContent;
+    btn.addEventListener("click", () => {
+      if (opt.disabled) return;
+      bundleFormat.value = opt.value;
+      setBundleMenuOpen(false);
+      loadBundleOptions();
+      rememberBundle();
+      bundleTrigger.focus();
+    });
+    return btn;
+  });
+  bundleMenu.replaceChildren(...items);
+}
 function setDirectory(path) {
   directory.textContent = directory.title = path;
   $("reset-folder").hidden = path === project.outputDirectory;
@@ -34,13 +80,19 @@ function status(text, error = false) {
   $("notice").textContent = text;
   $("notice").dataset.error = String(error);
 }
+function setSubmitDisabled(disabled) {
+  exportButton.disabled = disabled;
+  packBundleButton.disabled = disabled;
+}
 function savedExportOptions(format) {
   if (["jianying","premiere","bundle_full","bundle_light"].includes(format)) return { resolution: "native" };
+  const resSelect = format === "aep" ? $("aep-resolution") : $("resolution");
+  const fpsSelect = format === "aep" ? $("aep-fps") : $("export-fps");
   const saved = exportPreferences[format] || {};
-  const resolution = Array.from($("resolution").options).some(option => option.value === saved.resolution)
+  const resolution = Array.from(resSelect.options).some(option => option.value === saved.resolution)
     ? saved.resolution : "native";
   const options = { resolution };
-  if (Number.isFinite(saved.fps) && Array.from($("export-fps").options).some(o => o.value === String(saved.fps))) {
+  if (Number.isFinite(saved.fps) && Array.from(fpsSelect.options).some(o => o.value === String(saved.fps))) {
     options.fps = saved.fps;
   }
   if (format === "mp4") {
@@ -54,29 +106,56 @@ function savedExportOptions(format) {
 }
 
 function loadExportOptions() {
+  if (!["mp4", "mov"].includes(exportFormat.value)) exportFormat.value = "mp4";
   const format = exportFormat.value;
   const options = savedExportOptions(format);
-  const bitrate = $("export-bitrate"), engine = $("export-engine");
-  const draft = ["jianying","premiere","bundle_full","bundle_light"].includes(format);
-  $("export-options-title").textContent = format === "jianying" ? "剪映工程"
-    : format === "bundle_full" ? "全量工程包"
-    : format === "bundle_light" ? "轻量工程包"
-    : `${format.toUpperCase()} 导出设置`;
-  $("export").textContent = format === "jianying" ? "打包剪映工程"
-    : format === "bundle_full" ? "打包全量工程"
-    : format === "bundle_light" ? "打包轻量工程"
-    : "开始导出";
-  for (const id of ["resolution", "export-fps"]) {
-    $(id).hidden = document.querySelector(`label[for="${id}"]`).hidden = draft;
-  }
-  $("neural-options").hidden = draft || format === "aep";
+  const bitrate = $("export-bitrate");
+  $("export-options-title").textContent = `${format.toUpperCase()} 导出设置`;
+  exportButton.textContent = "开始导出";
+  $("neural-options").hidden = false;
   for (const field of exportOptions.querySelectorAll("[data-export-for]")) field.hidden = field.dataset.exportFor !== format;
   $("resolution").value = options.resolution;
   $("export-fps").value = options.fps ?? "native";
   bitrate.value = options.bitrateMbps ?? 25;
   bitrate.disabled = format !== "mp4";
+}
+
+function loadBundleOptions() {
+  if (!bundleFormat.selectedOptions[0] || bundleFormat.selectedOptions[0].disabled) bundleFormat.value = "bundle";
+  if (!["bundle_full", "bundle_light"].includes(bundleMode.value)) bundleMode.value = "bundle_full";
+  const group = bundleFormat.value;
+  const format = selectedBundleFormat();
+  const labels = {
+    bundle_full: "打包全量工程",
+    bundle_light: "打包轻量工程",
+    aep: "导出 AEP",
+    jianying: "打包剪映工程",
+    premiere: "导出 Pr XML",
+  };
+  bundleOk.textContent = labels[format] || "开始打包";
+  for (const field of bundleForm.querySelectorAll("[data-bundle-for]")) field.hidden = field.dataset.bundleFor !== group;
+  for (const note of bundleForm.querySelectorAll("[data-bundle-mode]")) note.hidden = group !== "bundle" || note.dataset.bundleMode !== bundleMode.value;
+  const engine = $("export-engine");
   engine.options[1].disabled = !legacyExportAvailable;
-  engine.value = options.engine ?? "direct";
+  if (group === "aep") {
+    const options = savedExportOptions("aep");
+    $("aep-resolution").value = options.resolution;
+    $("aep-fps").value = options.fps ?? "native";
+    engine.value = options.engine ?? "direct";
+  }
+  renderBundleSelect();
+}
+
+function rememberBundle() {
+  const group = bundleFormat.value;
+  exportPreferences.bundleFormat = group;
+  exportPreferences.bundleMode = bundleMode.value;
+  if (group === "aep") {
+    const options = { resolution: $("aep-resolution").value, engine: $("export-engine").value };
+    if ($("aep-fps").value !== "native") options.fps = Number($("aep-fps").value);
+    exportPreferences.aep = options;
+  }
+  try { localStorage.setItem(exportPreference, JSON.stringify(exportPreferences)); } catch {}
 }
 
 const neuralLayers = () => (project.spec.adjustments || []).filter(f => f.kind === "neural" && (f.amount ?? 1) > 0);
@@ -103,12 +182,16 @@ function remember() {
   const options = { resolution: $("resolution").value };
   if ($("export-fps").value !== "native") options.fps = Number($("export-fps").value);
   if (format === "mp4") options.bitrateMbps = Number($("export-bitrate").value);
-  if (format === "aep") options.engine = $("export-engine").value;
   exportPreferences[format] = options;
   try { localStorage.setItem(exportPreference, JSON.stringify(exportPreferences)); } catch {}
 }
 
 exportFormat.addEventListener("change", loadExportOptions);
+bundleFormat.addEventListener("change", () => { loadBundleOptions(); rememberBundle(); });
+bundleMode.addEventListener("change", () => { loadBundleOptions(); rememberBundle(); });
+bundleForm.addEventListener("change", event => {
+  if (event.target !== bundleFormat && event.target !== bundleMode) rememberBundle();
+});
 $("export-options-form").addEventListener("change", event => {
   if (event.target !== exportFormat && event.currentTarget.checkValidity()) remember();
 });
@@ -225,7 +308,7 @@ const exportLabels = {
 
 function showExportJob(info) {
   const terminal = ["done", "failed", "cancelled"].includes(info.status);
-  exportButton.disabled = !terminal;
+  setSubmitDisabled(!terminal);
   if (terminal) {
     activeExportJobId = undefined;
     displayedExportPath = info.render?.aep || info.render?.output;
@@ -284,7 +367,7 @@ async function followExport(jobId) {
     if (activeExportJobId !== jobId) return;
     if (error.status === 404) {
       activeExportJobId = undefined;
-      exportButton.disabled = false;
+      setSubmitDisabled(false);
       showExportStatus("导出任务状态已不可用。", true);
     } else {
       exportEta.hidden = false;
@@ -295,7 +378,7 @@ async function followExport(jobId) {
 }
 
 async function resumeExport() {
-  exportButton.disabled = true;
+  setSubmitDisabled(true);
   displayedExportPath = undefined;
   try {
     const { job } = await api("export/latest");
@@ -304,7 +387,7 @@ async function resumeExport() {
       return;
     }
   } catch {}
-  exportButton.disabled = false;
+  setSubmitDisabled(false);
 }
 
 cancelExport.addEventListener("click", async () => {
@@ -321,28 +404,67 @@ cancelExport.addEventListener("click", async () => {
   }
 });
 
-$("export-options-form").addEventListener("submit", async event => {
-  event.preventDefault();
+async function submitExport(format, options) {
   if (!project || exportButton.disabled || picker.disabled) return;
-  remember();
-  exportButton.disabled = true;
+  const name = outputName.value.trim();
+  if (!name) {
+    showExportStatus("请填写标题后再导出。", true);
+    outputName.focus();
+    return;
+  }
+  setSubmitDisabled(true);
   showExportStatus("正在提交导出…");
   try {
-    const format = exportFormat.value;
-    const options = savedExportOptions(format);
-    if (!$("neural-options").hidden && !neural.disabled && !neural.indeterminate &&
-        neuralLayers().some(layer => (layer.enabled !== false) !== neural.checked)) {
-      options.neural = neural.checked;
-    }
     const { jobId } = await api("export", { format, revision: project.revision, ...options,
-      outputName: outputName.value.trim(), outputDirectory: directory.title });
+      outputName: name, outputDirectory: directory.title });
     activeExportJobId = jobId;
     clearTimeout(exportTimer);
     void followExport(jobId);
   } catch (error) {
     showExportStatus(error.status === 409 ? "工程或导出状态已改变，请刷新页面后重新确认。" : error.message, true);
-    exportButton.disabled = false;
+    setSubmitDisabled(false);
   }
+}
+
+packBundleButton.addEventListener("click", () => {
+  if (!project || packBundleButton.disabled || picker.disabled) return;
+  loadBundleOptions();
+  setBundleMenuOpen(false);
+  bundleDialog.showModal();
+});
+bundleTrigger.addEventListener("click", () => setBundleMenuOpen(bundleMenu.hidden));
+bundleDialog.addEventListener("click", event => {
+  if (!bundleSelect.contains(event.target)) setBundleMenuOpen(false);
+});
+bundleDialog.addEventListener("cancel", event => {
+  if (!bundleMenu.hidden) {
+    event.preventDefault();
+    setBundleMenuOpen(false);
+    bundleTrigger.focus();
+  }
+});
+bundleDialog.addEventListener("close", () => setBundleMenuOpen(false));
+$("bundle-cancel").addEventListener("click", () => bundleDialog.close());
+bundleForm.addEventListener("submit", async event => {
+  event.preventDefault();
+  if (!project || packBundleButton.disabled || picker.disabled) return;
+  rememberBundle();
+  bundleDialog.close();
+  const format = selectedBundleFormat();
+  await submitExport(format, savedExportOptions(format));
+});
+
+$("export-options-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  if (!project || exportButton.disabled || picker.disabled) return;
+  remember();
+  const format = exportFormat.value;
+  const options = savedExportOptions(format);
+  if (!$("neural-options").hidden && !neural.disabled && !neural.indeterminate &&
+      neuralLayers().some(layer => (layer.enabled !== false) !== neural.checked)) {
+    options.neural = neural.checked;
+  }
+  await submitExport(format, options);
 });
 
 async function init() {
@@ -350,23 +472,36 @@ async function init() {
     project = await api("project");
     const blocked=project.spec.adjustments?.some(f=>f.kind==="neural" && f.enabled!==false)??false;
     $("native-block").hidden=!blocked;
-    for(const opt of exportFormat.options){
+    for(const opt of bundleFormat.options){
       if(["jianying","premiere"].includes(opt.value))opt.disabled=blocked;
     }
-    if(exportFormat.selectedOptions[0]?.disabled)exportFormat.value="mp4";
+    const savedBundle = exportPreferences.bundleFormat;
+    if (savedBundle === "bundle_full" || savedBundle === "bundle_light") {
+      bundleFormat.value = "bundle";
+      bundleMode.value = savedBundle;
+    } else if (savedBundle && Array.from(bundleFormat.options).some(o => o.value === savedBundle && !o.disabled)) {
+      bundleFormat.value = savedBundle;
+    } else if (bundleFormat.selectedOptions[0]?.disabled) {
+      bundleFormat.value = "bundle";
+    }
+    if (savedBundle !== "bundle_full" && savedBundle !== "bundle_light" &&
+        ["bundle_full", "bundle_light"].includes(exportPreferences.bundleMode)) {
+      bundleMode.value = exportPreferences.bundleMode;
+    }
     outputName.value = project.outputName;
     setDirectory(project.outputDirectory);
     const meta = project.spec.meta, { width, height } = meta.renderCanvas;
     legacyExportAvailable = project.aeExportSupported !== false;
     $("project-name").textContent = (project.projectTitle || meta.title || "未命名工程") + " · " + project.versionName;
     $("project-info").textContent = [width + " × " + height, meta.fps + " fps", meta.duration + " 秒"].join("　·　");
-    $("resolution").options[0].textContent = "项目分辨率 · " + width + " × " + height;
-    $("export-fps").options[0].textContent = "跟随项目 · " + Number(meta.fps.toFixed(3)) + " fps";
+    $("resolution").options[0].textContent = $("aep-resolution").options[0].textContent = "项目分辨率 · " + width + " × " + height;
+    $("export-fps").options[0].textContent = $("aep-fps").options[0].textContent = "跟随项目 · " + Number(meta.fps.toFixed(3)) + " fps";
     const layers = neuralLayers();
     neural.checked = layers.some(f => f.enabled !== false);
     neural.indeterminate = neural.checked && layers.some(f => f.enabled === false);
     neuralHint();
     loadExportOptions();
+    loadBundleOptions();
     renderExportList(project.exports);
     if (project.externalError) { status(project.externalError, true); return; }
     await resumeExport();

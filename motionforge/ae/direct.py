@@ -3,6 +3,7 @@
 import json
 import math
 import os
+import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
@@ -80,7 +81,7 @@ class DirectCompiler(Compiler):
             nodes.extend(native_nodes)
             return entry
         if entry and (unsupported or entry["t"] in {"text", "vsvg"}
-                      or entry.get("timeRemap") or entry.get("loop") or entry.get("rate", 1) <= 0):
+                      or entry.get("rate", 1) == 0):
             if any(child.parent == layer.id for child in comp.layers):
                 raise ValueError(f"「{layer.name or layer.id}」有子图层且使用了直写暂不支持的属性，请使用旧版导出引擎。")
             if (_layer_local_content_is_static(layer) and layer.transform.skew == 0
@@ -153,6 +154,45 @@ def apply_transform(layer, entry, fps, multiplier=(1, 1), offset=(0, 0)):
     apply_track(transform.scale, entry["scale"], fps, multiplier)
     apply_track(transform.rotation, entry["rot"], fps, (1,))
     apply_track(transform.opacity, entry["op"], fps, (1,))
+
+
+def apply_time_remap(layer, entry, fps, source_duration, source_fps=None):
+    remap = entry.get("timeRemap")
+    loop = bool(entry.get("loop"))
+    rate = entry.get("rate", 1)
+    if not remap and not loop and rate >= 0:
+        return
+    src_fps = source_fps or fps
+    end_t = max(0.0, (source_duration or 0.0) - 1.0 / src_fps) if source_duration else 0.0
+    layer.time_remap_enabled = True
+    prop = layer.property("ADBE Time Remapping")
+    prop.remove_all_keys()
+    if remap:
+        layer.start_time = 0
+        apply_track(prop, remap, fps, (1,))
+        return
+    in_t = round(entry["inF"], 6) / fps
+    out_t = round(entry["outF"], 6) / fps
+    media_start = entry.get("mediaStart", 0.0)
+    if rate < 0 and not media_start and source_duration:
+        media_start = end_t
+    start_val = max(0.0, min(end_t, media_start)) if source_duration else max(0.0, media_start)
+    end_val = start_val + (out_t - in_t) * rate
+    if loop and source_duration:
+        prop.set_value_at_time(in_t, start_val)
+        prop.set_value_at_time(out_t, end_val)
+        prop.expression = (
+            f"var m = {start_val} + (time - {in_t}) * {rate};\n"
+            f"m - Math.floor(m / {source_duration}) * {source_duration};"
+        )
+    else:
+        clamped = max(0.0, min(end_t, end_val)) if source_duration else max(0.0, end_val)
+        prop.set_value_at_time(in_t, start_val)
+        prop.set_value_at_time(out_t, clamped)
+        prop.expression = (
+            f"var m = {start_val} + (time - {in_t}) * {rate};\n"
+            f"Math.max(0, Math.min(m, {end_t}));"
+        )
 
 
 def hold_keys(prop, times, values):
@@ -248,14 +288,18 @@ def write_aep(manifest, compiled, output, progress, before_publish=None):
         done += 1
         progress("writing-aep", done, total)
 
-    def footage(path, name, sequence=False, video=False):
+    def footage(path, name, sequence=False, video=False, premul=False):
         if path not in media:
             options = ImportOptions(output / path)
             options.sequence = sequence
             source = project.import_file(options)
             source.name, source.parent_folder = name, media_folder
             if video and source.main_source.has_alpha:
-                source.main_source.alpha_mode = AlphaMode.STRAIGHT
+                if premul:
+                    source.main_source.alpha_mode = AlphaMode.PREMULTIPLIED
+                    source.main_source.premul_color = (0, 0, 0)
+                else:
+                    source.main_source.alpha_mode = AlphaMode.STRAIGHT
             if sequence:
                 source.main_source.conform_frame_rate = fps
             media[path] = source
@@ -281,11 +325,16 @@ def write_aep(manifest, compiled, output, progress, before_publish=None):
                 layer = comp.add(comps[entry["cid"]])
                 layer.collapse_transformation = entry["collapse"]
                 rate = entry.get("rate", 1)
-                if rate != 1:
-                    layer.stretch = 100.0 / rate
-                layer.start_time = entry["startF"] / fps - entry.get("mediaStart", 0) / rate
+                if entry.get("timeRemap") or entry.get("loop") or rate < 0:
+                    layer.start_time = entry["startF"] / fps
+                    apply_time_remap(layer, entry, fps, comps[entry["cid"]].duration, fps)
+                else:
+                    if rate != 1:
+                        layer.stretch = 100.0 / rate
+                    layer.start_time = entry["startF"] / fps - entry.get("mediaStart", 0) / rate
             elif kind in {"image", "video"}:
-                source = footage(entry["src"], entry["assetName"], video=kind == "video")
+                source = footage(entry["src"], entry["assetName"], video=kind == "video",
+                                 premul=bool(entry.get("premulAlpha")))
                 if entry.get("cameraSync"):
                     source = camera_shot(entry, output, folders["components"], media_folder, source)
                     shots.append(source)
@@ -310,9 +359,13 @@ def write_aep(manifest, compiled, output, progress, before_publish=None):
                     layer.audio_enabled = False
                 elif kind == "video":
                     rate = entry.get("rate", 1)
-                    if rate != 1:
-                        layer.stretch = 100.0 / rate
-                    layer.start_time = entry["inF"] / fps - entry["mediaStart"] / rate
+                    if entry.get("timeRemap") or entry.get("loop") or rate < 0:
+                        layer.start_time = entry["inF"] / fps
+                        apply_time_remap(layer, entry, fps, entry.get("sourceDuration", 0), entry.get("sourceFps"))
+                    else:
+                        if rate != 1:
+                            layer.stretch = 100.0 / rate
+                        layer.start_time = entry["inF"] / fps - entry["mediaStart"] / rate
                     layer.audio_enabled = False
             elif kind == "box":
                 width, height = entry["size"]["v"]
@@ -405,7 +458,10 @@ def export_direct(project, root: Path, *, progress, before_publish=None, deliver
         for index, source in enumerate(sources, start=1):
             target = assets / source.name
             if not target.exists():
-                os.replace(source, target)
+                try:
+                    os.replace(source, target)
+                except OSError:
+                    shutil.move(str(source), str(target))
             progress("packaging", index, len(sources))
         progress("writing-aep")
         path, comp_count, media_count = write_aep(manifest, compiled, output, progress, before_publish)
