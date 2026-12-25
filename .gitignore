@@ -1,5 +1,6 @@
 /.venv/
 /.motionforge/
+/.dsh-media-private/
 /.mcp.json
 /.codex/config.toml
 /.agents/plugins/wsmotion/mcp_config.json

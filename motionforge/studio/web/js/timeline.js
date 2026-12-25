@@ -1,5 +1,5 @@
 import { releaseStrip, stripArt } from "./strip.js?v=3";
-import { cutting, cutRows } from "./cut.js?v=9";
+import { cutting, cutRows } from "./cut.js?v=13";
 
 const $ = id => document.getElementById(id);
 const typeLabels = { video: "视频", image: "图片", text: "文字", shape: "形状", precomp: "合成", solid: "色块", null: "控制" };
@@ -271,12 +271,7 @@ export class Timeline {
     this.audioShots = [];
     if (cutting) {
       cutRows(this, fragment);
-      fragment.append(this.playhead);
-      this.node.replaceChildren(fragment);
-      this.node.dispatchEvent(new Event("cut-render"));
-      this.playhead.style.height = "0px";
-      this.setTime(this.time);
-      return;
+      return this._mountRows(fragment);
     }
     if (this.audioOnly || (this.cut && !this.query)) this.shots(fragment);
     const matches = (...values) => values.join(" ").toLowerCase().includes(this.query);
@@ -322,8 +317,14 @@ export class Timeline {
     }
     $("row-count").textContent = this.audioOnly ? count + " 音轨" : layers.length + " 层";
     if (!layers.length && !count) fragment.append(div("empty", this.query ? "没有匹配项" : this.audioOnly ? "尚无音轨" : "此处没有图层"));
+    this._mountRows(fragment);
+  }
+
+  _mountRows(fragment) {
     fragment.append(this.playhead);
     this.node.replaceChildren(fragment);
+    if (cutting) this.node.dispatchEvent(new Event("cut-render"));
+    // Exclude the old playhead height when measuring the new rows.
     this.playhead.style.height = "0px";
     this._currentShot = null;
     this._measure();

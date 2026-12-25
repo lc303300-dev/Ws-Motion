@@ -16,7 +16,38 @@ test('visible zero goes directly to Relax without a Fast submission',async()=>{
   assert.deepEqual(modes,['relax'])
 })
 const rejected={success_jobs:[],failure_jobs:[{code:'FAST_HOURS_EXHAUSTED'}]}
+test('read-only preflight never infers a positive balance from missing text',async()=>{
+  const tool=withSpeed({name:'whoami',handler:async()=>({signed_in:true})})
+  for(const [label,expected] of [['You’ve run out of Fast Hours!','exhausted'],['Fast 额度已用尽','exhausted'],['Fast time: 0.01','unknown'],['','unknown']]){
+    const client={transport:{evaluateInPage:async()=>visibleZero(label)}}
+    assert.equal((await tool.handler({},{client})).fast_quota,expected)
+  }
+})
+test('failed request UUID is not a successful job or a reason to retry twice',async()=>{
+  const id='00000000-0000-4000-8000-000000000000'
+  const raw={success_jobs:[],failure_jobs:[{id,code:'NOT_ENOUGH_FAST_HOURS'}],request_id:id}
+  assert.ok(quotaFailure(raw))
+  for(const other of [{job_id:id},{jobs:[{id}]},{success_jobs:[{id}]},{id},{status:403},{failure_jobs:[{id,code:'UNKNOWN'}]}])
+    assert.equal(quotaFailure({...raw,...other}),false)
+  const calls=[]
+  const client={request:async(_,o)=>{calls.push(o.body.prompt);return raw}}
+  const tool=withSpeed({name:'submit_imagine',handler:(_,c)=>c.client.request('/api/submit-jobs',{body:{f:{mode:'fast'},prompt:'flight'}})})
+  await assert.rejects(tool.handler({},{client}),/Relax submission returned zero/)
+  assert.deepEqual(calls,['flight','flight --relax'])
+})
 const message='Out of fast hours. No job was created.'
+test('quota banner appearing after rejection requires proof of non-creation',async()=>{
+  for(const [reply,expected] of [[{success_jobs:[],failure_jobs:[{}]},2],
+    [{success_jobs:[],failure_jobs:[{message:'moderation'}]},1],[{job_ids:['queued']},1]]){
+    let calls=0
+    const client={transport:{evaluateInPage:async()=>calls>0},request:async()=>++calls===1?reply:{job_ids:['ok']}}
+    const tool=withSpeed({name:'submit_imagine',handler:(_,c)=>c.client.request('/api/submit-jobs',{body:{f:{mode:'fast'},prompt:'river'}})})
+    const result=tool.handler({},{client})
+    if(reply.failure_jobs&&expected===1)await assert.rejects(result,/zero successful/)
+    else await result
+    assert.equal(calls,expected)
+  }
+})
 test('preserve inherited Slipway settings and original client',async()=>{
   const ctx=Object.create({config:{defaultVersion:'9'}})
   ctx.client={request:async()=>rejected}
@@ -53,7 +84,7 @@ for(const name of ['imagine','submit_imagine','submit_architecture']){
     await assert.rejects(withSpeed(tool,true).handler({speed:'fast'},ctx))
     assert.deepEqual(modes,['fast'])
     modes.length=0
-    await withSpeed(tool).handler({speed:'relax'},ctx)
+    await assert.rejects(withSpeed(tool).handler({speed:'relax'},ctx),/Relax submission returned zero/)
     assert.deepEqual(modes,['relax'])
     ctx.client.request=async(_,opts)=>!opts.body.prompt.endsWith(' --relax')?rejected:{job_ids:['ok']}
     assert.equal((await withSpeed(tool).handler({speed:'fast'},ctx)).speed,'relax')

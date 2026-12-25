@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os'
 import {join,resolve} from 'node:path'
 import {schedule,fastRejected} from './queue.mjs'
 import {board,editSpec} from './board.mjs'
-import {checkPair,referencePairs,checkComparison} from './input.mjs'
+import {checkInputs,checkPair,referencePairs,checkComparison} from './input.mjs'
 import {createHash} from 'node:crypto'
 import {spawnSync} from 'node:child_process'
 import {fileURLToPath} from 'node:url'
@@ -20,7 +20,7 @@ test('B workflow uses scene and character in order, keeps style local and restor
   }
   try{
     process.chdir(tmp)
-    const brief=cli('brief.example.json')
+    const brief=cli('legacy-b.example.json')
     const {references}=JSON.parse(readFileSync(brief,'utf8'))
     mkdirSync('references/NewCampaign/v01',{recursive:true})
     mkdirSync('.local/mj-uploads',{recursive:true})
@@ -235,8 +235,8 @@ test('MJ uses only the front crop and rejects the original multi-view sheet',()=
   const base=mkdtempSync(join(tmpdir(),'wsmj-front-'))
   try{
     mkdirSync(join(base,'references'))
-    const hero={id:'hero',role:'character',file:'references/sheet.png',multiView:true}
-    const scene={id:'scene',role:'scene',file:'references/scene.png'}
+    const hero={id:'hero',role:'character',file:'references/sheet.png',upload:true,multiView:true}
+    const scene={id:'scene',role:'scene',file:'references/scene.png',upload:true}
     const front='references/front.png'
     for(const file of [hero.file,scene.file,front]){
       writeFileSync(join(base,file),Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),Buffer.from(file)]))
@@ -245,8 +245,61 @@ test('MJ uses only the front crop and rejects the original multi-view sheet',()=
     assert.throws(get,/Missing front/)
     hero.mjFrontFile=front
     assert.deepEqual([...get().uploads.values()],[scene.file,front])
+    hero.mjCropFile=front
+    delete hero.mjFrontFile
+    assert.deepEqual([...get().uploads.values()],[scene.file,front])
     assert.equal(hero.file,'references/sheet.png')
     writeFileSync(join(base,front),readFileSync(join(base,hero.file)))
     assert.throws(get,/Full character sheet/)
   }finally{rmSync(base,{recursive:true,force:true})}
+})
+
+test('mixed V9 batch keeps authorized style separate through archive, review and edits',()=>{
+  const old=process.cwd(),tmp=mkdtempSync(join(tmpdir(),'mj-mixed-'))
+  try{
+    process.chdir(tmp)
+    for(const dir of ['references','.local/mj-uploads','logs'])mkdirSync(dir,{recursive:true})
+    const references=['scene','character','style'].map(role=>{
+      const file='references/'+role+'.png'
+      const bytes=Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),Buffer.from(role)])
+      writeFileSync(file,bytes)
+      const key=createHash('sha256').update(bytes).digest('hex')
+      writeFileSync('.local/mj-uploads/'+key+'.json',JSON.stringify({state:'ready',url:'https://cdn.midjourney.com/u/test/'+role+'.png'}))
+      return {id:role,role,file,upload:true}
+    })
+    const shots=[{},{scene:'scene'},{character:'character'},{styleRef:'style'},
+      {scene:'scene',character:'character',styleRef:'style'}].map((fields,i)=>({
+        id:'S'+i,prompt:'A boat at dusk --v 9'+(fields.styleRef?' --sw 75':''),...fields}))
+    assert.throws(()=>referencePairs({references,shots:[{id:'local',styleCard:'style'},shots[3]]}),/duplicates/)
+    assert.throws(()=>referencePairs({references,shots:[{...shots[3],styleCard:'style'}]}),/Invalid style/)
+    const brief={project:'Mixed',version:'v01',references,shots}
+    for(const value of [false,undefined]){
+      references[2].upload=value
+      assert.throws(()=>referencePairs(brief),/excluded style/)
+    }
+    references[2].upload=true
+    writeFileSync('mixed.json',JSON.stringify(brief))
+    const result=spawnSync(process.execPath,[fileURLToPath(new URL('prepare.mjs',import.meta.url)),'mixed.json','--archive'],{encoding:'utf8',windowsHide:true})
+    assert.equal(result.status,0,result.stderr)
+    const path='prompts/Mixed/v01.json',plan=JSON.parse(readFileSync(path))
+    const {pairs}=referencePairs(plan)
+    for(const s of plan.shots){
+      checkInputs(s,pairs.get(s.id))
+      assert.throws(()=>checkInputs({...s,args:{...s.args,style_refs:['unapproved']}},pairs.get(s.id)))
+      assert.equal(s.args.image_prompts?.length??0,Number(!!s.scene)+Number(!!s.character))
+      assert.equal(s.args.style_refs?.length??0,Number(!!s.styleRef))
+      if(s.styleRef)assert.match(s.preview,/--sref mjref:/)
+      mkdirSync(s.output,{recursive:true})
+      writeFileSync(join(s.output,'job-0.png'),'original')
+      writeFileSync('logs/Mixed-v01-'+s.id+'.jsonl',JSON.stringify({status:'accepted',job_ids:['job']}))
+    }
+    const b=board(path)
+    assert.deepEqual(b.view.groups[2].pair,[null,'ref-character'])
+    assert.equal(b.view.groups[3].style,'ref-style')
+    for(const [i,n] of [1,2,2,1,3].entries()){
+      const task=b.edit(b.items.get('S'+i+'-01'))
+      assert.equal(task.inputs.length,n)
+      assert.ok(!task.inputs.includes(resolve(references[2].file)))
+    }
+  }finally{process.chdir(old);rmSync(tmp,{recursive:true,force:true})}
 })

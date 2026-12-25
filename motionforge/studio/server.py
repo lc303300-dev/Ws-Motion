@@ -9,6 +9,7 @@ import json
 import math
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -62,7 +63,7 @@ from motionforge.studio.media_import import import_name, place_import, probe_imp
 from motionforge.studio.movie_cache import fingerprints, movie_key
 from motionforge.studio.export_destination import destination, export_name, next_output, pick_folder
 from motionforge.studio.state import Conflict, ProjectStore
-from motionforge.studio import editorial, review, source_library
+from motionforge.studio import editorial, review, review_images, source_library
 
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -705,6 +706,24 @@ class Viewport:
         return metadata, binary
 
 
+def _retry_readonly_unlink(func, path, exc_info):
+    """Retry only ordinary, unshared Windows files in the confirmed deletion."""
+    error = exc_info[1]
+    if os.name != "nt" or func is not os.unlink or getattr(error, "winerror", None) != 5:
+        raise error
+    info = os.lstat(path)
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+            or info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            or not info.st_file_attributes & stat.FILE_ATTRIBUTE_READONLY):
+        raise error
+    os.chmod(path, stat.S_IWRITE)
+    try:
+        func(path)
+    except OSError:
+        os.chmod(path, info.st_mode)
+        raise
+
+
 def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
     tasks = tasks.resolve()
     if regression_fixture_id(path, tasks):
@@ -1285,6 +1304,12 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                     failed.append(str(target))
             if failed:
                 raise HTTPException(409, "无法还原目录，请检查 " + "、".join(failed)) from error
+            # Only remove empty staging directories after a successful rollback.
+            for directory, _, _ in os.walk(staging, topdown=False):
+                try:
+                    os.rmdir(directory)
+                except OSError:
+                    pass
             raise HTTPException(409, f"无法移动项目目录，未删除文件：{error}") from error
         remaining = refresh_library().groups
         if split_key(initial_id)[0] in members and remaining:
@@ -1293,7 +1318,7 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
         last_error = None
         for _ in range(6):
             try:
-                shutil.rmtree(staging)
+                shutil.rmtree(staging, onerror=_retry_readonly_unlink)
                 last_error = None
                 break
             except OSError as error:
@@ -1372,6 +1397,30 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
     @app.post("/api/review")
     def change_review(body: review.Change, project: str):
         return review.review(workspace(project).store, tasks, project, body)
+
+    @app.post("/api/review/wechat")
+    def paste_wechat(request: Request, project: str):
+        if (not request.client or request.client.host not in ("127.0.0.1", "::1")
+                or request.url.hostname not in ("localhost", "127.0.0.1", "::1")
+                or request.headers.get("origin") != str(request.base_url).rstrip("/")
+                or request.headers.get("sec-fetch-site") != "same-origin"):
+            raise HTTPException(403, "请在本机 Studio 审阅页粘贴微信意见。")
+
+        review.review_path(workspace(project).store.path, tasks, project)
+        return review_images.wechat_clipboard()
+
+    @app.post("/api/review/clipboard")
+    def clipboard_images(project: str, images: list[str]):
+        review.review_path(workspace(project).store.path, tasks, project)
+        return review_images.clipboard_files(tasks, images)
+
+    @app.get("/api/review/image")
+    def review_image(project: str, name: str):
+        sheet = review.review_path(workspace(project).store.path, tasks, project)
+        path = review_images.attachment(sheet, name)
+        if not path.is_file() or not any(name in n.images for n in review.read_sheet(sheet, project).notes):
+            raise HTTPException(404, "审阅图片不存在。")
+        return FileResponse(path, headers={"X-Content-Type-Options": "nosniff"})
 
     @app.get("/api/versions")
     def list_versions(project: str | None = None):

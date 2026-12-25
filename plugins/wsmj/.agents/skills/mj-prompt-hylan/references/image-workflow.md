@@ -28,18 +28,18 @@
 
 ## 区分“描述图片”与“把图片交给 MJ”
 
-用户仅要求反推时，分别给出独立可用、语义对应的英文与中文文本提示词就已完成。保留人物/产品造型、模仿特定风格等需求，才额外推荐对应参考功能。
+用户仅要求反推时给英文稿，要求双语时补语义一致的中文稿。保留人物/产品造型、模仿特定风格等需求，才额外推荐对应参考功能。
 
 | 目标 | 路由 | 关键区别 |
 | --- | --- | --- |
 | 内容、构图、配色受到图片启发 | Image Prompt | 普通图像引导，不保证精确重建 |
 | 只借鉴媒介、质感、配色、光线 | Style Reference | 不承担角色身份或产品轮廓锁定 |
 | V7 保留角色或物体外观 | Omni Reference | 单张图，`--oref`；先查参数限制 |
-| V9 编辑或保留形态 | V8.2 Edit Model | 见 [V9 说明](v9.md)，建筑扩展 edit_refs 使用网页附件，单图回传已验证。默认用 V9 灵感图生成整张，再按选片洗图 |
+| V9 编辑或保留形态 | V8.2 Edit Model | 见 [V9 说明](v9.md)，建筑扩展 edit_refs 使用网页附件，单图回传已验证。需要保留原图时使用编辑，不擅自改成灵感图 |
 | V8.1 / V8.2 保留参考主体或修改图片 | Edit Model / Attach to prompt | 最多四张图；可使用明确修改指令 |
 | 用户指定 V6 系列角色参考 | 旧版 Character Reference | 按目标版本核验 `--cref`，不拿来默认服务 V7/V8 |
 
-来源：[Image Prompts](https://docs.midjourney.com/hc/en-us/articles/32040250122381-Image-Prompts)、[Style Reference](https://docs.midjourney.com/hc/en-us/articles/32180011136653-Style-Reference)、[Omni Reference](https://docs.midjourney.com/hc/en-us/articles/36285124473997-Omni-Reference)、[Edit Model](https://docs.midjourney.com/hc/en-us/articles/48495453462797-Edit-Model)。核验日期：2026-10-18。
+来源：[Image Prompts](https://docs.midjourney.com/hc/en-us/articles/32040250122381-Inspiration-Images)、[Style Reference](https://docs.midjourney.com/hc/en-us/articles/32180011136653-Style-Reference)、[Omni Reference](https://docs.midjourney.com/hc/en-us/articles/36285124473997-Omni-Reference)、[Edit Model](https://docs.midjourney.com/hc/en-us/articles/48495453462797-Edit-Model)。
 
 ## 网页与 Discord 交付
 

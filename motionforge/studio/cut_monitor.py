@@ -73,11 +73,19 @@ def monitor(project, root, layer, frame, ai, edge=1280, live=False):
     fx = cut_color.effect(project, "neural", t) if ai else None
     with _lock:
         use_live = bool(live and fx and fx.settings.passes==1 and cut_live.available())
-        raw, base, neural, fast = decode(project, root, layer, frame, fx, edge, use_live)
-        frames = {"base":base}
-        plates = {"raw":raw, "base":rgb(base)}
-        has_model = cut_finish.model_path(root).is_file()
-        if neural:
+        if layer.type == "image":
+            raw, base, enhanced = cut_fx.still_plates(project, root, layer, fx, t, edge)
+            plates = {"raw":raw, "base":base}
+            if enhanced is not None:
+                plates["ai"] = enhanced
+            frames = set(plates) - {"raw"}
+            has_model, fast = False, use_live
+        else:
+            raw, base, neural, fast = decode(project, root, layer, frame, fx, edge, use_live)
+            frames = {"base":base}
+            plates = {"raw":raw, "base":rgb(base)}
+            has_model = cut_finish.model_path(root).is_file()
+        if layer.type == "video" and neural:
             frames["ai"] = neural
             plates["ai"] = rgb(neural)
             if has_model or layer.finishMix:
@@ -101,7 +109,7 @@ def monitor(project, root, layer, frame, ai, edge=1280, live=False):
                     h,w = visible.shape[:2]
                     output = cut_live.plate(cv2.cvtColor(visible[:h-h%2,:w-w%2],cv2.COLOR_RGB2RGBA))
                     scopes[key] = scope(output)
-        cacheable = bool(neural and sum(1 for _ in cut_fx.ranges(project, frame, frame+1)) == 1)
+        cacheable = bool("ai" in plates and sum(1 for _ in cut_fx.ranges(project, frame, frame+1)) == 1)
         return {"frame":frame, "images":images, "model":has_model, "live":fast, "cacheable":cacheable,
                 "scopes":scopes, "instruments":instruments(output.reformat(format="p010le"))}
 

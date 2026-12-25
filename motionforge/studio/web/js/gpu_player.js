@@ -109,7 +109,11 @@ function sourcePositions(layer) {
 
 function drawMedia(ctx, source, iw, ih, width, height, fit) {
   if (!iw || !ih) return;
-  if (width === iw && height === ih && fit === "native") {
+  // Keep framing in source coordinates, but sample the actual downscaled bitmap.
+  const raster = source instanceof ImageBitmap || source instanceof HTMLCanvasElement;
+  const rx = raster ? source.width / iw : 1;
+  const ry = raster ? source.height / ih : 1;
+  if (width === iw && height === ih && fit === "native" && rx === 1 && ry === 1) {
     ctx.drawImage(source, 0, 0);
     return;
   }
@@ -128,7 +132,7 @@ function drawMedia(ctx, source, iw, ih, width, height, fit) {
     dx = (width - dw) / 2;
     dy = (height - dh) / 2;
   }
-  ctx.drawImage(source, sx, sy, sw, sh, dx, dy, dw, dh);
+  ctx.drawImage(source, sx*rx, sy*ry, sw*rx, sh*ry, dx, dy, dw, dh);
 }
 
 function buildCssFilter(effects) {
@@ -325,6 +329,8 @@ export class GPUPlayer {
     const prevAssets = this.project?.assets;
     this.time = time;
     this.project = project;
+    this.stillLane = !!project && !project.spec.compositions.main.layers.some(l=>["video","precomp"].includes(l.type))
+      && !Object.values(project.spec.assets||{}).some(a=>a.sourceKey);
     this.hasFrame = false;
     this.holdSince = null;
     this.overrides.clear();
@@ -936,6 +942,13 @@ export class GPUPlayer {
       const h = layer.height || (fit === "native" ? ih : comp.height);
       const bounds = [0, 0, w, h];
       const pending = imgEntry && !imgEntry.bitmap && !imgEntry.failed;
+      const drawStill = ctx => {
+        const bitmap = imgEntry?.bitmap;
+        if (!bitmap) return;
+        const source = compId === "main" && (this.stillLane || layer.grade)
+          ? colorSource(this, layer, t, bitmap, bitmap.width, bitmap.height) : bitmap;
+        drawMedia(ctx, source, imgEntry.width, imgEntry.height, w, h, fit);
+      };
       if (layer.effects?.length && !liveOverlay(layer)) {
         const sprite = this._getSprite(compId, layer);
         return {
@@ -946,7 +959,7 @@ export class GPUPlayer {
               const [bl, bt, br, bb] = sprite.bounds;
               ctx.drawImage(sprite.bitmap, bl, bt, br - bl, bb - bt);
             } else if (imgEntry?.bitmap) {
-              drawMedia(ctx, imgEntry.bitmap, imgEntry.width, imgEntry.height, w, h, fit);
+              drawStill(ctx);
             }
           },
         };
@@ -954,9 +967,7 @@ export class GPUPlayer {
       return {
         bounds,
         pending,
-        draw: ctx => {
-          if (imgEntry?.bitmap) drawMedia(ctx, imgEntry.bitmap, imgEntry.width, imgEntry.height, w, h, fit);
-        },
+        draw: drawStill,
       };
     }
 
@@ -1170,6 +1181,7 @@ export class GPUPlayer {
   _isSettledEntry(entry, t) {
     const { state, pending } = entry;
     const layer = state.layer;
+    if (layer.type === "image" && (this.stillLane || layer.grade)) return false;
     if (pending || (layer.blend ?? "normal") !== "normal" || layer.masks?.length) return false;
     if (layer.type === "video" || layer.type === "precomp" || layer.type === "null") return false;
     if (layer.type === "shape" && layer.trim) return false;

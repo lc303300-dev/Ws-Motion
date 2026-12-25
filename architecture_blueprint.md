@@ -11,6 +11,7 @@
 
 | 决策项 | 定稿结论 | 强约束 |
 | --- | --- | --- |
+| **交互分工** | **主 Agent，轻用户** | Studio 和所有插件共用。Agent 负责执行与验证，依据用户实际任务自主决定哪些操作值得常驻、按需出现或由 Agent 完成。开发与验收见 [Agent 优先](AGENT-WORKFLOWS.md#token-极简与-agent-优先)。 |
 | **技术栈与去 Node.js** | **100% 纯 Python 3.11 底座 + 零构建原生前端** | **彻底去除 Node.js / npm 依赖**（无 `package.json`、无 `node_modules`、无 Vite/Webpack）；除 AE 内部脚本引擎必需的 ExtendScript (`build.jsx`) 外，`AfterFX.exe -r`、`aerender.exe` 调度与 8 点 SSIM 对帧全部用纯 Python 实现。 |
 | **中文字体排版策略** | **双轨确定性排版** | 设计稿 1:1 复刻直用逐行/逐字坐标；自由排版/网页改字使用自研轻量 `TextShaper`（`uharfbuzz` + `fontTools` + 字体回退链 + `cmap` 缺字检测），不强依赖不稳定的 `SkParagraph`。 |
 | **网页预览与交互模式** | **AE 式 RAM Preview + 原生 SVG Gizmo** | 拖拽单帧走 WS 二进制帧（`0.5x` 拖拽 / `1.0x` 停手补帧）+ 客户端 60fps SVG Gizmo；动态播放采用 `0.5x` 帧缓冲 + 浏览器 WebAudio 同步播 BGM/SFX，不做实时音视频流媒体编码。 |

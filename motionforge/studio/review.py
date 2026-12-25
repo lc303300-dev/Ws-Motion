@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from motionforge.export.ffmpeg_pipe import frame_count
 from motionforge.io import atomic_json
+from motionforge.studio.review_images import attachment, save_images
 from motionforge.versions import regression_fixture_id, split_key, version_key, version_name
 
 
@@ -25,7 +26,8 @@ class Change(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     revision: int = Field(ge=0)
     fingerprint: str
-    action: Literal["add", "edit", "resolve", "reopen", "delete"]
+    action: Literal["add", "import", "edit", "resolve", "reopen", "delete"]
+    images: list[str] = Field(default_factory=list, max_length=20)
     id: str = Field(pattern=r"^[a-zA-Z0-9_-]{8,64}$")
     frame: int | None = Field(default=None, ge=0)
     text: str | None = Field(default=None, max_length=10000)
@@ -33,9 +35,10 @@ class Change(BaseModel):
 
 class Note(BaseModel):
     id: str
-    frame: int = Field(ge=0)
+    frame: int | None = Field(ge=0)
+    images: list[str] = Field(default_factory=list)
     fps: float = Field(gt=0)
-    seconds: float = Field(ge=0)
+    seconds: float | None = Field(ge=0)
     duration: float = Field(gt=0)
     fingerprint: str
     text: str
@@ -92,18 +95,25 @@ def apply_change(sheet, change, meta, digest):
         raise HTTPException(409, "意见或工程已更新，请核对后重试。")
     note = next((n for n in sheet.notes if n.id == change.id), None)
     text = (change.text or "").strip()
-    if change.action in ("add", "edit") and not text:
+    imported = change.action == "import"
+    if change.images and not imported:
+        raise HTTPException(422, "仅导入意见可附图。")
+    if imported and change.frame is not None:
+        raise HTTPException(422, "聊天意见不绑定帧。")
+    if imported and not text and change.images:
+        text = "请查看所附截图。"
+    if change.action in ("add", "import", "edit") and not text:
         raise HTTPException(422, "请填写意见。")
     now = datetime.now(timezone.utc).isoformat()
-    if change.action == "add":
+    if change.action in ("add", "import"):
         if note:
             raise HTTPException(409, "该意见已存在，请核对列表。")
-        if change.frame is None or change.frame >= frame_count(meta.duration, meta.fps):
+        if not imported and (change.frame is None or change.frame >= frame_count(meta.duration, meta.fps)):
             raise HTTPException(422, "帧号超出当前片长。")
         sheet.notes.append(Note(id=change.id, frame=change.frame, fps=meta.fps, duration=meta.duration,
-                                seconds=change.frame / meta.fps, fingerprint=digest, text=text,
+                                seconds=None if imported else change.frame / meta.fps, fingerprint=digest, text=text,
                                 status="pending", createdAt=now, updatedAt=now))
-        sheet.notes.sort(key=lambda n: n.seconds)
+        sheet.notes.sort(key=lambda n: n.seconds if n.seconds is not None else float("inf"))
     elif not note:
         raise HTTPException(409, "该意见已被删除，请核对列表。")
     elif change.action == "delete":
@@ -130,8 +140,20 @@ def review(store, tasks, key, change=None):
                     raise HTTPException(409, "工程暂时无法读取，请修复后重试。")
                 with writer_lock(path):
                     sheet = read_sheet(path, key)
+                    removed = [attachment(path, name) for n in sheet.notes if n.id == change.id
+                               and change.action == "delete" for name in n.images]
                     apply_change(sheet, change, store.project.meta, digest)
-                    atomic_json(path, sheet.model_dump())
+                    created = []
+                    try:
+                        if change.images:
+                            sheet.notes[-1].images = save_images(path, change.images, created)
+                        atomic_json(path, sheet.model_dump())
+                    except Exception:
+                        for image in created:
+                            image.unlink(missing_ok=True)
+                        raise
+                    for image in removed:
+                        image.unlink(missing_ok=True)
             return {**sheet.model_dump(), "fingerprint": digest,
                     "path": path.relative_to(tasks.parent).as_posix()}
     except ValidationError as error:

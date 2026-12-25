@@ -375,8 +375,10 @@ class Layer(Model):
 
     @model_validator(mode="after")
     def required_fields(self):
-        if (self.grade is not None or self.finishMix is not None) and self.type != "video":
-            raise ValueError("仅视频片段支持独立调色")
+        if self.grade is not None and self.type not in ("video", "image"):
+            raise ValueError("仅视频和静图片段支持独立调色")
+        if self.finishMix is not None and self.type != "video":
+            raise ValueError("仅视频片段支持神经精修")
         if self.reverseTrim and (self.playbackRate >= 0 or self.type not in {"video", "precomp"}):
             raise ValueError("reverseTrim needs reverse playback")
         if self.positionedText and not self.preferFullFont and any(

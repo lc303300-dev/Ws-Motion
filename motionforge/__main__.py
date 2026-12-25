@@ -1314,6 +1314,8 @@ def parser():
     commands = app.add_subparsers(dest="command", required=True)
     from motionforge.workspace import add_command as add_workspace
     add_workspace(commands)
+    from motionforge.wsreview import add_command as add_review
+    add_review(commands)
     quick = commands.add_parser("quick", help="Local Studio shortcuts without an Agent")
     quick.add_argument("operation", choices=("open", "status", "state", "sessions", "seek", "play",
                                             "pause", "refresh", "extend", "undo", "redo", "context"))
@@ -1714,7 +1716,7 @@ def main(argv=None):
     args = parser().parse_args(argv)
     from motionforge.agent_output import COMMAND
     # These commands already have explicit paging or a protocol/text contract.
-    direct = {"workspace", "cut", "spec", "edit", "handoff", "quick", "studio",
+    direct = {"review", "workspace", "cut", "spec", "edit", "handoff", "quick", "studio",
               "dreamina-guides", "dreamina-prompt", "inspire", "shot-plan",
               "pack", "unpack", "relink"}
     raw = args.raw or os.environ.get("MOTIONFORGE_RAW") == "1" or args.command in direct

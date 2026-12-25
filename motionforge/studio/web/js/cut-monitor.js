@@ -39,7 +39,7 @@ export function gradeMonitor(jump,message,remember) {
   }
   function position(project,shots,current) {
     if(!enabled)return;
-    const videos=shots.filter(s=>s.item && s.layer.type==="video");
+    const videos=shots.filter(s=>s.item && ["video","image"].includes(s.layer.type));
     const key=JSON.stringify([project.projectId,videos.map(s=>[s.layer.id,s.start,s.end,s.layer.assetId,s.layer.mediaStart,s.layer.playbackRate,s.layer.timeRemap])]);
     if(lastGrid!==key) {
       lastGrid=key;

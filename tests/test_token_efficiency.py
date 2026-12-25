@@ -291,8 +291,10 @@ class TokenEfficiencyTests(unittest.TestCase):
 
     def test_mcp_compact_output_tool_names_and_status_limit(self):
         names = [t["name"] for t in mcp_server.TOOLS]
-        self.assertEqual(len(names), 10)
+        self.assertEqual(len(names), 14)
         self.assertEqual(set(names), {
+            "wsmotion_review_create", "wsmotion_review_update",
+            "wsmotion_review_status", "wsmotion_review_results",
             "wsmotion_cut", "wsmotion_workspace",
             "wsmotion_api_settings_read",
             "wsmotion_api_settings_update",

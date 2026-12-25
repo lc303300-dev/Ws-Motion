@@ -1,23 +1,11 @@
 {
   "project": "NewCampaign",
   "version": "v01",
-  "shared": {
-    "title": "建筑与人物",
-    "style": "低角度硬侧光，斜切阴影，奶油白与深棕色，细微胶片颗粒",
-    "person": "One adult woman with a sleek low bun, small gold hoops, a sleeveless ivory linen waistcoat, wide-leg trousers and beige sandals."
-  },
-  "references": [
-    {"id":"cast","role":"character","file":"references/NewCampaign/v01/character.png","source":"本地角色卡","upload":true},
-    {"id":"S01","role":"scene","file":"references/NewCampaign/v01/S01.png","source":"本地场景卡","upload":true},
-    {"id":"light","role":"style","file":"references/NewCampaign/v01/light.png","source":"本地风格片","upload":false}
-  ],
   "shots": [
     {
-      "id":"S01","title":"回廊","scene":"S01","character":"cast","styleCard":"light",
-      "composition":"门内向外斜拍，人物在下半幅，前景保留一条门框。",
-      "light":"阳光从左侧斜切墙面，清晰人影落在右侧。",
-      "change":"Curved stone arcade with flared ivory supports, thin bronze bands and a narrow fountain channel.",
-      "prompt":"One adult woman in a sleeveless ivory linen waistcoat, wide-leg trousers and beige sandals pauses beside a flared limestone column with a thin bronze band. Sleek low bun, small gold hoops. Full length, seen obliquely from a bronze doorway along a curved arcade toward a narrow fountain channel. A sweeping dark soffit fills the upper third. Low hard sunlight from the left cuts diagonally across the wall, her shadow falling to the right. Warm ivory highlights, deep brown shade, fine film grain, luxury fashion photograph --ar 3:4 --iw 0.85 --raw --v 9"
+      "id": "S01",
+      "title": "穿过光带",
+      "prompt": "A tiny figure crosses a narrow strip of sunlight in a vast shadowed arcade. Seen from high above, the curved wall fills most of the frame. --v 9"
     }
   ]
 }

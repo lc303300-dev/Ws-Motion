@@ -58,7 +58,10 @@ class Renderer:
         self.shared_images = shared_images
         self.videos = OrderedDict()
         self.enhanced = {}
+        self._enhanced_still = (None, None)
         self.monitor_stills = {}
+        self.still_lut = cut_color.still_lane(project) and any(
+            a.kind == "lut" and a.enabled and a.amount for a in project.adjustments)
         self.source_video_sizes = {}
         self.images = OrderedDict()
         self.image_bytes = 0
@@ -166,7 +169,8 @@ class Renderer:
         factor = min(width / comp.width, height / comp.height)
         skip = 0
         clear = skia.ColorTRANSPARENT if alpha else color(self.project.meta.backgroundColor[:7])
-        if not self.playback and not alpha and 0 <= t < comp.duration:
+        dynamic_stills = self.still_lut or self.enhanced or self.monitor_stills
+        if not self.playback and not alpha and not dynamic_stills and 0 <= t < comp.duration:
             key = composition, width, height
             prefix, plated, prefix_boxes = self.static_prefix.get(key, (None, None, None))
             if prefix is None:
@@ -205,7 +209,7 @@ class Renderer:
             with saved(canvas):
                 canvas.translate((width - comp.width * factor) / 2, (height - comp.height * factor) / 2)
                 canvas.scale(factor, factor)
-                if self.playback and boxes is None:
+                if self.playback and boxes is None and not dynamic_stills:
                     self._playback_composition(canvas, composition, comp, t, width, height)
                 else:
                     self._composition(canvas, composition, comp, t, boxes, (composition,), skip=skip)
@@ -579,7 +583,9 @@ class Renderer:
                 for mask in layer.masks:
                     operation = skia.ClipOp.kDifference if mask.inverted else skia.ClipOp.kIntersect
                     canvas.clipPath(skia_path(mask.path), operation, True)
-                if not animated and layer.type == "image" and image_effect is not None and not layer.masks:
+                if (not animated and layer.type == "image" and image_effect is not None
+                        and not layer.masks and layer.id not in self.enhanced
+                        and layer.id not in self.monitor_stills and not self.still_lut and not layer.grade):
                     img, left, top, right, bottom = self._filtered_image(layer, bounds, content, image_effect)
                     paint = skia.Paint(Alphaf=state.opacity)
                     if img.width() == right - left and img.height() == bottom - top:
@@ -696,6 +702,17 @@ class Renderer:
             fit = layer.fit or ("cover" if kind == "video" else "native")
             if kind == "image":
                 image, original = self.preview_image(layer.assetId, self._current_target_edge)
+                if layer_path[0] == "main" and len(layer_path) == 2:
+                    path = next((p for a,b,p in self.enhanced.get(layer.id, ()) if a <= t < b), None)
+                    if layer.id in self.monitor_stills:
+                        image = self.monitor_stills[layer.id]
+                    elif path is not None:
+                        if self._enhanced_still[0] != path:
+                            data = skia.Data.MakeWithCopy(path.read_bytes())
+                            self._enhanced_still = (path, skia.Image.MakeFromEncoded(data).makeRasterImage())
+                        image = self._enhanced_still[1]
+                    elif self.still_lut or layer.grade:
+                        image = cut_color.grade_image(image, cut_color.recipe(self.project, self.root, layer, t))
             else:
                 main = comp is self.project.compositions["main"]
                 segment = next(((a, path) for a, b, path in self.enhanced.get(layer.id, ())

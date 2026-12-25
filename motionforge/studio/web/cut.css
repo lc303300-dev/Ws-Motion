@@ -1,6 +1,33 @@
 body:not(.cutting) .cut-only, .reviewing .cut-only,
 .cutting :is(.inspector, #gizmo, .snap-switch, .timeline-tabs, #layer-search, #row-count) { display:none }
-.cutting { --panel:#1e1e22; --well:#101012; --border:#35353b; --accent:#58e0cf; background:#101012 }
+.cutting {
+  --panel:#1c1e23; --well:#111318; --border:#34373e; --accent:#63decb;
+  --muted:#a5abb6; --control:#292c33; --selected:#213e3c;
+  background:var(--well);
+}
+.cutting :is(.cut-panel,.cut-bin,#grade-tools,.viewer,dialog) :where(button,select,input:not([type=range])) {
+  border-radius:6px; font-variant-numeric:tabular-nums;
+}
+.cutting :is(.cut-panel,.cut-bin,#grade-tools,.viewer,dialog) :where(select,input:not([type=range])) {
+  background:var(--well); accent-color:var(--accent);
+}
+.cutting :is(.cut-panel,.cut-bin,#grade-tools,.viewer,dialog) :where(button,select):enabled:hover {
+  border-color:#626977; filter:brightness(1.12);
+}
+.cutting :is(.cut-panel,dialog) input[type=range] {
+  appearance:none; height:20px; margin:0; cursor:pointer;
+  border:none; background:transparent; accent-color:var(--accent);
+}
+.cutting :is(.cut-panel,dialog) input[type=range]::-webkit-slider-runnable-track {
+  background:var(--rail,#484e58); height:4px; border-radius:4px;
+}
+.cutting :is(.cut-panel,dialog) input[type=range]::-webkit-slider-thumb {
+  appearance:none; width:12px; height:12px; margin-top:-4px; border-radius:50%;
+  background:var(--accent); box-shadow:0 0 0 2px var(--panel);
+}
+.cutting :is(.cut-panel,dialog) input[type=range]:disabled { opacity:.38; cursor:default }
+.cutting dialog { color:inherit; background:var(--panel); border:1px solid var(--border); border-radius:12px }
+.cutting dialog::backdrop { background:#05070bbd; backdrop-filter:blur(4px) }
 .cutting:not(.reviewing) .workspace {
   grid-template-columns:clamp(235px,22vw,410px) minmax(0,1fr) clamp(300px,23vw,410px);
   grid-template-areas:"bin viewer inspector" "sequence sequence sequence";
@@ -14,7 +41,13 @@ body:not(.cutting) .cut-only, .reviewing .cut-only,
 #grade-tools,#grade-views,.grading:not(.reviewing) :is(.cut-bin,.viewer>.panel-head>span,.viewer .preview-controls),.reviewing #grade-screen { display:none }
 .grading:not(.reviewing) #grade-views { display:flex; align-items:center; gap:8px; overflow:auto; margin:auto; font-size:12px }
 #grade-views :is(select,button),#grade-tools :is(select,button) { padding:4px 7px; font-size:12px; white-space:nowrap }
-#grade-wipe { min-width:48px; width:min(10vw,145px); accent-color:var(--accent) }
+#grade-wipe { min-width:36px; width:min(10vw,145px); accent-color:var(--accent) }
+@media(max-width:1050px) {
+  .grading:not(.reviewing) #grade-views { gap:4px }
+  #grade-views>span { display:none }
+  #grade-views select { min-width:0 }
+  #grade-views button { flex:none }
+}
 #grade-link { display:grid; place-items:center; width:34px; height:32px; flex:none; padding:0; border:1px solid transparent; background:transparent; border-radius:6px }
 #grade-link:hover { background:#303840; border-color:#536069 }
 #grade-link[aria-pressed=true] { background:#203f40; border-color:var(--accent) }
@@ -37,7 +70,8 @@ body:not(.cutting) .cut-only, .reviewing .cut-only,
 }
 #grade-chart { width:100%; height:100%; background:#0e1113; border-radius:4px }
 #grade-tools nav,#grade-scenes { display:flex; justify-content:space-between; align-items:center; gap:4px }
-#grade-tools nav { overflow:auto; white-space:nowrap }
+#grade-tools nav { white-space:nowrap }
+#grade-meter { min-width:0 }
 #grade-close { color:var(--accent) }
 #grade-scenes span { color:#adb1b9; font-size:11px }
 #grade-tools table { width:100%; border-spacing:0 4px; font-size:11px; text-align:right; font-variant-numeric:tabular-nums }
@@ -57,12 +91,22 @@ body:not(.cutting) .cut-only, .reviewing .cut-only,
 .cut-panel,.cut-bin { display:grid; min-height:0; grid-template-rows:40px minmax(0,1fr) auto; font-size:12px }
 .cut-panel { grid-area:inspector; grid-template-rows:38px 36px minmax(0,1fr) auto }
 #fx-tabs,.fx-actions { display:flex; align-items:center; gap:5px; padding:4px 0 }
-#fx-tabs { padding:0 9px; border-block:1px solid var(--border) }
-#fx-tabs button { flex:1; padding-inline:3px; border:0; background:transparent; color:#aaaeb5 }
-#fx-tabs button[aria-pressed=true] { background:#26403e; color:var(--accent) }
+#fx-tabs { padding:3px 8px; gap:2px; border-block:1px solid var(--border) }
+#fx-tabs button { flex:1 0 auto; padding-inline:5px; border:0; background:transparent; color:#aaaeb5 }
+#fx-tabs button[aria-pressed=true] { background:var(--selected); color:var(--accent) }
 #fx-controls label { display:flex; gap:8px; align-items:center; min-height:32px; justify-content:space-between }
-#fx-controls label span { min-width:54px }
-#fx-controls output { width:34px; text-align:right; font-variant-numeric:tabular-nums }
+#fx-controls label span { min-width:58px }
+#fx-controls input.bipolar {
+  --rail:linear-gradient(to right,transparent calc(50% - 1px),#b4bdc9 calc(50% - 1px) calc(50% + 1px),transparent calc(50% + 1px)),var(--tones,#484e58);
+}
+#fx-controls input[aria-label="色温"] { --tones:linear-gradient(90deg,#659ce5,#50535b,#efb15d) }
+#fx-controls input[aria-label="色调"] { --tones:linear-gradient(90deg,#5ebb91,#50535b,#c17ecb) }
+#fx-controls input[aria-label="曝光"] { --tones:linear-gradient(90deg,#343840,#aab2bc) }
+#fx-controls[data-panel=grade] label { min-height:29px }
+@media(max-height:800px) {
+  #fx-controls[data-panel=grade] label { min-height:26px }
+  .cut-panel .cut-scroll { padding-block:8px }
+}
 #fx-controls input { width:0; min-width:0; flex:1; accent-color:var(--accent) }
 #fx-controls input[type=number] { padding:4px }
 #fx-controls select { max-width:75%; padding:4px }
@@ -91,10 +135,33 @@ body:not(.cutting) .cut-only, .reviewing .cut-only,
 .speed-length i { flex:1; color:#909099; text-align:center }
 .speed-panel p { color:#b1b6bf; font-variant-numeric:tabular-nums }
 .speed-panel p.invalid { color:#ffc77b }
-.cut-panel:has(.speed-panel) > footer { display:none }
+.cut-panel:has(#fx-shot[hidden]) > footer { display:none }
 .speed-panel footer { position:sticky; bottom:-12px; justify-content:flex-end; padding:7px 0; border-top:1px solid var(--border); background:var(--panel) }
 #fx-controls .speed-presets button { padding:0; background:none }
-.fx-actions button { overflow:hidden; text-overflow:ellipsis }
+.cut-panel,.cut-scroll,#fx-controls { min-width:0 }
+.cut-panel header strong { font-size:13px }
+#cut-index { color:var(--muted); font-variant-numeric:tabular-nums }
+#fx-controls { overflow-wrap:anywhere }
+#fx-controls p { color:var(--muted); line-height:1.65 }
+.fx-heading { display:flex; gap:8px; align-items:center; justify-content:space-between; margin-bottom:6px }
+.fx-heading:not(:first-child),#fx-controls details { margin-top:10px; padding-top:10px; border-top:1px solid var(--border) }
+.fx-heading strong { font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+#fx-controls summary { padding:4px 0; color:var(--muted); cursor:pointer }
+#fx-controls summary:hover { color:var(--accent) }
+#fx-controls output { text-align:right; font-variant-numeric:tabular-nums; flex:none; width:46px; padding:2px 5px; border-radius:5px; background:var(--well); color:#dbe4ea }
+#fx-controls select { min-width:0; text-overflow:ellipsis }
+#fx-controls label:has(select) { margin-block:5px }
+.fx-actions { gap:6px; margin-top:4px }
+.fx-actions button { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis }
+#fx-controls .fx-remove { color:#ffa59e; background:transparent }
+#fx-controls .fx-switch { border:none; color:var(--muted); font-size:11px; flex:none }
+#fx-controls .fx-switch::before { content:""; display:inline-block; width:7px; height:7px; margin-right:5px; border-radius:50%; background:currentColor }
+#fx-controls .fx-switch[aria-checked=true],#fx-controls nav button[aria-pressed=true] { background:var(--selected); color:var(--accent) }
+#fx-controls .fx-modes { display:flex; padding:3px; background:var(--well); border-radius:7px; margin-bottom:6px }
+#fx-controls .fx-modes button { flex:1; border:none }
+#fx-controls .fx-modes button[aria-pressed=false] { background:transparent; color:var(--muted) }
+#fx-controls .speed-panel p:empty { display:none }
+#fx-controls .speed-panel p.invalid { color:#ffc77b }
 #fx-frame,#fx-live { position:absolute; inset:0; width:100%; height:100%; pointer-events:none }
 .reviewing :is(#fx-frame,#fx-live) { display:none }
 #fx-wipe { width:min(7vw,95px); accent-color:var(--accent); margin:0 }
@@ -195,7 +262,7 @@ body:not(.cutting) .cut-only, .reviewing .cut-only,
 .cut-bin nav,.cut-panel header,.cut-panel footer div,.gain { display:flex; align-items:center; gap:6px }
 .cut-panel header,.cut-bin nav { padding:0 10px; border-bottom:1px solid var(--border) }
 .cut-panel header strong { margin-right:auto }
-.cut-bin nav button,.cut-panel button { padding:5px 8px; background:#2c2c31 }
+.cut-bin nav button,.cut-panel button { padding:5px 8px; background:var(--control) }
 .cut-bin nav button,#bin-path button,#bin-info button { padding:4px 6px; background:none; border:0; color:#bbc4ce; font-size:12px }
 .cut-bin nav button:hover,#bin-path button:hover,#bin-info button:hover { background:#34343a; color:var(--accent) }
 #bin-import { margin-left:auto; color:var(--accent); background:#23403f }
@@ -242,7 +309,7 @@ body:not(.cutting) .cut-only, .reviewing .cut-only,
 #source-position { width:100%; accent-color:var(--accent); margin:12px 0 }
 #source-range { color:var(--accent); margin-bottom:0 }
 #source-selection { width:100%; white-space:normal; color:var(--accent); margin-bottom:5px }
-.cut-panel footer { padding:10px 12px; border-top:1px solid var(--border) }
+.cut-panel > footer { padding:10px 12px; border-top:1px solid var(--border) }
 #cut-note { width:100%; padding:7px; margin-bottom:7px; background:#161619 }
 #cut-scope { flex:1; min-width:0; background:#2a2a2f }
 #cut-copy,.cutting button.primary { color:#112826; background:var(--accent); font-weight:600 }

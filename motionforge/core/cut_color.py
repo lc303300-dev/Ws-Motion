@@ -89,9 +89,16 @@ def effect(project, kind, t):
                  and x.start <= t < x.end), None)
 
 
+def still_lane(project):
+    return not (any(l.type in ("video", "precomp") for l in project.compositions["main"].layers)
+                or any(a.sourceKey for a in project.assets.values()))
+
+
 def recipe(project, root, layer, t, override=None):
     src = project.assets[layer.assetId].inputLut
     look = effect(project, "lut", t)
+    if look and layer.type == "image" and not still_lane(project):
+        look = None
     grade = override or layer.grade
     if grade and not grade.enabled:
         src, grade = None, None

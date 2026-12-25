@@ -6,8 +6,9 @@
   <title>MotionForge Studio Lite</title>
   <link rel="stylesheet" href="/static/style.css?v=16">
   <link rel="stylesheet" href="/static/edit.css?v=10">
-  <link rel="stylesheet" href="/static/review.css?v=1">
-  <link rel="stylesheet" href="/static/cut.css?v=12">
+  <link rel="stylesheet" href="/static/review.css?v=7">
+  <link rel="stylesheet" href="/static/cut.css?v=13">
+  <link rel="stylesheet" href="/static/looks.css?v=3">
   <link rel="stylesheet" href="/static/navigation.css?v=1">
   <script type="module" src="/static/js/navigation.js?v=1"></script>
 </head>
@@ -45,6 +46,7 @@
     <button id="review-back">返回</button>
     <strong>审阅</strong>
     <span id="review-title"></span>
+    <button id="review-paste" title="只复制选中的微信反馈，不加入审阅列表" disabled>粘贴微信</button>
     <button id="review-copy" disabled>复制给 Agent（0）</button>
   </header>
 
@@ -75,11 +77,11 @@
     <section class="cut-only" id="grade-tools" aria-label="调色台">
       <nav><strong id="grade-signal">调色台</strong>
         <select id="grade-meter" aria-label="示波器"><option>亮度波形</option><option>矢量示波器</option></select>
-        <button id="grade-close">回到素材</button>
+        <button id="grade-close">退出调色</button>
       </nav>
       <canvas id="grade-chart" aria-label="当前输出信号"></canvas>
       <table><thead><tr><th>IRE</th><th>暗部</th><th>中间</th><th>高光</th><th>过白</th></tr></thead><tbody id="grade-values"></tbody></table>
-      <div id="grade-scenes"><strong id="grade-total">镜头</strong><span>点击定位 · 原片缩略图</span></div>
+      <div id="grade-scenes"><strong id="grade-total">镜头</strong><span>原片</span></div>
       <div id="grade-shots"></div>
     </section>
     <section class="viewer" aria-label="合成预览">
@@ -165,7 +167,7 @@
       </div>
     </aside>
     <aside class="cut-only cut-panel" aria-label="剪辑工作区">
-      <header><strong>Agent 剪辑</strong><span id="cut-index"></span>
+      <header><strong>当前镜头</strong><span id="cut-index"></span>
         <button id="cut-prev">上一镜</button><button id="cut-next">下一镜</button>
       </header>
       <nav id="fx-tabs"><button>镜头</button><button>调色</button><button>LUT</button><button>AI 增强</button><button>变速</button></nav>
@@ -368,11 +370,27 @@
     </form>
   </dialog>
 
+  <div id="wechat-notice" class="review-only" role="status" hidden></div>
+  <dialog id="review-chat" aria-labelledby="review-chat-title">
+    <div class="chat-bar">
+      <strong id="review-chat-title">微信反馈</strong>
+      <select id="chat-self" aria-label="选择我的微信昵称" hidden></select>
+      <button id="chat-edit" class="quiet">编辑文字</button>
+    </div>
+    <div id="chat-stream" tabindex="0"></div>
+    <textarea hidden rows="9" maxlength="10000" aria-label="反馈文字" placeholder="粘贴聊天记录或截图，也可以补充说明"></textarea>
+    <p role="status"></p>
+    <footer>
+      <button id="chat-close" class="quiet">取消</button>
+      <button id="chat-copy" class="primary">复制给 Agent</button>
+    </footer>
+  </dialog>
   <dialog class="confirm-dialog" id="review-fallback">
     <h2 class="confirm-title">请手动复制审阅意见</h2>
     <textarea readonly rows="12" aria-label="待复制的意见"></textarea>
     <form method="dialog" class="confirm-actions"><button>关闭</button></form>
   </dialog>
-  <script type="module" src="/static/js/app.js?v=59"></script>
+  <dialog id="chat-photo" aria-label="查看原图"><button>关闭</button><img alt="反馈原图"></dialog>
+  <script type="module" src="/static/js/app.js?v=69"></script>
 </body>
 </html>

@@ -44,6 +44,6 @@ export async function schedule({ready,pending,start,wait,download,sample,slots=5
 export function fastRejected(e){
   const msg=String(e.message)
   return !/timeout|429|403|captcha|challenge|permission|denied|unauthori[sz]ed|rate limit/i.test(msg)
-    && /(?:out of|no (?:remaining )?|insufficient )\s*fast (?:gpu )?(?:hours|time|minutes)|fast (?:gpu )?(?:hours|time|minutes) (?:are |is )?(?:exhausted|depleted)/i.test(msg)
+    && /(?:out of|no (?:remaining )?|insufficient |not enough )\s*fast (?:gpu )?(?:hours|time|minutes)|fast (?:gpu )?(?:hours|time|minutes) (?:are |is )?(?:exhausted|depleted|used up|limit reached)|fast\s*(?:时长|时间|额度)已(?:耗尽|用尽|用完)/i.test(msg)
     && /no job (?:was )?created|job (?:was )?not (?:created|submitted)|rejected before submission/i.test(msg)
 }

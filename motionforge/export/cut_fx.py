@@ -169,8 +169,11 @@ def ranges(project, first=0, stop=None):
     def frame(t):
         return math.ceil(t * fps - 1e-8)
 
-    for layer in project.compositions["main"].layers:
-        if not layer.enabled or layer.type != "video":
+    layers = project.compositions["main"].layers
+    # Match the picture lane in cut.js. Never treat overlays in video edits as plates.
+    video_lane = not cut_color.still_lane(project)
+    for layer in layers:
+        if not layer.enabled or layer.type != ("video" if video_lane else "image"):
             continue
         for fx in project.adjustments:
             if fx.kind != "neural" or not fx.enabled or not fx.amount:
@@ -181,6 +184,13 @@ def ranges(project, first=0, stop=None):
             if start < end:
                 if project.assets[layer.assetId].neural:
                     raise ValueError("请从未增强的原片启用 AI，不能重复增强")
+                if layer.type == "image":
+                    cuts = sorted({frame(t) for look in project.adjustments
+                                   if look.kind == "lut" and look.enabled and look.amount
+                                   for t in (look.start, look.end) if start < frame(t) < end})
+                    for cut in cuts:
+                        yield layer, fx, start, cut
+                        start = cut
                 yield layer, fx, start, end
 
 
@@ -306,6 +316,36 @@ def enhance(work, source, dest, settings, amount, dims, count, cancel, on_progre
     _verify_output(dest, dims, count, cancel)
 
 
+def still_plates(project, root, layer, fx, t, edge, cancel=None):
+    """Enhance once per source span, before the animated transform and masks."""
+    import cv2
+    import numpy as np
+    from PIL import Image
+    from motionforge.schema.project import resolve_asset
+    from motionforge.studio import cut_live
+
+    with Image.open(resolve_asset(root, project.assets[layer.assetId].src)) as source:
+        image = source.convert("RGBA")
+        if edge:
+            image.thumbnail((edge, edge), Image.Resampling.LANCZOS)
+        raw = np.asarray(image)
+        cube = cut_color.recipe(project, root, layer, t)
+        original = np.asarray(image.filter(cube[1])) if cube else raw
+    if not fx:
+        return raw, original, None
+    full = fx.model_copy(update={"amount": 1, "settings": fx.settings.model_copy(update={"original": 0})})
+    pixels = original.copy()
+    for _ in range(fx.settings.passes):
+        if cancel:
+            cancel()
+        pixels = cut_live.render(pixels, full, object(), 0)
+    weight = fx.amount * (1 - fx.settings.original)
+    if weight < 1:
+        pixels = cv2.addWeighted(pixels, weight, original, 1-weight, 0)
+    pixels[:, :, 3] = original[:, :, 3]
+    return raw, original, pixels
+
+
 @contextmanager
 def prepared(project, root, *, frame=None, count=1, cancel=None, progress=None, preview_edge=1280):
     spans = list(ranges(project, frame or 0, None if frame is None else frame+count))
@@ -326,6 +366,15 @@ def prepared(project, root, *, frame=None, count=1, cancel=None, progress=None, 
                     progress(i + max(0.0, min(1.0, frac)), total_spans)
 
             emit(0.0)
+            if layer.type == "image":
+                path = work / f"enhanced-{i}.png"
+                from PIL import Image
+                _, _, pixels = still_plates(project, root, layer, fx, start/fps,
+                                             None if delivery else preview_edge, cancel)
+                Image.fromarray(pixels).save(path, compress_level=1)
+                result.setdefault(layer.id, []).append((start/fps, end/fps, path))
+                emit(1.0)
+                continue
             source = work / "input.mp4"
             path = work / f"enhanced-{i}.mp4"
             w, h, rate, actual_source = prepare_input(

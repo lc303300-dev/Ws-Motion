@@ -1,6 +1,7 @@
 """Regression tests for the editable colour stack. No GPU or external media required."""
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 import numpy as np
@@ -38,6 +39,60 @@ class ColorPipeline(unittest.TestCase):
         self.assertEqual(list(ranges(p,52,53)), [])
         p.adjustments[0].enabled = False
         self.assertEqual(list(ranges(p)), [])
+
+    def test_still_lane_enhances_once_and_preserves_alpha_and_timing(self):
+        from PIL import Image
+        from motionforge.export.cut_fx import prepared
+        from motionforge.renderer.skia_engine import Renderer
+        self.doc["assets"]["photo"] = dict(type="image", src="photo.png")
+        layers = self.doc["compositions"]["main"]["layers"]
+        photo = dict(id="photo", type="image", assetId="photo")
+        layers.append(photo)
+        self.assertEqual(len(list(ranges(Project.model_validate(self.doc)))), 2)
+        layers[:] = [photo]
+        self.doc["adjustments"] = [self.ai]
+        self.ai["settings"]["original"] = 0
+        Image.new("RGBA", (64,64), (255,0,0,128)).save(self.root / "photo.png")
+        project = Project.model_validate(self.doc)
+        def green(pixels,*args):
+            pixels[:] = (0,255,0,255)
+            return pixels
+        with patch("motionforge.studio.cut_live.render",side_effect=green) as render:
+            with prepared(project,self.root) as plates, Renderer(project,self.root) as renderer:
+                renderer.enhanced = plates
+                start, end, path = plates["photo"][0]
+                self.assertEqual((start,end),(1.96,2.08))
+                with Image.open(path) as image:
+                    self.assertEqual(image.getpixel((0,0)),(0,255,0,128))
+                def sample(t):
+                    surface,_ = renderer.render(t)
+                    return surface.makeImageSnapshot().toarray(colorType=skia.kRGBA_8888_ColorType)[10,10,:3].argmax()
+                self.assertEqual([sample(t) for t in (1.92,1.96,2,2.08)], [0,1,1,0])
+            render.assert_called_once()
+
+    def test_still_grade_and_timed_lut_feed_neural_once(self):
+        from PIL import Image
+        from motionforge.export.cut_fx import prepared
+        from motionforge.renderer.skia_engine import Renderer
+        self.doc["assets"] = {"a":dict(type="image",src="photo.png")}
+        self.doc["compositions"]["main"]["layers"] = [
+            dict(id="still",type="image",assetId="a",grade={"exposure":1})]
+        self.ai.update(start=0,end=4)
+        Image.new("RGB",(64,64),(32,32,32)).save(self.root/"photo.png")
+        (self.root/"test.cube").write_text("LUT_3D_SIZE 2\n"+"1 0 0\n"*8,encoding="utf-8")
+        p = Project.model_validate(self.doc)
+        self.assertEqual([(a,b) for _,_,a,b in ranges(p)],[(0,25),(25,75),(75,100)])
+        def samples(renderer):
+            for t in (0,1,3,4):
+                surface,_ = renderer.render(t,scale=.25)
+                yield surface.makeImageSnapshot().toarray(colorType=skia.kRGBA_8888_ColorType)[4,4,:3].tolist()
+        expected = [[64]*3,[255,0,0],[64]*3,[64]*3]
+        with Renderer(p,self.root) as renderer:
+            self.assertEqual(list(samples(renderer)),expected)
+        with patch("motionforge.studio.cut_live.render",side_effect=lambda pixels,*args:pixels):
+            with prepared(p,self.root) as plates, Renderer(p,self.root) as renderer:
+                renderer.enhanced = plates
+                self.assertEqual(list(samples(renderer)),expected)
 
     def test_dlss_uses_viewport_ratio_and_edge_limit(self):
         from motionforge.studio.cut_api import preview_edge

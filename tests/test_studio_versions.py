@@ -1,3 +1,6 @@
+import os
+import shutil
+import stat
 import tempfile
 import unittest
 from io import BytesIO
@@ -101,6 +104,33 @@ class StudioVersions(unittest.TestCase):
                 self.routes["/api/project", "GET"](key)
         self.assertEqual(len(list(self.spec.parent.iterdir())), 2)
 
+    @unittest.skipUnless(os.name == "nt", "Windows read-only attribute")
+    def test_delete_project_with_readonly_reference(self):
+        ref = self.tasks / "cut/01-ref/只读文案.docx"
+        ref.parent.mkdir()
+        ref.write_bytes(b"sample")
+        ref.chmod(stat.S_IREAD)
+        delete = self.routes["/api/projects/delete", "POST"]
+        result = delete(server.DeleteProject(projectId="cut"))
+        self.assertEqual(result["deleted"], "cut")
+        self.assertFalse((self.tasks / "cut").exists())
+        self.assertFalse(list(self.tasks.glob("_deleting-*")))
+
+    @unittest.skipUnless(os.name == "nt", "Windows read-only attribute")
+    def test_readonly_retry_preserves_shared_file(self):
+        original = self.tasks / "shared.docx"
+        original.write_bytes(b"shared")
+        ref = self.tasks / "cut/shared.docx"
+        os.link(original, ref)
+        original.chmod(stat.S_IREAD)
+        try:
+            with self.assertRaises(PermissionError):
+                shutil.rmtree(self.tasks / "cut", onerror=server._retry_readonly_unlink)
+            self.assertFalse(original.stat().st_mode & stat.S_IWRITE)
+            self.assertEqual(original.read_bytes(), b"shared")
+        finally:
+            original.chmod(stat.S_IWRITE)
+
     def test_delete_group_requires_current_members_and_preserves_unrelated_tasks(self):
         old = "_archive/2025/old"
         for key in (old, "keep"):
@@ -128,6 +158,7 @@ class StudioVersions(unittest.TestCase):
 
         with patch.object(Path, "rename", locked), self.assertRaises(HTTPException):
             delete(request)
+        self.assertFalse(list(self.tasks.glob("_deleting-*")))
         self.assertTrue((self.tasks / old / "project/spec.json").is_file())
         self.assertTrue(self.spec.is_file())
         self.assertEqual(delete(request)["nextProjectId"], "keep")

@@ -41,4 +41,4 @@ include = ["motionforge*"]
 
 [tool.setuptools.package-data]
 "motionforge.ae" = ["jsx/*.jsx"]
-"motionforge.studio" = ["web/*.html", "web/*.css", "web/js/*.js", "web/js/*.json", "web/vendor/three/LICENSE", "web/vendor/three/build/*.js", "web/vendor/three/examples/jsm/*/*.js"]
+"motionforge.studio" = ["looks.zip", "web/*.html", "web/*.css", "web/js/*.js", "web/js/*.json", "web/vendor/three/LICENSE", "web/vendor/three/build/*.js", "web/vendor/three/examples/jsm/*/*.js"]

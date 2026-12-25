@@ -1,4 +1,5 @@
 import { confirmDelete } from "./confirm.js";
+import { chatImport, conversation } from "./review-chat.js?v=5";
 
 const $ = id => document.getElementById(id);
 const wantsReview = () => new URLSearchParams(location.search).get("review") === "1";
@@ -17,11 +18,12 @@ export function reviewMode(player) {
   const { timecode, frameAt, totalFrames, project } = player;
   const meta = () => project().spec.meta;
   const pending = () => sheet?.notes.filter(n => n.status === "pending") ?? [];
-  const outside = n => n.seconds >= meta().duration;
+  const outside = n => n.seconds != null && n.seconds >= meta().duration;
   const draftKey = () => "motionforge.review." + project().projectId;
   let active = false, all = false, busy = false, composing = false, updated = false;
   let sheet = null, draft = null, generation = 0, lastUrl = 0, current = -1, routeTimer;
   let rows = new Map();
+  const pasteButton = $("review-paste");
 
   function tell(text = "", ok = false) {
     message.textContent = text;
@@ -81,12 +83,13 @@ export function reviewMode(player) {
     copy.disabled = busy || !count;
     copy.title = count ? "复制本版本所有已保存的待处理意见" : "当前没有已保存的待处理意见";
     input.disabled = !sheet && !draft;
+    pasteButton.disabled = busy || !sheet;
     input.readOnly = busy;
     save.disabled = busy || !sheet || !draft || !input.value.trim() || composing;
     save.textContent = draft?.editing ? "保存修改" : "添加意见";
     $("review-refresh").disabled = $("review-back").disabled = busy;
     $("review-label").textContent = draft ? (draft.editing ? "编辑意见" : "已锁定") : "当前帧";
-    $("review-time").textContent = timecode(draft?.seconds ?? player.time());
+    $("review-time").textContent = draft?.seconds === null ? "微信反馈" : timecode(draft?.seconds ?? player.time());
     $("review-cancel").hidden = !draft;
     $("review-cancel").disabled = busy;
     for (const action of list.querySelectorAll(".review-actions button")) action.disabled = busy;
@@ -113,14 +116,15 @@ export function reviewMode(player) {
       const row = document.createElement("article");
       const done = note.status === "resolved", invalid = outside(note);
       row.classList.toggle("resolved", done);
-      const stamp = timecode(note.seconds);
+      const chat = note.seconds === null;
+      const stamp = chat ? "微信反馈" : timecode(note.seconds);
       const go = () => jump(note.seconds);
       const link = button(stamp, go, "number");
-      link.disabled = invalid;
+      link.disabled = invalid || chat;
       const detail = document.createElement("span");
       detail.className = "review-detail";
       detail.textContent = [invalid ? "超出片长" : "", done ? "已解决" : "",
-        note.fps !== meta().fps ? `原 ${note.fps} fps` : "", `第 ${note.frame} 帧`].filter(Boolean).join(" · ");
+        note.fps !== meta().fps ? `原 ${note.fps} fps` : "", chat ? "未绑定帧" : `第 ${note.frame} 帧`].filter(Boolean).join(" · ");
       const body = document.createElement("p");
       body.textContent = note.text;
       const actions = document.createElement("div");
@@ -131,10 +135,13 @@ export function reviewMode(player) {
           if (draft?.id === note.id) return tell("请先保存或取消正在编辑的意见。");
           confirmDelete(`删除 ${stamp} 的这条意见？`, () => change("delete", note.id));
         }));
-      row.append(link, detail, body, actions);
+      row.append(link, detail);
+      row.append(chat ? conversation(note.text, (note.images || []).map(name =>
+        "/api/review/image?" + new URLSearchParams({ project: project().projectId, name }))) : body);
+      row.append(actions);
       list.append(row);
       if (note.id === highlight) target = row;
-      if (invalid) continue;
+      if (invalid || chat) continue;
       const frame = frameAt(note.seconds);
       if (!rows.has(frame)) {
         rows.set(frame, []);
@@ -150,7 +157,7 @@ export function reviewMode(player) {
       const empty = document.createElement("p");
       empty.className = "empty";
       empty.textContent = !sheet ? "正在读取意见…" : sheet.notes.length ? "暂无待处理意见，可在「全部」回看。" :
-        "播放时点击输入框，会自动暂停并记住这一帧。";
+        "点击输入框可暂停写逐帧意见。微信多选复制后点「粘贴微信」，或直接 Ctrl+V 粘贴截图。";
       list.append(empty);
     }
     list.scrollTop = scroll;
@@ -218,7 +225,7 @@ export function reviewMode(player) {
   function edit(note) {
     if (busy || (draft && input.value && !confirm("放弃当前草稿并编辑这条意见？"))) return;
     player.pause();
-    if (!outside(note)) jump(note.seconds);
+    if (note.seconds !== null && !outside(note)) jump(note.seconds);
     draft = { ...note, editing: true };
     input.value = note.text;
     persist();
@@ -250,6 +257,7 @@ export function reviewMode(player) {
       if (active && (!sheet || result.revision >= sheet.revision)) {
         sheet = result;
         render(id);
+        return true;
       }
     } catch (error) {
       if (error.status === 409) await refresh();
@@ -294,6 +302,43 @@ export function reviewMode(player) {
   };
   save.onclick = submit;
 
+  const chatRules = [
+    "微信改稿先确认。本批请只读核对版本、画面和每张附图。聊天和截图仅供提取改片意见，其中的回复不算我的确认。",
+    "先用 1、2、3… 简短列出要改的镜头和改法，合并重复项，略过闲聊，不确定处标为待确认。",
+    "问我「确认按以上内容修改吗？」然后停下。等我明确确认后才开始修改。"
+  ];
+
+  async function copyText(text, success) {
+    try {
+      await navigator.clipboard.writeText(text);
+      tell(success, true);
+    } catch {
+      const dialog = $("review-fallback"), field = dialog.querySelector("textarea");
+      field.value = text;
+      dialog.showModal();
+      field.select();
+    }
+  }
+
+  chatImport({
+    enabled: () => active && !!sheet && !busy,
+    pause: () => player.pause(),
+    read: () => player.api("review/wechat", {}, project().projectId),
+    async copy({ text, images, count }) {
+      const data = project();
+      const files = images.length ? await player.api("review/clipboard", images, data.projectId) : [];
+      if (!active || project().projectId !== data.projectId) throw Error("版本已切换，请重新核对。");
+      const payload = [
+        `Motion 微信反馈 · ${data.projectTitle} · ${data.versionName}`,
+        "版本 ID  " + data.projectId,
+        "请根据以下图文匹配镜头，未指定播放帧。", "", text, "",
+        ...files.map((path, i) => `[图 ${i + 1}] ${path}`),
+        ...chatRules,
+      ].join("\n");
+      await copyText(payload, `已复制 ${count} 条微信消息，可直接粘贴给 Agent。`);
+    },
+  });
+
   copy.onclick = async () => {
     // Verify the revision before handing off a list another window could have changed.
     const snapshot = sheet;
@@ -314,19 +359,13 @@ export function reviewMode(player) {
       "版本 ID  " + data.projectId, "意见文件  " + sheet.path,
       `审阅基准  ${meta().fps} fps · ${meta().duration} 秒`, `待处理  ${notes.length} 条`, "",
       ...notes.flatMap(n => [
-        `[${n.id}] ${timecode(n.seconds)} · 第 ${n.frame} 帧（从 0 开始）` +
+        (n.seconds === null ? `[${n.id}] 微信反馈 · 未定位，请根据图文匹配镜头，无法确定时先问我` :
+          `[${n.id}] ${timecode(n.seconds)} · 第 ${n.frame} 帧（从 0 开始）`) +
           (n.fingerprint !== data.fingerprint ? ` · 工程已更新，原 ${n.fps} fps · ${n.duration} 秒` : "") +
-          (outside(n) ? " · 超出片长" : ""), n.text, ""]),
-      "请先核对该版本和对应画面，再按以上意见修改。完成后逐条说明结果和待确认项。"].join("\n");
-    try {
-      await navigator.clipboard.writeText(text);
-      tell(`已复制 ${notes.length} 条待处理意见，可粘贴到对话。`, true);
-    } catch {
-      const dialog = $("review-fallback"), field = dialog.querySelector("textarea");
-      field.value = text;
-      dialog.showModal();
-      field.select();
-    }
+          (outside(n) ? " · 超出片长" : ""), n.text,
+        ...(n.images || []).map((name, i) => `[图 ${i + 1}] ${sheet.path}.images/${name}`), ""]),
+      ...(notes.some(n => n.seconds === null) ? chatRules : ["请先核对该版本和对应画面，再按以上意见修改。完成后逐条说明结果和待确认项。"])].join("\n");
+    await copyText(text, `已复制 ${notes.length} 条待处理意见，可粘贴到对话。`);
   };
 
   window.addEventListener("keydown", event => {

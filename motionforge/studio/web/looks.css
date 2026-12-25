@@ -1,0 +1,73 @@
+.look-library {
+  width:min(1040px,96vw); height:min(796px,93vh); padding:0; border-radius:14px;
+  border:1px solid var(--border); background:var(--panel); color:inherit; overflow:hidden;
+  box-shadow:0 20px 90px #0009;
+}
+.look-library[open] { display:flex; flex-direction:column }
+.look-library::backdrop { background:#05080cc9; backdrop-filter:blur(5px) }
+.look-library :is(header,footer,form,.look-import) { display:flex; align-items:center; gap:10px; padding:14px 18px; border-bottom:1px solid var(--border) }
+.look-library header strong { font-size:16px; margin-right:auto }
+.look-library input { padding:7px 10px; min-width:0; accent-color:var(--accent) }
+.look-library footer { border:0; border-top:1px solid var(--border); justify-content:space-between }
+.look-library footer span { color:var(--muted); overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+.look-library [data-use] { background:var(--accent); color:#102222; font-weight:600; padding:8px 20px }
+.look-body { min-height:0; flex:1; display:grid; grid-template-columns:175px minmax(0,1fr) }
+.look-body nav { padding:12px 8px; overflow:auto; border-right:1px solid var(--border) }
+.look-body nav>small { display:block; padding:18px 10px 6px; color:var(--muted) }
+.look-body nav button { display:flex; justify-content:space-between; gap:5px; align-items:center; text-align:left; white-space:normal; overflow-wrap:anywhere; width:100%; background:none; border:0; padding:9px }
+.look-body nav small { color:var(--muted) }
+.look-body nav button:hover { background:#ffffff09 }
+.look-body nav button[aria-pressed=true] { color:var(--accent); background:#66dec719 }
+.look-body section { display:flex; flex-direction:column; min-width:0; min-height:0; background:var(--well) }
+.look-focus { display:grid; grid-template-columns:minmax(0,2fr) minmax(0,1fr); gap:18px; padding:16px; border-bottom:1px solid var(--border) }
+.look-focus canvas { width:100%; height:clamp(130px,25vh,265px); object-fit:contain; background:#08090b; border-radius:7px }
+.look-focus>div { display:flex; flex-direction:column; justify-content:center; align-items:flex-start; gap:10px; min-width:0 }
+.look-focus strong { font-size:16px; overflow-wrap:anywhere; max-height:48px; overflow:hidden }
+.look-focus small { color:var(--muted) }
+.look-focus label,.look-focus input { display:block; width:100%; padding:0; margin:5px 0 }
+.look-focus output { float:right; color:var(--accent) }
+.look-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(155px,1fr)); gap:12px; align-content:start; padding:16px; overflow:auto; min-height:0 }
+.look-grid article { position:relative; min-width:0 }
+.look-grid article>button:first-child { width:100%; padding:0; overflow:hidden; background:var(--panel); border-radius:8px; display:block }
+.look-grid article>button[aria-pressed=true] { border-color:var(--accent); color:var(--accent) }
+.look-grid canvas { display:block; width:100%; height:auto; aspect-ratio:1.78; object-fit:contain; background:#0e0f11 }
+.look-grid.portrait { grid-template-columns:repeat(auto-fill,minmax(122px,1fr)) }
+.look-grid.portrait canvas { aspect-ratio:3/4 }
+.look-grid span { display:block; text-overflow:ellipsis; overflow:hidden; padding:8px; text-align:left; font-size:12px }
+.look-grid article>button:last-child { position:absolute; top:5px; right:5px; border:0; border-radius:50%; padding:0; width:25px; height:25px; background:#080a0d99; color:#ffe4a1; font-size:16px }
+.look-library header input { width:min(32vw,340px) }
+.look-library :is(header,form,footer,.look-import)>button { flex:none }
+.look-library :is(form,.look-import) { padding-block:8px; background:var(--well); flex-wrap:wrap }
+.look-import label { display:flex; gap:8px; align-items:center; min-width:0; white-space:nowrap }
+.look-import select { min-width:0; max-width:200px }
+.look-library [data-manage][aria-expanded=true],.look-library [data-import] { background:var(--selected); color:var(--accent) }
+.look-library .look-body nav button[aria-pressed=true] { background:var(--selected) }
+.look-library .look-focus small { overflow-wrap:anywhere; margin:0 }
+.look-focus canvas { min-width:0 }
+.look-grid article>button:first-child[aria-pressed=true] { box-shadow:0 0 0 1px var(--accent) }
+.look-grid article>button:last-child[aria-pressed=false] { color:#eee; opacity:.75 }
+.look-grid p { grid-column:1/-1; color:var(--muted); text-align:center; padding:20px 0 }
+.look-library footer span { min-width:0 }
+.look-library .look-grid { flex:1; scrollbar-width:thin }
+@media(max-width:760px){
+  .look-library :is(header,footer,form,.look-import) { padding:8px; gap:6px; flex-wrap:wrap }
+  .look-library header input { order:1; width:100% }
+  .look-body { display:flex; flex-direction:column }
+  .look-body nav { display:flex; flex:none; gap:4px; border:0; padding:5px 8px; scrollbar-width:thin }
+  .look-body nav>small { display:none }
+  .look-body nav button { flex:none; width:auto; white-space:nowrap; padding:3px 8px }
+  .look-body section { flex:1 }
+  .look-focus { grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:8px; padding:8px }
+  .look-focus>div { gap:3px }
+  .look-focus strong { font-size:13px; max-height:38px }
+  .look-focus canvas { height:100%; max-height:22vh }
+  .look-grid,.look-grid.portrait { grid-template-columns:repeat(auto-fill,minmax(116px,1fr)); padding:8px; gap:8px }
+  .look-library footer { flex-wrap:nowrap }
+  .look-import select { max-width:110px }
+}
+@media(max-height:600px){
+  .look-library[open] { overflow:auto }
+  .look-body { flex:none; height:440px }
+  .look-focus { padding:8px }
+  .look-focus>div { gap:3px }
+}

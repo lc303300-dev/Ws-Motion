@@ -23,6 +23,12 @@ Studio 仅按需调用 controller.py。插件源码、Windows 托盘、提示词
 - 通过插件的 call 或批次命令执行。联网时托盘按需启动，后台不得抢焦点、切换账号或绕开专用窗口。参见 [上传](upload/README.md)、[建筑](architecture/README.md) 和 [标准流程](batch/WORKFLOW.md)。核对原图与审阅页后交付，选片洗图另等指令。
 - 制片时将选中的原图复制到本次工程的 project/assets/，工程不得引用插件的私有目录。
 
+## 速度与回执
+
+1. 仅用户指定速度时才在稿件里写速度参数。默认省略 `--fast`，让计划保留 `explicitSpeed=false`。提交前通过 `mj call whoami` 只取 signed_in 与 fast_quota。页面显示 Fast 剩余为零或明确已耗尽时返回 exhausted，unknown 代表看不到明确提示。用户已确认耗尽时本批直接用 Relax，余额恢复后回到默认策略。
+2. 提交时先看成功和失败列表，后提取编号。成功列表为空、单条失败明确为 Fast 用尽且无冲突的任务证据时，失败项内的请求 UUID 不算任务。单次调用由插件自动改用 Relax 一次，批处理由调度器负责一次切换及后续未提交镜头。记录回传 speed、fallback 和 prompt_sent，切勿在外层再次补投。
+3. 第一次查不到编号就查 get_job、get_queue、list_jobs 和 Fast 状态，不要先空等整轮。用户确认 Fast 用尽且原任务未创建也可作为依据。仅有 404、超时、空队列、402、429、缺 ID 或看到额度为零，均不能证明之前没有创建任务。状态不明记 needs_review。已创建或部分成功只跟踪原任务。Relax 失败、验证、权限拒绝或风控即停，不买时长，不切 Turbo。
+
 ## 维护与回归
 
 只改仓库中的插件源码。更新 WsMotion 后重启 Studio，插件内容变化会提示更新。先退出托盘再更新，安装器在临时目录编译和握手后替换程序文件，依赖缓存位于 `.motionforge/wsmj-downloads/`。移除插件目录或停用插件不影响主程序。不要把登录目录、账号、凭据或回执放进源码。

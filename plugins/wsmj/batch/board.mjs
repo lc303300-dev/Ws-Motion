@@ -69,7 +69,8 @@ export function board(path, includeVersions=true) {
     shots.splice(0,shots.length,...pairs)
   }
   const groups=shots.map(s=>{
-    const pair=(s.structure&&s.character===undefined?['scene']:['scene','character']).map(role=>{
+    const pair=['scene','character'].map(role=>{
+      if(s[role]===undefined)return null
       const ref=references.find(r=>r.id===s[role] && r.role===role)
       if(!safe(ref?.id))throw Error('Missing reference')
       return register('ref-'+ref.id,inside('references',ref.file))
@@ -85,8 +86,8 @@ export function board(path, includeVersions=true) {
       const file=job && files.find(f=>f.split(/[\\/]/).at(-1)===job+'-'+i+'.png')
       if(!file)return null
       const original=inside(resolve('outputs',project,sourceVersion),join(source,file))
-      const inputs=[original,...pair.map(k=>assets.get(k))]
-      const item={key,shot:s.id,index:i,job,inputs,aspect:s.args.aspect,architecture:s.change,character:shared.person}
+      const inputs=[original,...pair.filter(Boolean).map(k=>assets.get(k))]
+      const item={key,...(!pair[0]?{hasScene:false}:{}),shot:s.id,index:i,job,inputs,aspect:s.args.aspect,architecture:s.change,character:shared.person}
       items.set(key,item)
       register(key,original)
       const results=join(root,'optimized',key)
@@ -111,8 +112,8 @@ export function board(path, includeVersions=true) {
       group.promptEn=(received?.effective??s.preview??s.prompt??'').replace(/mjref:[a-f0-9]{64}/g,'[reference]').replace(/https?:\/\/\S+/g,'[image]')
       group.structure=s.structure
     }
-    if(s.styleCard){
-      const style=references.find(r=>r.id===s.styleCard&&r.role==='style')
+    if(s.styleCard||s.styleRef){
+      const style=references.find(r=>r.id===(s.styleRef||s.styleCard)&&r.role==='style')
       if(!style||!safe(style.id))throw Error('Missing style card')
       group.style=register('ref-'+style.id,inside('references',style.file))
     }
@@ -151,6 +152,9 @@ export function board(path, includeVersions=true) {
   // Keep local likeness notes out of MJ prompts, public board data and immutable selections.
   const notes=new Map()
   function edit(item){
+    if(item.hasScene===false)return {key:item.key,inputs:item.inputs,job:item.job,index:item.index,engine:'built-in image_gen',
+      washMethod:'preserve',prompt:'Preserve IMAGE 1 framing, lighting and pose. Apply only the requested corrections.'+
+        (item.inputs.length===2?' Use IMAGE 2 only for visible character details.':'')}
     const card=item.inputs[2]
     if(!card)return {key:item.key,inputs:item.inputs,job:item.job,index:item.index,engine:'built-in image_gen',washMethod:'architecture',
       prompt:'Use IMAGE 1 as the full photograph. Correct only visible architectural details against IMAGE 2. Keep the existing perspective, framing, lighting and materials. '+(item.architecture||'')}

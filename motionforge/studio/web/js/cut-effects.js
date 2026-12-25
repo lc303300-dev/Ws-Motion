@@ -1,5 +1,6 @@
 import { draftGrade } from "./cut-color.js?v=1";
-import { gradeMonitor } from "./cut-monitor.js?v=3";
+import { openLooks } from "./looks.js?v=2";
+import { gradeMonitor } from "./cut-monitor.js?v=4";
 import { compareDivider } from "./compare-divider.js";
 import { liveFeed } from "./cut-live.js";
 import { playbackSurface } from "./cut-playback.js";
@@ -29,7 +30,7 @@ export function effectRows(timeline,fragment) {
   for (const kind of ["neural","lut"]) {
     const list = (timeline.project.adjustments||[]).filter(x=>x.kind===kind);
     if (!list.length) continue;
-    const row=el("div"), track=el("div"), label=el("div"),tab=el("button",kind==="lut"?"LUT · 调色":"AI · 增强");
+    const row=el("div"), track=el("div"), label=el("div"),tab=el("button",kind==="lut"?"LUT":"AI · 增强");
     row.className="timeline-row cut-row fx-lane "+kind;
     label.className="timeline-label";
     tab.onclick=()=> $("fx-tabs").children[kinds.indexOf(kind)].click();
@@ -125,6 +126,7 @@ export function effectDesk(api,commit,pause,redraw,jump,skim) {
   if(kinds.includes(view.tab))tab=view.tab;
   const currentFx=()=>list().find(x=>x.id===selected && x.kind===tab) || fxAt(tab);
   const normal=()=>shot?.item && shot.layer.type==="video" && shot.layer.enabled!==false && !!speedPoints(shot.layer);
+  const gradable=()=>normal() || (shot?.item && shot.layer.type==="image" && shot.layer.enabled!==false);
   const playing=()=>$("play").textContent!=="▶";
   const resetDraft=()=>{clearTimeout(debounce);draftGrade(null,null);};
   function hide(keepLive=false) {
@@ -250,7 +252,7 @@ export function effectDesk(api,commit,pause,redraw,jump,skim) {
   function schedule() {
     const frame=Math.round(time*fps),ai=fxAt("neural"),hit=cached(frame);
     const smart=mode.value==="smart", running=playing();
-    const enabled=normal()&&ai&&ai.enabled!==false&&ai.amount!==0;
+    const enabled=gradable()&&ai&&ai.enabled!==false&&ai.amount!==0;
     const fast=smart&&enabled&&!shot.layer.finishMix&&(ai.settings?.passes??defaults.passes)===1;
     if(!running||!fast)feed.stop();
     if(seeking){hide();return;}
@@ -274,7 +276,7 @@ export function effectDesk(api,commit,pause,redraw,jump,skim) {
     if(syncPlan())return;
     surface.prime(frame);
     if(monitor.enabled&&enabled&&mode.value!=="off"&&hit&&!keep)show(hit.url);
-    if(monitor.enabled&&normal()){
+    if(monitor.enabled&&gradable()){
       monitor.load(p,shot,frame,!!((smart||mode.value==="exact")&&enabled),resolutionForMode(),smart);
       return;
     }
@@ -308,6 +310,7 @@ export function effectDesk(api,commit,pause,redraw,jump,skim) {
     const row=el("label"),input=el("input"),out=el("output",value);
     input.type="range";input.min=min;input.max=max;input.step=step;input.value=value;
     input.setAttribute("aria-label",title);
+    if(min===-max)input.className="bipolar";
     row.append(el("span",title),input,out);
     input.oninput=()=>{out.value=input.value;live?.(+input.value);};
     input.onchange=()=>onchange(+input.value);
@@ -315,6 +318,7 @@ export function effectDesk(api,commit,pause,redraw,jump,skim) {
   }
   function select(title,values,value,fn) {
     const row=el("label",title), sel=el("select");
+    sel.setAttribute("aria-label",title==="输入"?"片段输入 LUT":title);
     for(const [k,v] of values) sel.add(new Option(v,k));
     sel.value=String(value);
     sel.onchange=()=>fn(sel.value);
@@ -323,38 +327,45 @@ export function effectDesk(api,commit,pause,redraw,jump,skim) {
   function actions(...buttons) {
     const group=el("div");group.className="fx-actions";group.append(...buttons);panel.append(group);
   }
+  function heading(title,control) {
+    const row=el("div"),name=el("strong",title);
+    row.className="fx-heading";name.title=title;row.append(name);
+    if(control)row.append(control);
+    panel.append(row);
+  }
+  function toggle(enabled,fn) {
+    const b=button(enabled?"已启用":"已关闭",fn);
+    b.className="fx-switch";b.setAttribute("role","switch");
+    b.setAttribute("aria-checked",String(enabled));
+    return b;
+  }
+  const expanded=new Set();
+  function fold(title,build) {
+    const box=el("details"),summary=el("summary",title);
+    box.open=expanded.has(title);
+    box.ontoggle=()=>{if(box.isConnected)box.open?expanded.add(title):expanded.delete(title);};
+    box.append(summary);panel.append(box);
+    build();
+    while(box.nextSibling)box.append(box.nextSibling);
+  }
   function gradePanel() {
-    if(!normal()) return panel.append("将播放头移到视频片段上");
+    if(!gradable()) return panel.append(el("p","将播放头移到视频或图片上"));
     const l=shot.layer, path=layerPath(shot.item.i)+"/grade";
-    const input=l.grade?.inputLut||p.spec.assets[l.assetId].inputLut;
+    const asset=p.spec.assets[l.assetId].inputLut;
+    const input=l.grade?.inputLut||asset;
     const enabled=l.grade?.enabled!==false;
     const modify=changes=>write([patch(path,{...l.grade,...changes})]);
-    panel.append(el("strong",l.name||l.id),el("small",enabled?"片段调色":"片段调色已旁路"));
-    actions(button(enabled?"旁路片段调色":"启用片段调色",()=>modify({enabled:!enabled})));
-    const graded=p.spec.compositions.main.layers.map((layer,i)=>({layer,i}))
-      .filter(({layer})=>layer.type==="video"&&layer.enabled!==false&&layer.grade?.inputLut);
-    if(graded.length>1){
-      const applyAll=enabled=>write(graded.filter(({layer})=>(layer.grade.enabled!==false)!==enabled)
-        .map(({i})=>patch(layerPath(i)+"/grade/enabled",enabled)));
-      actions(button("全部启用片段调色",()=>applyAll(true),graded.every(({layer})=>layer.grade.enabled!==false)),
-        button("全部旁路",()=>applyAll(false),graded.every(({layer})=>layer.grade.enabled===false)));
-    }
-    const menu=el("select");
-    menu.setAttribute("aria-label","片段输入 LUT");
-    menu.style.maxWidth="100%";
-    menu.add(new Option("无输入 LUT",""));
-    for(const file of new Set([input,...luts].filter(Boolean)))menu.add(new Option(file.split("/").pop(),file));
-    menu.value=input||"";
-    menu.onchange=()=>modify({enabled:true,inputLut:menu.value||null,inputAmount:menu.value?1:0});
-    panel.append(menu);
-    if(input)slider("LUT 强度 %",Math.round(100*(l.grade?.inputAmount??1)),0,100,1,
-      v=>modify({inputAmount:v/100,enabled:true}));
-    if(monitor.enabled) {
-      if(p.gradeProject)actions(button("打开锁剪配方与参考片",openPlan));
-      actions(button("基础调色",()=>{fine=false;draw();},!fine),
-        button("神经精修",()=>{fine=true;draw();},fine));
+    heading(l.name||l.id,toggle(enabled,()=>modify({enabled:!enabled})));
+    const ai=fxAt("neural");
+    if(monitor.enabled && l.type==="video" && (l.finishMix || (ai && ai.enabled!==false && ai.amount!==0))) {
+      const modes=el("nav");modes.className="fx-modes";
+      for(const [value,label] of [[false,"基础调色"],[true,"AI 精修"]]){
+        const b=button(label,()=>{fine=value;draw();});
+        b.setAttribute("aria-pressed",String(fine===value));modes.append(b);
+      }
+      panel.append(modes);
       if(fine)return finishPanel(l);
-    } else actions(button("打开调色台",toggleGrade));
+    }
     for(const [key,title] of Object.entries({exposure:"曝光",temperature:"色温",tint:"色调",contrast:"对比度",
         highlights:"高光",shadows:"阴影",saturation:"饱和度"})) {
       const exp=key==="exposure", cap=exp?3:100;
@@ -366,9 +377,32 @@ export function effectDesk(api,commit,pause,redraw,jump,skim) {
         debounce=setTimeout(()=>{draftGrade(l.id,change(v));redraw();},55);
       });
     }
-    actions(button("重置",()=>write([patch(path,{inputLut:l.grade?.inputLut??null})])),button("复制调色",()=>{
-      savedGrade={...l.grade};draw();
-    }),button("粘贴",()=>write([patch(path,savedGrade)]),!savedGrade));
+    const reset=button("重置参数",()=>modify({
+      exposure:0,temperature:0,tint:0,contrast:0,highlights:0,shadows:0,saturation:0
+    }));
+    actions(reset,button("复制调色",()=>{savedGrade={...l.grade};draw();message("已复制镜头调色");}),
+      ...(savedGrade?[button("粘贴调色",()=>write([patch(path,savedGrade)]))]:[]));
+    const noInput=asset && !l.grade?.inputLut && l.grade?.inputAmount===0;
+    const amount=input && !noInput ? (l.grade?.inputAmount??1) : 1;
+    heading("镜头 LUT",button("预设库",()=>browse(null,modify,amount)));
+    if(input||luts.length) {
+      const files=[...new Set([input,...luts].filter(Boolean))];
+      select("输入",[["","无"],...files.map(file=>[file,file.split("/").pop()])],
+        noInput?"":input||"",
+        value=>modify({enabled:true,inputLut:value||null,inputAmount:value?1:0}));
+      if(input && !noInput)
+        slider("强度 %",Math.round(100*amount),0,100,1,v=>modify({inputAmount:v/100,enabled:true}));
+    }
+    const graded=p.spec.compositions.main.layers.map((layer,i)=>({layer,i}))
+      .filter(({layer})=>layer.type===l.type&&layer.enabled!==false&&layer.grade?.inputLut);
+    if(graded.length>1)fold("批量调整 · "+graded.length+" 个带输入 LUT 的镜头",()=>{
+      for(const value of [true,false]){
+        const ops=graded.filter(({layer})=>(layer.grade.enabled!==false)!==value)
+          .map(({i})=>patch(layerPath(i)+"/grade/enabled",value));
+        if(ops.length)actions(button(value?"全部启用调色":"全部关闭调色",()=>write(ops)));
+      }
+    });
+    if(p.gradeProject && l.type==="video")actions(button("锁剪配方与参考片",openPlan));
   }
   function finishPanel(l) {
     const fx=fxAt("neural");
@@ -382,7 +416,6 @@ export function effectDesk(api,commit,pause,redraw,jump,skim) {
       write([patch(path,value)]);
     };
     if(!l.finishMix) {
-      panel.append(el("p","在增强画面上单独控制细节、明暗和色彩，保护肤色、高光与暗部。仅作用于本镜头与 AI 条重叠的区域。"));
       actions(button("启用本镜精修",()=>set(preset)));
       return;
     }
@@ -392,13 +425,24 @@ export function effectDesk(api,commit,pause,redraw,jump,skim) {
       slider(title,mix[key],0,100,1,v=>set({...mix,[key]:v}));
     actions(button("还原默认",()=>set(preset)),button("关闭精修",()=>set(null)));
   }
-  function add(kind,lut) {
+  function browse(fx,modify,amount=fx?.amount??1) {
+    pause();
+    const revision=p.revision,at=time;
+    openLooks(p,modify?"应用到当前镜头":fx?"替换当前 LUT":"从播放头添加",async(path,strength)=>{
+      if(p.revision!==revision||time!==at)throw Error("时间线已变化，请重新打开预设库");
+      if(!luts.includes(path))luts.push(path);
+      if(modify)return modify({enabled:true,inputLut:path,inputAmount:strength});
+      if(fx)return setFx(fx,{enabled:true,lut:path,amount:strength});
+      return add("lut",path,strength);
+    },amount);
+  }
+  function add(kind,lut,amount=1) {
     const start=snap(time);
     const end=Math.min(p.spec.meta.duration,...list().filter(a=>a.kind===kind && a.start>start).map(x=>x.start));
     if(fxAt(kind)||end<=start) return;
-    const item={id:uuid(),kind,start,end,enabled:true,amount:1,...(kind==="lut"?{lut}:{settings:defaults})};
+    const item={id:uuid(),kind,start,end,enabled:true,amount,...(kind==="lut"?{lut}:{settings:defaults})};
     selected=item.id;
-    save([...list(),item]);
+    return save([...list(),item]);
   }
   async function upload(fx) {
     const input=el("input");input.type="file";input.accept=".cube";
@@ -416,36 +460,45 @@ export function effectDesk(api,commit,pause,redraw,jump,skim) {
     input.click();
   }
   function effectPanel() {
-    if(tab==="neural") actions(button("检查 AI 环境与安装指南",()=>$("ai-setup").click()));
     const fx=currentFx();
     if(!fx) {
-      panel.append(el("p","从播放头添加效果，延伸到下一条同类效果或片尾。"));
       if(tab==="lut") {
-        actions(button("导入 .cube",()=>upload()));
-        for(const file of luts)actions(button("+ "+file.split("/").pop(),()=>add("lut",file)));
+        heading("时间线 LUT");
+        const start=snap(time),end=Math.min(p.spec.meta.duration,...list().filter(x=>x.kind==="lut"&&x.start>start).map(x=>x.start));
+        if(start>=end)return panel.append(el("p","将播放头移到片尾之前"));
+        panel.append(el("small","播放头至"+(end===p.spec.meta.duration?"片尾":"下一段 LUT")));
+        const browseButton=button("从预设库添加",()=>browse());
+        browseButton.className="primary";
+        actions(browseButton,button("导入 .cube",()=>upload()));
+        if(luts.length)select("工程 LUT",[["","选择并添加…"],...luts.map(file=>[file,file.split("/").pop()])],"",file=>{if(file)add("lut",file);});
       } else if(p.spec.compositions.main.layers.some(l=>l.type==="video" && l.enabled!==false &&
         p.spec.assets[l.assetId]?.neural && (l.out??p.spec.meta.duration)>time)) {
         panel.append(el("p","此版本含已增强底片。切换到原片版本后再添加 AI，避免重复增强。"));
-      } else actions(button("+ AI 神经增强",()=>add("neural")));
+      } else {
+        heading("时间线 AI 增强");
+        const create=button("从播放头添加",()=>add("neural"));create.className="primary";
+        actions(create,button("环境检查",()=>$("ai-setup").click()));
+      }
       return;
     }
     const ai=fx.kind==="neural";
-    panel.append(el("strong",name(fx)),el("small",fx.start.toFixed(2)+" – "+fx.end.toFixed(2)+" s · 仅画面"));
-    actions(button(fx.enabled===false?"启用":"关闭",()=>setFx(fx,{enabled:fx.enabled===false})),
-      button("分割",split,!(time>fx.start && time<fx.end)),
-      button("删除",()=>save(list().filter(a=>a.id!==fx.id))));
+    heading(name(fx),toggle(fx.enabled!==false,()=>setFx(fx,{enabled:fx.enabled===false})));
     const range=el("div");range.className="fx-actions";
     for(const key of ["start","end"]) {
       const field=el("input");field.type="number";field.step=1/fps;field.value=fx[key];
       field.setAttribute("aria-label",key==="start"?"效果开始":"效果结束");
       field.onchange=()=>{if(!valid(fx,{...fx,[key]:snap(+field.value)}))field.value=fx[key];else setFx(fx,{[key]:snap(+field.value)});};
-      range.append(el("small",key==="start"?"入":"出"),field);
+      range.append(el("small",key==="start"?"入点 (秒)":"出点 (秒)"),field);
     }
     panel.append(range);
+    const remove=button("删除效果",()=>save(list().filter(a=>a.id!==fx.id)));
+    remove.className="fx-remove";
+    const edit=()=>actions(button("分割",split,!(time>fx.start && time<fx.end)),remove);
     slider("混合 %",Math.round((fx.amount??1)*100),0,100,1,v=>setFx(fx,{amount:v/100}));
     if(!ai) {
       select("LUT",[...new Set([fx.lut,...luts])].map(a=>[a,a.split("/").pop()]),fx.lut,v=>setFx(fx,{lut:v}));
-      actions(button("导入 .cube",()=>upload(fx)));
+      actions(button("LUT 预设库",()=>browse(fx)),button("导入 .cube",()=>upload(fx)));
+      edit();
       return;
     }
     const s={...defaults,...fx.settings};
@@ -453,15 +506,19 @@ export function effectDesk(api,commit,pause,redraw,jump,skim) {
     actions(button("精校当前帧",()=>{pause();mode.value="exact";mode.onchange();},fx.enabled===false||!active(fx,time)||fx.amount===0),
       button("仅看调色",()=>{mode.value="off";mode.onchange();}));
     select("预设",[["a","A"],["b","B · 均衡"]],s.profile,v=>change("profile",v));
-    select("光流",[["High","高"],["Medium","中"],["Low","低"]],s.flow,v=>change("flow",v));
     for(const [key,title,max] of [["strength","强度",200],["tone","局部光调",100],["structure","表面结构",100],["original","原片混合",99]])
       slider(title,Math.round(100*s[key]),key==="strength"?1:0,max,1,v=>change(key,v/100));
-    slider("遍数",s.passes,1,4,1,v=>change("passes",v));
-    slider("风格",s.style,0,2,1,v=>change("style",v));
+    fold("高级参数",()=>{
+      select("光流",[["High","高"],["Medium","中"],["Low","低"]],s.flow,v=>change("flow",v));
+      slider("遍数",s.passes,1,4,1,v=>change("passes",v));
+      slider("风格",s.style,0,2,1,v=>change("style",v));
+    });
+    edit();
   }
   function draw() {
     tabs.forEach((btn,i)=>btn.setAttribute("aria-pressed",String(tab===kinds[i])));
     panel.hidden=tab==="shot";$("fx-shot").hidden=tab!=="shot";
+    panel.dataset.panel=tab;
     panel.replaceChildren();
     if(tab==="grade")gradePanel();
     else if(tab==="speed")speedPanel(panel,p.spec,shot,next=>{

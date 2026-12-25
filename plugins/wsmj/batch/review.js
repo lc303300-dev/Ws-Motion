@@ -79,8 +79,9 @@ function show(index,which='photo'){
 function updateViewer(){
   const f=frames[active],g=f.group
   const ref=mode!=='photo',k=mode==='style'?g.style:ref?g.pair[mode==='scene'?0:1]:f.key
-  const together=!ref&&!f.optimized&&(showOriginal??!!g.structure)
-  $('along').hidden=ref||!!f.optimized
+  const together=!!g.pair[0]&&!ref&&!f.optimized&&(showOriginal??!!g.structure)
+  $('scene').hidden=!g.pair[0]
+  $('along').hidden=!g.pair[0]||ref||!!f.optimized
   $('along').textContent=together?'单看成片':'并排看原图'
   $('sourceScene').hidden=!together
   $('canvas').classList.toggle('along',together)
@@ -302,8 +303,8 @@ async function init(){
     if(group.note)section.append(tag('p','assessment',group.note))
     const grid=tag('div','grid')
     const ref=tag('figure','ref')
-    ref.append(preview(pair[0],title+' 场景卡',()=>show(frames.findIndex(f=>f.group===group),'scene')),tag('footer','note','场景原图'))
-    grid.append(ref)
+    if(pair[0])ref.append(preview(pair[0],title+' 场景卡',()=>show(frames.findIndex(f=>f.group===group),'scene')),tag('footer','note','场景原图'))
+    if(pair[0])grid.append(ref)
     for(const c of candidates){
       if(!c){grid.append(tag('div','empty','暂无原图'));continue}
       const i=frames.length,card=tag('figure'),footer=tag('footer'),button=tag('button','pick')

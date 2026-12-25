@@ -164,8 +164,9 @@ def single(project, root, layer, frame, fx, edge, cube):
 def compose(renderer, layer, index, image, scale):
     """The sole framing path for comparison plates, stills and streaming playback."""
     bgra = cv2.cvtColor(image,cv2.COLOR_RGBA2BGRA if image.shape[2]==4 else cv2.COLOR_RGB2BGRA)
+    alpha = skia.kUnpremul_AlphaType if layer.type == "image" else skia.kOpaque_AlphaType
     renderer.monitor_stills = {layer.id:skia.Image.fromarray(bgra,colorType=skia.kBGRA_8888_ColorType,
-                                                          alphaType=skia.kOpaque_AlphaType)}
+                                                          alphaType=alpha)}
     surface,_ = renderer.render(index/renderer.project.meta.fps,scale=scale)
     return surface.makeImageSnapshot().toarray(colorType=skia.kBGRA_8888_ColorType,
                                               alphaType=skia.kOpaque_AlphaType)
@@ -187,6 +188,26 @@ def stream(project,root,first,count,edge,current):
     canvas = project.meta.renderCanvas
     scale = min(1,edge/max(canvas.width,canvas.height))
     spans = sorted(ranges(project,first,first+count),key=lambda s:s[2])
+    if spans and spans[0][0].type == "image":
+        from motionforge.export.cut_fx import prepared
+        def check():
+            if not current():
+                raise InterruptedError("stale preview")
+        try:
+            with prepared(project, root, frame=first, count=count, preview_edge=edge, cancel=check) as plates:
+                with Renderer(project,root,preview=True) as renderer:
+                    renderer.enhanced = plates
+                    for index in range(first,first+count):
+                        if not current():
+                            return
+                        if not any(a <= index < b for _,_,a,b in spans):
+                            continue
+                        surface,_ = renderer.render(index/project.meta.fps,scale=scale)
+                        data = bytes(surface.makeImageSnapshot().encodeToData(skia.kJPEG, 94))
+                        yield struct.pack("<II", index, len(data)) + data
+        except InterruptedError:
+            return
+        return
     if any(a[3]>b[2] for a,b in zip(spans,spans[1:])):
         return
     generation = select_size(edge)

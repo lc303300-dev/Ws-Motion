@@ -22,6 +22,9 @@ def preview_edge(canvas, limits):
 
 
 def install(app, workspace, qualities):
+    from . import lut_library
+    lut_library.install(app, workspace)
+
     def snapshot(key, revision):
         item = workspace(key)
         spec, current = item.store.snapshot()
@@ -32,7 +35,7 @@ def install(app, workspace, qualities):
     @app.post("/api/cut/table")
     def table(layer: str, revision: int, t: float, project: str | None = None, grade: ClipGrade | None = None):
         item, spec = snapshot(project, revision)
-        video = next((l for l in spec.compositions["main"].layers if l.id == layer and l.type == "video"), None)
+        video = next((l for l in spec.compositions["main"].layers if l.id == layer and l.type in ("image", "video")), None)
         if video is None:
             raise HTTPException(404, "镜头不可用")
         try:
@@ -48,10 +51,10 @@ def install(app, workspace, qualities):
         item, spec = snapshot(project, revision)
         t = frame / spec.meta.fps
         video = next((l for l in spec.compositions["main"].layers
-                      if l.id == layer and l.enabled and l.type == "video"
+                      if l.id == layer and l.enabled and l.type in ("image", "video")
                       and l.start <= t < (l.out or spec.meta.duration)), None)
         if video is None:
-            raise HTTPException(422, "请将播放头移到视频片段上")
+            raise HTTPException(422, "请将播放头移到视频或静图片段上")
         try:
             edge = preview_edge(spec.meta.renderCanvas, qualities[size])
             result = monitor(spec, item.root, video, frame, ai, edge, live)

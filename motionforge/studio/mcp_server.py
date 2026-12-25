@@ -208,6 +208,9 @@ def _cut_schema():
 
 _cut_schema()
 
+from motionforge.wsreview import tool_specs
+TOOLS.extend(tool_specs())
+
 
 for _tool in TOOLS:
     if _tool["name"] in {"wsmotion_studio_start", "wsmotion_studio_restart", "wsmotion_studio_status",
@@ -236,6 +239,9 @@ def _validation(data):
 
 
 def _call_tool(name: str, args: dict):
+    if name.startswith("wsmotion_review_"):
+        from motionforge.wsreview import execute
+        return execute(name.removeprefix("wsmotion_review_"), **args)
     if name == "wsmotion_workspace":
         from motionforge.workspace import inspect
         return inspect(**args)

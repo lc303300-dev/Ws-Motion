@@ -72,7 +72,10 @@ export function motionNeural(toggle, bar) {
       project = p;
       quality = size;
       effects = (p.spec.adjustments || []).filter(f => f.kind === "neural" && f.enabled !== false && f.amount !== 0);
-      shots = p.spec.compositions.main.layers.filter(l => l.type === "video" && l.enabled !== false);
+      const layers = p.spec.compositions.main.layers;
+      const videoLane = layers.some(l => ["video","precomp"].includes(l.type)) ||
+        Object.values(p.spec.assets || {}).some(a => a.sourceKey);
+      shots = layers.filter(l => l.type === (videoLane ? "video" : "image") && l.enabled !== false);
       toggle.disabled = !effects.length || !shots.length;
       if (toggle.disabled) toggle.checked = false;
       paint();

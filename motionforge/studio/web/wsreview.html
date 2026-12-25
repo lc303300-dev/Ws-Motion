@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WsReview</title>
+<link rel="stylesheet" href="wsreview.css">
+<header>
+  <div class="brand"><b>W</b> WsReview <span id="mode"></span></div>
+  <div class="actions">
+    <span id="state" role="status">正在加载…</span>
+    <button id="refresh">刷新</button><button id="confirm" disabled>确认提交</button>
+  </div>
+</header>
+<main>
+  <h1></h1>
+  <nav><span id="counts"></span><button id="filter">只看已选</button>
+    <button id="sync" hidden>同步播放</button><button id="loop" hidden>循环开</button>
+  </nav>
+  <div id="groups"></div>
+</main>
+<dialog>
+  <div class="actions"><strong></strong><a target="_blank" rel="noopener">打开原图</a>
+    <button id="prev">←</button><button id="next">→</button><button id="close">关闭</button></div>
+  <div id="stage"><div id="layers"><img id="base" alt=""><img id="top" alt=""></div></div>
+  <div class="actions">
+    <select aria-label="对比对象"></select>
+    <input type="range" aria-label="对比位置">
+    <button id="minus">−</button><button id="plus">＋</button><button id="reset">适应</button>
+    <button id="choose"></button>
+  </div>
+</dialog>
+<script src="wsreview.js"></script>
+</html>

@@ -3,13 +3,15 @@ import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from fastapi import HTTPException
+from PIL import Image
 from pydantic import ValidationError
 
 from motionforge.io import atomic_json
 from motionforge.studio import review, server
+from motionforge.studio.review_images import wechat_format, wechat_messages
 from motionforge.versions import create_version
 
 
@@ -82,6 +84,75 @@ class ReviewTests(unittest.TestCase):
                              ("spec.v-新 版本.json" if i == 1 else "spec.json"))
         for i, key in enumerate(keys):
             self.assertEqual([note["text"] for note in self.get(key)["notes"]], [key])
+
+    def test_clipboard_probe_does_not_read_content(self):
+        cb = Mock(spec=["RegisterClipboardFormat", "IsClipboardFormatAvailable"])
+        cb.RegisterClipboardFormat.side_effect = lambda name: name
+        for formats, expected in [
+            ([], None), (["UnicodeText"], None), (["image/png"], None),
+            (["WeChatScreenshotFormat"], None),
+            (["WeChatScreenshotFormat", "image/png"], "screenshot"),
+            (["x-xwechat-multiselect-copy", "FileDrop"], "messages"),
+        ]:
+            cb.IsClipboardFormatAvailable.side_effect = formats.__contains__
+            self.assertEqual(wechat_format(cb)[0], expected)
+        probe = self.routes["paste_wechat"]
+        req = Mock()
+        req.client.host = req.url.hostname = "127.0.0.1"
+        req.base_url = "http://127.0.0.1:8765/"
+        req.headers = {"origin": req.base_url[:-1], "sec-fetch-site": "same-origin"}
+        with patch.object(server.review_images, "wechat_clipboard", return_value=None) as check:
+            self.assertIsNone(probe(req, "demo"))
+            req.headers["sec-fetch-site"] = "cross-site"
+            with self.assertRaises(HTTPException):
+                probe(req, "demo")
+            check.assert_called_once()
+
+    def test_chat_attachments(self):
+        tmp = self.tasks.parent / "xwechat_files/user/temp/RWTemp/image.jpg"
+        tmp.parent.mkdir(parents=True)
+        Image.new("RGB", (3, 4)).save(tmp)
+        raw = tmp.read_bytes()
+        messages = [{"text": "甲\n[图片] a.dat", "file": str(tmp)}, {"text": "甲\n这里多停一会"}]
+        with self.assertRaises(HTTPException):
+            wechat_messages(messages, [])
+        data = wechat_messages(messages, [str(tmp)])
+        self.assertEqual(data["text"], "甲\n[图 1]\n\n甲\n这里多停一会")
+        tmp.unlink()
+        sheet = self.get()
+        clipboard = self.routes["clipboard_images"]
+        files = clipboard("demo", data["images"])
+        self.assertEqual(Path(files[0]).read_bytes(), raw)
+        self.assertEqual(files, clipboard("demo", data["images"]))
+        self.assertFalse(self.path.parent.exists())
+        self.assertEqual(self.get(), sheet)
+        with self.assertRaises(HTTPException):
+            clipboard("demo", ["bad"])
+        with self.assertRaises(HTTPException):
+            self.send(sheet, "import", images=data["images"] + ["bad"])
+        with patch.object(review, "atomic_json", side_effect=OSError), self.assertRaises(HTTPException):
+            self.send(sheet, "import", **data)
+        self.assertFalse(list(self.path.parent.rglob("*.jpg")))
+        self.assertEqual(sheet, self.get())
+        sheet = self.send(sheet, "import", **data)
+        sheet = self.send(sheet, id="normal01", frame=0, text="开场")
+        saved = self.path.read_bytes()
+        self.assertEqual(files, clipboard("demo", data["images"]))
+        self.assertEqual(saved, self.path.read_bytes())
+        note = sheet["notes"][1]
+        self.assertIsNone(note["seconds"])
+        self.assertIsNone(note["frame"])
+        name, = note["images"]
+        path = self.routes["review_image"]("demo", name).path
+        self.assertEqual(path.read_bytes(), raw)
+        self.assertEqual(sheet, self.open()["get_review"]("demo"))
+        with self.assertRaises(HTTPException):
+            self.routes["review_image"]("demo", "../spec.json")
+        sheet = self.send(sheet, "edit", text="延长")
+        sheet = self.send(sheet, "resolve")
+        self.assertEqual(sheet["notes"][1]["images"], [name])
+        self.send(sheet, "delete")
+        self.assertFalse(path.exists())
 
     def test_concurrent_writers_and_failure(self):
         sheet = self.get()
