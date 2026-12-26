@@ -1,4 +1,6 @@
+import {action as styleAction} from "./actions.js";
 import {projectId} from "./ws.js?v=9";
+import {releaseStrip, stripArt} from "./strip.js?v=3";
 
 const $ = id => document.getElementById(id);
 const binType = "application/x-motion-bin";
@@ -10,7 +12,7 @@ function button(text, click) {
   el.type = "button";
   el.textContent = text;
   el.onclick = click;
-  return el;
+  return styleAction(el,text);
 }
 
 // Capture drag handles synchronously. Chromium exposes directory entries in batches.
@@ -34,7 +36,7 @@ export function binFolders(api, library, url, draw) {
   const panel = library.closest(".cut-bin"), path = $("bin-path"), message = $("bin-message");
   const dialog = $("bin-dialog"), name = $("bin-name"), stop = $("bin-stop");
   let folders = [], rows = [], removed = [], folder = "", busy = false, request, cancelled = false, highlight;
-  let trash = false, refreshId=0, videoSignature;
+  let trash = false, refreshId=0, mediaSignature;
   function info(text, error=false) {
     message.classList.toggle("error",error);
     message.textContent = text;
@@ -43,21 +45,55 @@ export function binFolders(api, library, url, draw) {
     highlight?.classList.remove("bin-over");
     highlight = null;
   }
+  function preview(art, items) {
+    const samples = items.filter(row => !row.unavailable && row.kind !== "audio").slice(0,4);
+    art.setAttribute("aria-hidden","true");
+    if (samples.length) {
+      art.dataset.count = samples.length;
+      for (const row of samples) {
+        const img = new Image();
+        img.loading = "lazy";
+        img.alt = "";
+        img.draggable = false;
+        img.onerror = () => {
+          img.remove();
+          art.dataset.count = art.childElementCount;
+          if (!art.childElementCount) art.textContent = "暂无预览";
+        };
+        img.src = url(row,{thumb:true});
+        art.append(img);
+      }
+      return;
+    }
+    const audio = items.find(row => row.kind === "audio" && !row.unavailable && row.duration);
+    if (audio) {
+      art.textContent = "音频";
+      stripArt(art,{type:"audio",url:url(audio),src:audio.src},{},audio.duration);
+    } else art.textContent = items.length ? "暂无预览" : "空";
+  }
   function render(next, showRemoved=false) {
     folder = next;
     trash = showRemoved && removed.length > 0;
     const prefix = folder ? folder+"/" : "";
     const visible = trash ? removed : rows.filter(x => x.folder === folder);
     const children = trash ? [] : folders.filter(f => f.startsWith(prefix) && !f.slice(prefix.length).includes("/"));
-    $("source-total").textContent = visible.length + " 项";
+    $("source-total").textContent = (trash || folder ? visible.length : rows.length) + " 项";
     path.replaceChildren();
     function crumb(label, target) {
       const el = button(label,() => render(target));
+      el.dataset.icon = "folder";
+      delete el.dataset.iconOnly;
       el.dataset.folder = target;
       el.title = target || "素材根目录";
       path.append(el);
     }
-    crumb("全部素材","");
+    if(trash){
+      const back=button("素材库",()=>render(folder));
+      back.dataset.icon="back";
+      back.title="返回素材库";
+      back.setAttribute("aria-label",back.title);
+      path.append(back);
+    }else crumb("全部素材","");
     let current = "";
     for (const piece of !trash && folder ? folder.split("/") : []) {
       current = current ? current+"/"+piece : piece;
@@ -65,13 +101,15 @@ export function binFolders(api, library, url, draw) {
       crumb(piece,current);
     }
     if (removed.length) {
-      const toggle = button("已移除 "+removed.length, () => render(folder,!trash));
+      const toggle = button("已移除 "+removed.length, () => render(folder,true));
       toggle.className = "bin-trash";
       toggle.setAttribute("aria-pressed",String(trash));
-      toggle.title = trash ? "返回素材库" : "查看并恢复已移除素材";
+      toggle.disabled = trash;
+      toggle.title = trash ? "已移除的素材" : "查看并恢复已移除素材";
       path.append(toggle);
     }
-    path.scrollLeft = path.scrollWidth;
+    path.scrollLeft = trash ? 0 : path.scrollWidth;
+    releaseStrip(library);
     library.replaceChildren();
     library.scrollTop = 0;
     for (const child of children) {
@@ -81,9 +119,11 @@ export function binFolders(api, library, url, draw) {
       const open = button("",() => render(child));
       open.className = "bin-item";
       open.title = child;
-      open.innerHTML = '<div class="bin-art"><svg width="42%" viewBox="0 0 52 40" fill="currentColor"><path opacity=".68" d="M2 34V7Q2 3 6 3H21L26 8H46Q50 8 50 12V34Z"/><rect x="2" y="12" width="48" height="25" rx="4"/></svg></div><span></span><small></small>';
+      const items = rows.filter(x => x.folder===child || x.folder.startsWith(child+"/"));
+      open.innerHTML = '<div class="bin-art"></div><span></span><small></small>';
+      preview(open.firstElementChild,items);
       open.querySelector("span").textContent = child.slice(prefix.length);
-      open.querySelector("small").textContent = rows.filter(x => x.folder===child || x.folder.startsWith(child+"/")).length+" 项";
+      open.querySelector("small").textContent = items.length+" 项";
       const more = button("···", () => edit(child));
       more.title = "重命名或删除空文件夹";
       more.className = "folder-more";
@@ -93,7 +133,7 @@ export function binFolders(api, library, url, draw) {
     }
     draw(visible,trash);
     if (!library.childElementCount) {
-      const empty = button("＋ 拖入素材或点击导入", () => $("bin-files").click());
+      const empty = button("拖入素材或点击导入", () => $("bin-files").click());
       empty.className = "bin-empty";
       library.append(empty);
     }
@@ -233,14 +273,15 @@ export function binFolders(api, library, url, draw) {
       if(seen.has(cid))return;
       seen.add(cid);
       for(const layer of spec.compositions[cid].layers) {
-        if(layer.type==="video")ids.add(layer.assetId);
+        if(layer.type==="video"||layer.type==="image")ids.add(layer.assetId);
         if(layer.type==="precomp")visit(layer.compId);
       }
     }
     visit("main");
+    for(const track of spec.audio?.tracks||[])ids.add(track.assetId);
     const signature=JSON.stringify([...ids].map(id=>[id,spec.assets[id].src,spec.assets[id].sourceKey]));
-    if(signature===videoSignature)return;
-    videoSignature=signature;
+    if(signature===mediaSignature)return;
+    mediaSignature=signature;
     void refresh();
   }
   return {sync,file:id=>[...rows,...removed].find(row=>row.id===id||row.assetIds?.includes(id))?.name,

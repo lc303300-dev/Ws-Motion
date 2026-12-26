@@ -70,6 +70,28 @@ class CodexQueue:
         with self.lock:
             return self._connect()
 
+    def models(self):
+        """List the signed-in account's visible models without starting a conversation."""
+        with self.lock:
+            if not self._connect():
+                raise OSError("Codex unavailable")
+            rows, cursor, seen = [], None, set()
+            while cursor not in seen:
+                seen.add(cursor)
+                args = dict(limit=100, includeHidden=False)
+                if cursor:
+                    args["cursor"] = cursor
+                try:
+                    result = self._request("model/list", args).get("result") or {}
+                except queue.Empty as exc:
+                    self._stop()
+                    raise OSError("Codex model list timed out") from exc
+                rows.extend(result.get("data") or [])
+                cursor = result.get("nextCursor")
+                if not cursor:
+                    return rows
+            raise OSError("Incomplete Codex model list")
+
     def _connect(self):
         if self.closed or monotonic() < self.retry_after:
             return False

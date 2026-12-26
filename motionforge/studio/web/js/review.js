@@ -1,9 +1,10 @@
+import {action as styleAction} from "./actions.js";
 import { confirmDelete } from "./confirm.js";
 import { composeSize } from "./compose-size.js?v=1";
 import { valueAt } from "./timeline_eval.js?v=2";
 import { reviewStrip } from "./review-strip.js?v=3";
 import { chatImport } from "./review-chat.js?v=11";
-import { awaitingReply, chatView, inFlight, messageCount, noteSummary, renderRounds, sentKeys } from "./review-rounds.js?v=14";
+import { awaitingReply, chatView, inFlight, messageCount, noteSummary, renderRounds, sentKeys } from "./review-rounds.js?v=15";
 
 const $ = id => document.getElementById(id);
 const wantsReview = () => new URLSearchParams(location.search).get("review") === "1";
@@ -12,7 +13,7 @@ const button = (text, handler, cls = "quiet") => {
   node.className = cls;
   node.textContent = text;
   node.onclick = handler;
-  return node;
+  return styleAction(node,text);
 };
 
 // Compare the visible source at this time, independent of edits elsewhere in the timeline.
@@ -634,7 +635,18 @@ export function reviewMode(player) {
     await player.prepareNavigation();
     if (!active) toggle(true, true);
   };
-  $("review-back").onclick = () => toggle(false, true);
+  const returnMode = new URLSearchParams(location.search).get("mode");
+  const returnName = returnMode==="story"?"剧情":returnMode==="cut"?"剪辑":"Motion";
+  $("review-back").textContent = returnName;
+  $("review-back").title = "返回"+returnName;
+  $("review-back").setAttribute("aria-label","返回"+returnName);
+  $("review-back").onclick = () => {
+    const url = new URL(location.href);
+    if (url.searchParams.get("mode") !== "story") return toggle(false, true);
+    persist();
+    url.searchParams.delete("review");
+    location.assign(url);
+  };
   window.addEventListener("popstate", async () => {
     if (!project()) return;
     const on = wantsReview();

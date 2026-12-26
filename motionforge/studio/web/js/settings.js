@@ -1,3 +1,5 @@
+import {action as styleAction} from "./actions.js";
+import {dreaminaDialog} from "./settings-dreamina.js?v=4";
 const $ = (id) => document.getElementById(id);
 const categories = { video: "视频", image: "图片", audio: "音频" };
 const modelCategoryOrder = ["video", "image", "audio", "text", "other"];
@@ -21,7 +23,8 @@ let activeModelTab = "all";
 async function request(data) {
   const options = data ? {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...(data.action.startsWith("dreamina_")
+      ? {"X-Studio-Action": "dreamina-account"} : {}) },
     body: JSON.stringify(data),
   } : {};
   const response = await fetch("/api/settings", options);
@@ -42,8 +45,15 @@ function button(label, handler) {
   item.textContent = label;
   item.type = "button";
   item.addEventListener("click", handler);
-  return item;
+  return styleAction(item,label);
 }
+
+const openAccounts = dreaminaDialog(request, button, (updated, message) => {
+  state = updated;
+  results.delete("dreamina-cli");
+  render();
+  status(message);
+});
 
 function buildProviderRow(row) {
   const entry = document.createElement("article");
@@ -65,26 +75,39 @@ function buildProviderRow(row) {
   const meta = document.createElement("span");
   meta.className = "minor";
   const kind = row.kind === "atlas" ? "Atlas Cloud" : "自定义 HTTPS";
-  const source = row.managed ? (row.available ? "本机自动检测" : "未检测到 CLI") : kind;
+  const source = row.managed ? (row.installed ? "本机自动检测" : "未检测到 CLI") : kind;
   const key = row.hasStoredKey ? "Key 已保存" : row.hasKey ? "使用环境变量中的 Key" : "未填写 Key";
   meta.textContent = [source, row.categories.map((category) => categories[category]).join("、"),
     row.managed ? "" : key].filter(Boolean).join(" · ");
   info.append(titleLine, meta);
   const actions = document.createElement("div");
   actions.className = "settings-actions";
-  actions.append(button("测试连接", () => test(row)));
+  const probe = button("测试连接", () => test(row));
+  if (row.kind === "dreamina") {
+    const account = document.createElement("span");
+    const browser = row.browser === "chrome" ? "Google Chrome" : "系统默认浏览器";
+    account.textContent = row.account ? `Agent 账号 · ${row.account} · ${browser}`
+      : row.enabled ? "尚未指定账号，Agent 暂不可用" : "开启后可指定 Agent 账号";
+    info.append(account);
+    const manage = button(row.account ? "切换账号" : "指定账号", () => openAccounts(row));
+    manage.disabled = !row.installed || !row.enabled;
+    actions.append(manage);
+    probe.disabled = !row.enabled || !row.available;
+  }
+  actions.append(probe);
   if (!row.managed) {
     actions.append(button("编辑", () => openEditor(row)), button("删除", () => confirmRemoval(row)));
   }
   const toggle = button("", () => withControls("正在保存开关…", async () => {
     state = await request({action: "toggle", id: row.id, enabled: !row.enabled});
+    results.delete(row.id);
     return row.name + (row.enabled ? " 已关闭。" : " 已开启。");
   }));
   toggle.className = "app-switch";
   toggle.setAttribute("role", "switch");
   toggle.setAttribute("aria-label", "允许 Agent 调用 " + row.name);
   toggle.setAttribute("aria-checked", String(row.enabled));
-  toggle.disabled = !row.available && !row.enabled;
+  toggle.disabled = !(row.installed ?? row.available) && !row.enabled;
   entry.append(info, actions, toggle);
   if (results.has(row.id)) {
     const result = results.get(row.id);
@@ -155,6 +178,7 @@ function renderModelTabs() {
       renderModels();
     });
     tab.className = "models-tab";
+    tab.dataset.icon = {all:"grid",video:"film",image:"image",audio:"sound",text:"script",other:"box"}[key];
     tab.setAttribute("role", "tab");
     tab.setAttribute("aria-pressed", String(activeModelTab === key));
     tabs.append(tab);
@@ -504,4 +528,7 @@ for (const row of appRows) {
   }
 }
 checkApps();
-load();
+load().then(() => {
+  const row = state.pool.find(item => item.kind === "dreamina");
+  if (location.hash === "#dreamina" && row?.installed && row.enabled) openAccounts(row);
+});

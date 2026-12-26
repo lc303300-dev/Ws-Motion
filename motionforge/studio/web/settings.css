@@ -43,6 +43,64 @@ dialog {
   border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: inherit;
 }
 dialog::backdrop { background: #090d12b8; }
+#dreamina-dialog {
+  --account-columns: minmax(0, 1fr) 154px 80px 32px;
+  width: min(550px, calc(100vw - 24px)); padding: 18px 22px 20px;
+  overflow-wrap: anywhere; border-radius: 12px; box-shadow: 0 16px 64px #0005;
+}
+#dreamina-dialog > p.minor { margin: 4px 0 18px; line-height: 1.65; }
+#dreamina-dialog button, #dreamina-dialog select, #dreamina-profile { height: 34px; min-width: 0; }
+#dreamina-dialog select { width: 100%; padding: 0 8px; }
+#dreamina-dialog button[data-icon-only] {
+  display: inline-flex; width: 32px; height: 32px; padding: 0;
+  color: var(--muted); background: transparent; border: 0;
+}
+#dreamina-dialog button[data-icon-only]:hover { color: inherit; background: #ffffff0c; }
+#dreamina-dialog .dreamina-remove:hover { color: var(--danger); background: #f39e8910; }
+#dreamina-controls { min-width: 0; border: 0; padding: 0; margin: 0; }
+.dreamina-columns, .dreamina-account, #dreamina-login {
+  display: grid; grid-template-columns: var(--account-columns); align-items: center; gap: 10px 12px;
+}
+.dreamina-columns { padding-bottom: 7px; }
+.dreamina-columns span:last-child { text-align: center; }
+.dreamina-columns:has(+ #dreamina-accounts:empty) { display: none; }
+.dreamina-account { padding: 13px 0; border-top: 1px solid var(--border); }
+.dreamina-identity { display: grid; gap: 2px; min-width: 0; }
+.dreamina-identity strong { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dreamina-identity .minor { font-variant-numeric: tabular-nums; }
+.dreamina-action { text-align: center; }
+.dreamina-action button { width: 100%; padding: 0 5px; }
+.dreamina-active {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px; color: var(--accent);
+  background: #76e3ce12; border-radius: 5px; width: 100%; height: 34px;
+}
+.dreamina-active::before { content: ""; width: 15px; height: 15px; background: currentColor; mask: var(--glyph) center/contain no-repeat; }
+#dreamina-login { padding-top: 18px; border-top: 1px solid var(--border); }
+#dreamina-login label { font-size: 14px; font-weight: 600; }
+#dreamina-authorize { grid-column: 3 / -1; padding: 0 6px; }
+#dreamina-login > .minor, #dreamina-existing { grid-column: 1 / -1; line-height: 1.65; }
+#dreamina-existing summary { width: fit-content; cursor: pointer; color: var(--muted); font-size: 12px; }
+#dreamina-existing summary:hover { color: inherit; }
+#dreamina-import { margin: 10px 0 6px; }
+#dreamina-profile { flex: 1 1 130px; padding: 7px 9px; }
+#dreamina-status { margin: 14px 0 0; }
+#dreamina-preview .dreamina-account {
+  grid-template-columns: minmax(0, 1fr) auto; padding: 12px; margin-top: 10px;
+  background: var(--well); border: 1px solid var(--border); border-radius: 6px;
+}
+@media (max-width: 515px) {
+  #dreamina-dialog { padding: 14px 16px 16px; }
+  .dreamina-columns { display: none; }
+  #dreamina-accounts .dreamina-account { grid-template-columns: minmax(0, 1fr) 80px 32px; gap: 10px 8px; }
+  #dreamina-accounts select { grid-column: 1 / -1; grid-row: 2; }
+  #dreamina-login { grid-template-columns: minmax(0, 1fr) 118px; column-gap: 8px; }
+  #dreamina-login label { grid-column: 1 / -1; }
+  #dreamina-authorize { grid-column: 2; }
+}
+@media (max-width: 345px) {
+  #dreamina-login { grid-template-columns: minmax(0, 1fr); }
+  #dreamina-authorize { grid-column: 1; }
+}
 #provider-form, #http-fields { display: grid; gap: 12px; }
 #provider-form input:not([type="checkbox"]) { padding: 7px 9px; }
 .category-options { border: 1px solid var(--border); border-radius: 5px; margin: 0; padding: 6px 8px 8px; }

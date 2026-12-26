@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync, existsSync, readdirSync, renameSync, mkdirSync, realpathSync } from 'node:fs'
 import { resolve, join, relative, isAbsolute } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
+import { CANDIDATES_PER_TASK } from './queue.mjs'
 
 const read=file=>JSON.parse(readFileSync(file,'utf8'))
 const safe=s=>typeof s==='string' && /^[\p{L}\p{N}_-]{1,64}$/u.test(s)
@@ -10,7 +11,7 @@ function inside(root,file) {
   return resolve(file)
 }
 export function board(path, includeVersions=true) {
-  const {project,version,shots,references,shared}=read(path)
+  const {project,version,shots,references,shared,reviewOnly}=read(path)
   if(!safe(project)||!/^v\d+$/.test(version)||!shots.every(s=>safe(s.id)))throw Error('Invalid plan')
   const root=resolve('outputs',project,version)
   const dir=join(root,'review')
@@ -68,7 +69,7 @@ export function board(path, includeVersions=true) {
     if(new Set(pairs.map(s=>s.id)).size!==pairs.length)throw Error('Duplicate shot')
     shots.splice(0,shots.length,...pairs)
   }
-  const groups=shots.map(s=>{
+  const taskGroups=shots.map(s=>{
     const pair=['scene','character'].map(role=>{
       if(s[role]===undefined)return null
       const ref=references.find(r=>r.id===s[role] && r.role===role)
@@ -81,7 +82,13 @@ export function board(path, includeVersions=true) {
     const job=events.find(e=>e.status==='accepted')?.job_ids[0]
     const source=resolve('outputs',project,sourceVersion,s.id)
     const files=existsSync(source)?readdirSync(source,{recursive:true}).sort():[]
-    const candidates=Array.from({length:4},(_,i)=>{
+    // A curated review can include only the approved originals of a carried shot.
+    // Keep original MJ indices for the image route, receipts and downstream picks.
+    const indices=reviewOnly && s.reviewIndices!==undefined ? s.reviewIndices :
+      Array.from({length:CANDIDATES_PER_TASK},(_,i)=>i)
+    if(!Array.isArray(indices)||!indices.length||new Set(indices).size!==indices.length||
+       indices.some(i=>!Number.isInteger(i)||i<0||i>=CANDIDATES_PER_TASK))throw Error('Invalid review indices')
+    const candidates=indices.map(i=>{
       const key=s.id+'-'+String(i+1).padStart(2,'0')
       const file=job && files.find(f=>f.split(/[\\/]/).at(-1)===job+'-'+i+'.png')
       if(!file)return null
@@ -127,6 +134,23 @@ export function board(path, includeVersions=true) {
     }
     return group
   })
+  // A review-only catalogue may present several text-only grids as one shot.
+  // Selection keys and job receipts still identify each original task.
+  const grouped=new Map()
+  for(const [i,group] of taskGroups.entries()){
+    const id=reviewOnly ? (shots[i].reviewGroup??group.id) : group.id
+    if(!safe(id))throw Error('Invalid review group')
+    if(id!==group.id&&(group.pair.some(Boolean)||group.style||group.comparison||group.structure||group.promptZh))
+      throw Error('Only plain text grids can share a review group')
+    const first=grouped.get(id)
+    if(!first)grouped.set(id,{...group,id})
+    else{
+      if(id===group.id||shots.some(s=>s.id===id)||first.title!==group.title||first.composition!==group.composition)
+        throw Error('Conflicting review groups')
+      first.candidates.push(...group.candidates)
+    }
+  }
+  const groups=[...grouped.values()]
   if(versions?.previous){
     if(!/^v\d+$/.test(versions.previous)||versions.previous===version)throw Error('Invalid previous version')
     const old=board(join('prompts',project,versions.previous+'.json'),false)
@@ -162,7 +186,7 @@ export function board(path, includeVersions=true) {
     const file=resolve('prompts',project,version+'-'+item.key+'-pose.json')
     return editSpec(item,notes.get(card),existsSync(file)?read(file):null)
   }
-  return {dir,root,assets,items,state,save,edit,view:{title:shared.title||project,version,groups,versions}}
+  return {dir,root,assets,items,state,save,edit,view:{title:shared.title||project,version,groups,versions,initialFilter:shared.initialFilter}}
 }
 
 function identityNotes(project,card){

@@ -1,18 +1,10 @@
 import { api, projectId } from "./ws.js?v=8";
 import { confirmDelete } from "./confirm.js";
 import { versionTime } from "./version-time.js";
+import { editorContext } from "./workspace-back.js";
 
 const $ = id => document.getElementById(id);
-const editorURL = id => {
-  const target = new URLSearchParams({ project: id });
-  const current = new URLSearchParams(location.search);
-  if (id === projectId) {
-    for (const key of ["mode","t","view","zoom"]) {
-      if (current.has(key)) target.set(key,current.get(key));
-    }
-  }
-  return "/?" + target;
-};
+const editorURL = id => "/?" + (id === projectId ? editorContext() : new URLSearchParams({project:id}));
 let projects = [], active = projectId, archived = false;
 
 function element(tag, text, style) {
@@ -127,19 +119,6 @@ async function load() {
     const data = await api("projects");
     projects = data.projects;
     active ??= data.initial;
-    const current = projects.find(p => p.versions.some(v => v.id === active));
-    $("back").hidden = !current;
-    if (current) {
-      $("back").href = editorURL(active);
-      $("back").onclick = event => {
-        if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey &&
-            active === projectId && document.referrer && new URL(document.referrer).origin === location.origin &&
-            new URL(document.referrer).pathname === "/" && history.length > 1) {
-          event.preventDefault();
-          history.back();
-        }
-      };
-    }
     render();
   } catch (error) {
     $("library").textContent = error.message;

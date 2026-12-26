@@ -14,8 +14,9 @@
 .look-body { min-height:0; flex:1; display:grid; grid-template-columns:175px minmax(0,1fr) }
 .look-body nav { padding:12px 8px; overflow:auto; border-right:1px solid var(--border) }
 .look-body nav>small { display:block; padding:18px 10px 6px; color:var(--muted) }
-.look-body nav button { display:flex; justify-content:space-between; gap:5px; align-items:center; text-align:left; white-space:normal; overflow-wrap:anywhere; width:100%; background:none; border:0; padding:9px }
+.look-body nav button { display:flex; gap:5px; align-items:center; text-align:left; white-space:normal; overflow-wrap:anywhere; width:100%; background:none; border:0; padding:9px; --glyph-size:14px; --glyph-gap:1px }
 .look-body nav small { color:var(--muted) }
+.look-body nav button small { margin-inline-start:auto }
 .look-body nav button:hover { background:#ffffff09 }
 .look-body nav button[aria-pressed=true] { color:var(--accent); background:#66dec719 }
 .look-body section { display:flex; flex-direction:column; min-width:0; min-height:0; background:var(--well) }

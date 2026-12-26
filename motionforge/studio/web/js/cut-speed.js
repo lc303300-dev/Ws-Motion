@@ -29,7 +29,7 @@ export function speedPanel(host,spec,shot,save){
   const panel=document.createElement("div");
   panel.className="speed-panel";
   panel.innerHTML=`
-    <nav><button data-mode="regular">常规变速</button><button data-mode="curve">曲线变速</button></nav>
+    <nav><button data-mode="regular" data-icon="speed">常规变速</button><button data-mode="curve" data-icon="speed">曲线变速</button></nav>
     <div class="speed-regular">
       <label>倍率<input aria-label="变速倍率" type="range" min="-3.32" max="3.32" step=".01">
       <input aria-label="输入倍率" type="number" min=".1" max="10" step=".01">×</label>
@@ -39,13 +39,13 @@ export function speedPanel(host,spec,shot,save){
       <svg class="speed-graph" viewBox="-8 -8 276 122" aria-label="变速曲线，拖动控制点调整，双击添加，右键删除"></svg>
       <div class="speed-point">
         <span>控制点</span><input type="number" min=".1" max="10" step=".05" aria-label="控制点倍率">×
-        <button title="在较宽的间隔中添加控制点">＋</button><button title="删除当前控制点">−</button>
+        <button title="在较宽的间隔中添加控制点" data-icon="plus" data-icon-only aria-label="放大">＋</button><button title="删除当前控制点" data-icon="minus" data-icon-only aria-label="缩小">−</button>
       </div>
     </div>
     <label class="speed-length">时长 <small></small><i>→</i><input type="number" min="0.01" step=".01" aria-label="变速后时长">秒</label>
     <label class="speed-lock" title="勾选后保持片段时长，改变使用的原片范围"><input type="checkbox">固定片段时长</label>
     <p role="status"></p>
-    <footer><button>重置</button><button class="primary">应用变速</button></footer>`;
+    <footer><button data-icon="reset">重置</button><button class="primary" data-icon="speed">应用变速</button></footer>`;
   host.append(panel);
   const q=sel=>panel.querySelector(sel);
   const graph=q(".speed-graph"),grid=q(".speed-presets"),lock=q(".speed-lock input");

@@ -8,7 +8,8 @@ const tag=(name,cls,label)=>{
 const local=document.getElementById('offline')
 const backup=local?JSON.parse(local.textContent):null
 const url=k=>backup?backup.paths[k]:'image/'+encodeURIComponent(k)
-let state,groups,frames=[],selected,filter=false,dirty=false,writing=false,failed=false,active=0,mode='photo'
+const filters={all:'全部',pending:'只看未选',picked:'只看已选'}
+let state,groups,frames=[],selected,filter='all',dirty=false,writing=false,failed=false,active=0,mode='photo'
 const viewer=$('viewer')
 let showOriginal=null
 function render(){
@@ -16,23 +17,33 @@ function render(){
   for(const {group,card,button,key} of frames){
     const yes=selected.has(key)
     card.classList.toggle('active',yes)
-    card.hidden=filter&&!yes
+    card.hidden=filter==='picked'&&!yes
     button.textContent=yes?'✓ 已选':'＋ 选中'
     button.classList.toggle('on',yes)
     button.setAttribute('aria-pressed',yes)
   }
   for(const g of groups){
     const n=g.candidates.filter(c=>c&&selected.has(c.key)).length
-    g.section.hidden=g.link.hidden=filter&&!n
+    g.section.hidden=g.link.hidden=filter==='pending'?n>0:filter==='picked'&&!n
     g.link.classList.toggle('picked',n>0)
     if(n)count++
   }
   $('msg').textContent=failed?'保存失败，请刷新核对':writing||dirty?'保存中…':(state.confirmed?'已确认 · ':state.rev?'已保存 · ':'')+count+'/'+groups.length+' 组'
-  $('filter').textContent=filter?'查看全部':'只看已选'
-  $('filter').disabled=!filter&&!selected.size
+  const totals={all:groups.length,picked:count,pending:groups.length-count}
+  for(const [key,label] of Object.entries(filters)){
+    $(key).textContent=label+' '+totals[key]
+    $(key).setAttribute('aria-pressed',filter===key)
+  }
+  $('noMatches').hidden=totals[filter]>0
+  $('emptyMessage').textContent=filter==='pending'?'所有镜头都已选过，可以确认选片。':'还没有选中的图片。'
+  $('cast').hidden=!frames.some(f=>visible(f)&&f.group.pair[1])
+  if($('styleButton'))$('styleButton').hidden=!frames.some(f=>visible(f)&&f.group.style)
   $('confirm').textContent=(state.confirmed&&!dirty?'已确认':'确认选片')+' · '+selected.size
   $('confirm').disabled=failed||writing||dirty||!selected.size||!!state.confirmed
-  if(viewer.open)updateViewer()
+  if(viewer.open){
+    if(!visible(frames[active]))move(1)
+    else updateViewer()
+  }
   $('duo')?.updatePicks?.()
 }
 async function save(confirm=false){
@@ -64,7 +75,6 @@ function showList(){
 function toggle(key){
   if(failed)return
   if(!selected.delete(key))selected.add(key)
-  if(!selected.size)filter=false
   dirty=true
   render()
   save()
@@ -98,11 +108,13 @@ function updateViewer(){
   $('edited').hidden=$('wipe').hidden=ref||!f.optimized
   if(!ref&&f.optimized)$('edited').src=url(f.optimized)
 }
+function visible(f){return !f.group.section.hidden&&!f.card.hidden}
 function move(step){
   for(let i=1;i<=frames.length;i++){
     const n=(active+step*i+frames.length)%frames.length
-    if(!filter||selected.has(frames[n].key))return show(n)
+    if(visible(frames[n]))return show(n)
   }
+  if(viewer.open)viewer.close()
 }
 function preview(key,alt,callback){
   const btn=tag('button','zoom'),img=tag('img')
@@ -291,6 +303,7 @@ async function init(){
   }
   groups=data.groups
   selected=new Set(state.keys)
+  if(Object.hasOwn(filters,data.initialFilter))filter=data.initialFilter
   $('title').textContent=document.title=data.title+' · 选片 '+data.version
   for(const group of groups){
     const {id,title,pair,candidates}=group
@@ -302,6 +315,7 @@ async function init(){
     if(group.composition)section.append(tag('p','',group.composition))
     if(group.note)section.append(tag('p','assessment',group.note))
     const grid=tag('div','grid')
+    if(!pair[0])grid.classList.add('noRef')
     const ref=tag('figure','ref')
     if(pair[0])ref.append(preview(pair[0],title+' 场景卡',()=>show(frames.findIndex(f=>f.group===group),'scene')),tag('footer','note','场景原图'))
     if(pair[0])grid.append(ref)
@@ -352,19 +366,20 @@ async function init(){
     document.querySelector('main').append(section)
   }
   $('meta').textContent='WSMJ   /   '+data.version.toUpperCase()+'     ·     '+groups.length+' SCENES     /     '+frames.length+' FRAMES'
-  $('filter').onclick=()=>{filter=!filter;render();scrollTo(0,0)}
-  const firstCast=frames.findIndex(f=>f.group.pair[1])
-  $('cast').hidden=firstCast<0
-  $('cast').onclick=()=>show(firstCast,'person')
-  const styled=frames.findIndex(f=>f.group.style)
-  if(styled>=0){
+  for(const key of Object.keys(filters)){
+    $(key).onclick=()=>{filter=key;render();scrollTo(0,0)}
+  }
+  $('resetFilter').onclick=$('all').onclick
+  $('cast').onclick=()=>show(frames.findIndex(f=>visible(f)&&f.group.pair[1]),'person')
+  if(frames.some(f=>f.group.style)){
     const style=tag('button','btn','风格参考')
-    style.onclick=()=>show(styled,'style')
+    style.id='styleButton'
+    style.onclick=()=>show(frames.findIndex(f=>visible(f)&&f.group.style),'style')
     $('cast').before(style)
     const ref=tag('button','','风格参考')
     ref.id='styleRef'
     ref.onclick=()=>show(active,'style')
-    $('back').before(ref)
+    $('full').before(ref)
   }
   $('confirm').onclick=()=>save(true)
   $('along').onclick=()=>{showOriginal=$('sourceScene').hidden;updateViewer()}

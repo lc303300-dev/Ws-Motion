@@ -54,7 +54,10 @@
 
 确认后按[逐镜制作决策](shot-plan.md)执行。即梦未取得视频时保留该镜工程原状，报告中的 `applied: unchanged` 表示尚未完成。只有明确选用 `camera` 才写入本地运镜。
 
-- 确认生成背景音乐时，默认执行 `python -m motionforge music <任务目录> --prompt "配乐风格、乐器、节奏与段落"`，通过 Studio 音频 API 池调用 Atlas Cloud 最新已核实的 Suno Chirp 模型（默认纯器乐，确需人声时加 `--vocal`）。提交前核对 [音频模型目录](https://www.atlascloud.ai/docs/models/audio)，若有更新的兼容正式版，用 `--model` 指定其准确 ID。试听 `02-work/music/` 下的候选，将选中曲复制到 `project/assets/` 并编入时间轴。用户另有指定时按其要求执行，沿用音乐或无配乐时不调用。
+- 新增独立音频默认选 Agent 自带的 Sound，按 `audiogen:generate-audio` 执行，保留用户指定的素材、声音和制作方式。视频生成仍附同步音效。先听已有声轨，只为需要补充或替换的部分制作独立声轨，避免动作音效重复。静音、沿用原声和无配乐选择优先。
+- 需要单独的音效、环境声或已确认的原创器乐，用 Sound 的 `generate_audio`。旁白、对白按技能语音指南分角色用 `extend_audio` 生成干声，单独混音。制作前按工作区要求核对 API 池和工具可用性，不自行开启配置。不可用或任务状态不明按技能恢复，禁止自动转交其他模型。
+- 确认新配乐后可运行 `python -m motionforge music <任务目录> --prompt "风格、乐器、节奏与段落"`。默认返回 `agent_required` 和按片长准备的 Sound 请求，尚未提交。Agent 调用插件并检查结果。超过 180 秒先按技能规划长音频。仅当用户明确指定具体 Suno 模型，才在 Atlas 音频池已开启且可用时加 `--model <用户指定模型ID>`。
+- 配乐存入 `02-work/music/sound/`，其余独立音轨放在 `02-work/audio/`。按技能保留续作文件，工程只引用选定的音频。试听后复制到 `project/assets/`，用稳定 ID 编入时间轴，试算、提交、回读并核听起落点、动作同步、对白清晰度和混音。
 - 需要寻找同类动效灵感或构图参考时（按需参考，已有明确创意方案或用户参考片时无需强查或强套案例），可从题材和镜头动作提炼 3–5 个关键词，用 `python -m motionforge inspire --query "..." --dynamic --brief --json` 先看精简候选列表，命中后再用 `python -m motionforge inspire --id <ID>` 取完整配方/分镜表。参考片 `01-ref/` 直接用 `python -m motionforge frames <视频> --start <秒> --end <秒> --count 8 --max-edge 1536` 出多帧拼图看画面，**不要专门开浏览器去 `/references` 网页点播视频**。
 - 确有适合委派的批量工作时，可用 [全局 OAR MCP](../../OAR-DEPLOYMENT.md) 调用 DSH，并在 brief 记下实际执行路线。逐画板需要底图处理时，用 `python -m motionforge backgrounds` 读取已确认方案、接入即梦或应用本地运镜。遇到即梦要求积分批准时记录待确认状态，收到批准后复用原提交。
 

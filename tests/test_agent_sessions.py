@@ -81,6 +81,117 @@ class AgentSessions(unittest.TestCase):
         self.call("state", project, sessionId=sid)
         return ws, sid, state
 
+    def test_story_mcp_transaction(self):
+        def run(action, **params):
+            return mcp_server._call_tool("wsmotion_cut", dict(
+                project="cut", port=self.port, request=dict(action=action, **params)))
+        state = run("inspect", summary=True)
+        shots = run("story", limit=1)
+        self.assertEqual(len(shots["shots"]), 1)
+        self.assertIn("mode=story", shots["url"])
+        changes = [dict(op="storyShot", id="e1", title="第一镜", layerId="one"),
+                   dict(op="storyTake", shot="e1", take=dict(id="v1", assetId="a", prompt="取景")),
+                   dict(op="storyPick", shot="e1", takeId="v1")]
+        args = dict(edits=changes, revision=state["revision"], fingerprint=state["fingerprint"])
+        self.assertEqual(run("edit", dryRun=True, **args)["story"][0]["selected"], "v1")
+        self.assertEqual(run("story")["fingerprint"], state["fingerprint"])
+        result = run("apply", **args)
+        self.assertEqual(run("story", key="e1", full=True)["shots"][0]["takes"][0]["prompt"], "取景")
+        self.assertTrue(run("story", ifFingerprint=result["fingerprint"])["unchanged"])
+
+    def test_story_files_batch_mcp_transaction(self):
+        import skia
+        def run(action, **params):
+            return mcp_server._call_tool("wsmotion_cut", dict(
+                project="cut", port=self.port, request=dict(action=action, **params)))
+        def stamp(state):
+            return {k:state[k] for k in ("revision","fingerprint")}
+        info=run("inspect",summary=True)
+        shots=run("story")["shots"]
+        image=self.root/"图.png"
+        surface=skia.Surface(12,12)
+        surface.getCanvas().clear(skia.ColorRED)
+        image.write_bytes(bytes(surface.makeImageSnapshot().encodeToData()))
+        sound=self.spec.parent/"music.wav"
+        jobs=[dict(shot=shots[i%2]["id"],take=dict(id="v"+str(i),purpose=purpose,taskId="job"+str(i)))
+              for i,purpose in enumerate(["reference","picture","audio"])]
+        command=dict(op="storyBatch",batch="雨后",provider="Agent",jobs=jobs)
+        run("edit",edits=[command],dryRun=True,**stamp(info))
+        state=run("apply",edits=[command],**stamp(info))
+        inbox=run("storyInbox",mode="jobs",limit=1)
+        self.assertEqual(inbox["total"],3)
+        self.assertEqual(len(inbox["items"]),1)
+        self.assertNotIn("prompt",inbox["items"][0])
+        self.assertEqual(run("storyInbox",key="job1",full=True)["items"][0]["shot"],shots[1]["id"])
+        self.assertEqual(run("storyInbox",mode="audio")["items"][0]["assetId"],"sound")
+        args=dict(files=[dict(taskId="job"+str(i),file=str(source))
+                         for i,source in enumerate([image,image,sound])],**stamp(state))
+        trial=run("storyFiles",**args)
+        self.assertTrue(trial["dryRun"])
+        results=self.spec.parent/"assets/story"
+        self.assertFalse(results.exists())
+        with self.assertRaises(ValueError):
+            run("storyFiles",**dict(args,files=args["files"]+[dict(taskId="unknown",file=str(image))]),dryRun=False)
+        self.assertFalse(results.exists())
+        final=run("storyFiles",**args,dryRun=False)
+        self.assertFalse(final["dryRun"])
+        self.assertEqual(len(list(results.iterdir())),2)
+        self.assertEqual(final["results"][0]["assetId"],final["results"][1]["assetId"])
+        actual=run("story",full=True)
+        self.assertEqual(actual["fingerprint"],final["fingerprint"])
+        first,second=actual["shots"]
+        self.assertEqual([t["kind"] for t in first["resources"]],["image","audio"])
+        self.assertEqual(second["takes"][-1]["kind"],"image")
+        self.assertIsNone(second["selected"])
+        self.assertEqual(second["clip"]["assetId"],"a")
+        self.assertEqual(run("storyInbox",mode="images")["total"],1)
+        repeated=run("storyFiles",dryRun=False,files=args["files"],**stamp(final))
+        self.assertEqual(repeated["revision"],final["revision"])
+        with self.assertRaises(ValueError):
+            run("storyFiles",dryRun=False,**args)
+        run("undo",**stamp(final))
+        self.assertEqual(run("story",full=True)["shots"][0]["resources"][0]["status"],"pending")
+
+    def test_motion_mcp_transaction(self):
+        def run(action, **params):
+            return mcp_server._call_tool("wsmotion_cut", dict(
+                project="cut", port=self.port, request=dict(action=action, **params)))
+
+        state = run("inspect", summary=True)
+        target = "layer:one"
+        edits = [dict(op="animate", target=target, path="transform.x",
+                      expression="base+move*smooth(u)", params={"move": 90}, end=1)]
+        args = dict(edits=edits, revision=state["revision"], fingerprint=state["fingerprint"])
+        probe = dict(target=target, paths=["transform.x"], times=[0, .2, 1])
+        preview = run("edit", dryRun=True, **args)["motion"]
+        self.assertEqual(run("motion", **probe)["motion"][0]["values"], [0,0,0])
+        updated = run("edit", **args)
+        readback = run("motion", **probe)["motion"][0]
+        self.assertEqual(readback["keyCount"], 26)
+        self.assertEqual(readback["metrics"], preview[0]["metrics"])
+        self.assertAlmostEqual(readback["values"][1], 9.36)
+        self.assertEqual(readback["values"][-1], 90)
+        with self.assertRaises(ValueError):
+            run("edit", **args)
+        undo = run("undo", revision=updated["revision"])
+        self.assertEqual(run("motion", **probe)["motion"][0]["keyCount"], 0)
+        run("redo", revision=undo["revision"])
+        self.assertEqual(run("motion", **probe)["motion"][0], readback)
+
+    def test_read_only_motion_feedback(self):
+        before = self.call("inspect", summary=True)
+        audio = self.call("rhythm", target="audio:bg", start=0, end=.5)
+        self.assertTrue(audio["silent"])
+        self.assertIsNone(audio["regularPulseBpm"])
+        edits = [dict(op="addLayer", layer=dict(id="probe", type="solid", width=40, height=40, out=1)),
+                 dict(op="animate", target="layer:probe", path="transform.x",
+                      expression="-100+ref(time)", reference=dict(target="audio:bg",path="pulse"),
+                      dynamics=dict(frequency=4,damping=.8))]
+        check = self.call("motionCheck", target="layer:probe", edits=edits, start=0, end=.4)
+        self.assertTrue(check["dryRun"])
+        self.assertEqual(check["spans"]["outside"], [[0,10]])
+        self.assertEqual(before, self.call("inspect",summary=True))
+
     def test_workspace_live_views(self):
         from motionforge import workspace
         _, sid, _ = self.tab()

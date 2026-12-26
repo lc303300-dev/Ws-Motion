@@ -417,7 +417,7 @@ def edit_command(args):
 
     dry_run = bool(args.dry_run or payload_dry_run)
     full = bool(args.full or payload_full)
-    updated, ops, changed, deleted = compile_edits(doc, edits)
+    updated, ops, changed, deleted = compile_edits(doc, edits, root=path.parent)
     checked = Project.model_validate(updated)
     for key, asset in checked.assets.items():
         if updated["assets"][key] != doc.get("assets", {}).get(key):
@@ -1170,6 +1170,32 @@ def image_command(args):
     ))
 
 
+def dreamina_command(args):
+    from motionforge.studio.api_settings import APISettings
+    settings = APISettings()
+    if args.options[:1] == ["open-canvas"]:
+        if len(args.options) != 2:
+            raise ValueError("请传入即梦画布 webUrl。")
+        _, key = settings.dreamina_command()
+        settings.open_dreamina_canvas(args.options[1], key)
+        return 0
+    argv, key = settings.dreamina_command(args.options)
+    if args.options[:2] not in (["canvas", "create"], ["canvas", "use"]):
+        return subprocess.run(argv, encoding="utf-8").returncode
+    process = subprocess.run(argv, stdout=subprocess.PIPE, encoding="utf-8")
+    print(process.stdout, end="", flush=True)
+    if not process.returncode:
+        try:
+            data = json.loads(process.stdout)["data"]
+            canvas = data.get("currentCanvas", {}).get("canvas") or data.get("canvas") or data
+            if canvas.get("webUrl"):
+                settings.open_dreamina_canvas(canvas["webUrl"], key)
+        except (ValueError, AttributeError, TypeError, KeyError, OSError) as error:
+            # Browser failures must not make a successful creation look retryable.
+            print(f"画布操作已完成，未自动打开页面。{error}", file=sys.stderr)
+    return process.returncode
+
+
 def dreamina_guides_command(args):
     """Read live workspace instructions separately from renderable shot text."""
     from motionforge.importers.dreamina_prompt import AGENT_TEMPLATE
@@ -1648,11 +1674,11 @@ def parser():
     grade.add_argument("--encoder", choices=("libx264", "h264_nvenc"), help="SDR apply only (default libx264)")
     grade.set_defaults(handler=grade_command)
 
-    music = commands.add_parser("music", help="Generate approved BGM via Atlas Cloud Suno")
+    music = commands.add_parser("music", help="Prepare approved BGM for Agent Sound or run an explicit Suno model")
     music.add_argument("task", type=Path, help="Task directory containing 02-work/intake.json")
     music.add_argument("--prompt", required=True)
-    music.add_argument("--model", help="Override the default Suno Chirp model")
-    music.add_argument("--vocal", action="store_true", help="Allow vocals instead of instrumental-only")
+    music.add_argument("--model", help="sound (Agent handoff, default) or explicitly requested suno/chirp-v…")
+    music.add_argument("--vocal", action="store_true", help="Allow vocals on an explicitly selected Suno model")
     music.add_argument("--wait", type=int, default=600, help="Polling budget in seconds")
     music.set_defaults(handler=music_command)
 
@@ -1674,6 +1700,10 @@ def parser():
     drama.add_argument("--prompts", type=Path)
     drama.add_argument("--target-seconds", type=float)
     drama.set_defaults(handler=check_command)
+
+    dreamina = commands.add_parser("dreamina", help="仅用设置中指定的账号调用即梦 CLI")
+    dreamina.add_argument("options", nargs=argparse.REMAINDER, help="命令在前，例如 model list --type video")
+    dreamina.set_defaults(handler=dreamina_command)
 
     guides = commands.add_parser("dreamina-guides", help="只读即梦提示词总则和适用分册，仅供 Agent 阅读")
     guides.add_argument("sections", nargs="+", choices=("ad", "drama", "pickup"),
@@ -1724,7 +1754,7 @@ def main(argv=None):
     from motionforge.agent_output import COMMAND
     # These commands already have explicit paging or a protocol/text contract.
     direct = {"review", "workspace", "cut", "spec", "edit", "handoff", "quick", "studio",
-              "dreamina-guides", "dreamina-prompt", "inspire", "shot-plan",
+              "dreamina", "dreamina-guides", "dreamina-prompt", "inspire", "shot-plan",
               "pack", "unpack", "relink"}
     raw = args.raw or os.environ.get("MOTIONFORGE_RAW") == "1" or args.command in direct
     token = COMMAND.set(None if raw else args.command)

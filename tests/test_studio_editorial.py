@@ -66,6 +66,7 @@ class EditorialTests(unittest.TestCase):
         row, = data["items"]
         self.assertEqual(row["assetIds"], ["a","b"])
         self.assertEqual(row["src"], movie.name)
+        self.assertEqual(row["folder"], "视频")
         self.assertEqual(row["duration"], .4)
         self.assertFalse(source_bin.manifest(self.spec).exists())
         key = row["id"]
@@ -79,6 +80,30 @@ class EditorialTests(unittest.TestCase):
         self.assertEqual(api["/api/source-bin"]()["items"], [row])
         self.assertEqual(self.spec.read_bytes(),before)
         self.assertFalse((self.spec.parent/"assets/bin").exists())
+
+    def test_bin_collects_referenced_images_and_audio_without_import(self):
+        import wave
+        from motionforge.studio import source_bin
+        Image.new("RGB", (16, 9)).save(self.spec.parent / "still.png")
+        with wave.open(str(self.spec.parent / "sound.wav"), "wb") as audio:
+            audio.setparams((1, 2, 8000, 0, "NONE", ""))
+            audio.writeframes(bytes(16000))
+        self.doc["assets"] = dict(pic=dict(type="image",src="still.png"),
+                                  unused=dict(type="image",src="other.png"),
+                                  sound=dict(type="audio",src="sound.wav"))
+        self.doc["compositions"]["main"]["layers"] = [
+            dict(id=key,type="image",assetId="pic") for key in ("first","second")]
+        self.doc["audio"] = dict(tracks=[dict(id="fx",group="SFX",assetId="sound",dur=1)])
+        atomic_json(self.spec,self.doc)
+        picture, audio = source_bin.inventory(self.spec)["items"]
+        self.assertEqual((picture["kind"],picture["assetIds"]),("image",["pic"]))
+        self.assertEqual((audio["kind"],audio["duration"]),("audio",1))
+        self.assertFalse(source_bin.manifest(self.spec).exists())
+        self.assertEqual([picture["folder"],audio["folder"]],["图片","音频"])
+        source_bin.organize(self.spec, dict(op="rename",folder="图片",name="设计图"))
+        self.assertEqual(source_bin.inventory(self.spec)["items"][0]["folder"],"设计图")
+        source_bin.organize(self.spec, dict(op="move",key=picture["id"],folder=""))
+        self.assertEqual(source_bin.inventory(self.spec)["items"][0]["folder"],"")
 
     def test_bin_prefers_registered_source_and_marks_missing_video_offline(self):
         from motionforge.studio import source_bin

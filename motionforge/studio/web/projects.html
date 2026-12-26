@@ -6,14 +6,12 @@
   <title>首页 · 项目库 · MotionForge</title>
   <link rel="stylesheet" href="/static/style.css?v=16">
   <link rel="stylesheet" href="/static/projects.css?v=3">
-  <link rel="stylesheet" href="/static/navigation.css?v=1">
-  <script type="module" src="/static/js/navigation.js?v=1"></script>
+  <link rel="stylesheet" href="/static/navigation.css?v=5">
+  <link rel="stylesheet" href="/static/actions.css?v=1">
+  <script type="module" src="/static/js/navigation.js?v=5"></script>
 </head>
 <body>
-  <header class="toolbar">
-    <span class="spacer"></span>
-    <a id="back" class="toolbar-link" href="/" hidden>继续编辑</a>
-  </header>
+  <header class="toolbar"></header>
   <main>
     <header class="library-head">
       <h1>项目库</h1>
@@ -23,8 +21,8 @@
       </label>
     </header>
     <nav aria-label="项目筛选">
-      <button class="quiet" id="active" aria-pressed="true">在制</button>
-      <button class="quiet" id="archive" aria-pressed="false">归档</button>
+      <button class="quiet" id="active" aria-pressed="true" data-icon="open">在制</button>
+      <button class="quiet" id="archive" aria-pressed="false" data-icon="archive">归档</button>
       <span class="spacer"></span>
       <span class="minor" id="count" role="status"></span>
     </nav>
@@ -35,8 +33,8 @@
     <p id="confirm-message" class="confirm-message"></p>
     <p id="confirm-error" class="confirm-error" role="alert" hidden></p>
     <div class="confirm-actions">
-      <button id="confirm-cancel" class="quiet" type="button" autofocus>取消</button>
-      <button id="confirm-ok" class="danger-btn" type="button">确认删除</button>
+      <button id="confirm-cancel" class="quiet" type="button" autofocus data-icon="close">取消</button>
+      <button id="confirm-ok" class="danger-btn" type="button" data-icon="trash">确认删除</button>
     </div>
   </dialog>
   <script type="module" src="/static/js/projects.js?v=4"></script>

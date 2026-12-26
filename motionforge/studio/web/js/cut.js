@@ -6,7 +6,7 @@ export const cutting = new URLSearchParams(location.search).get("mode") === "cut
 document.body.classList.toggle("cutting", cutting);
 // Motion uses the same timeline module but needs no bin or live enhancement pipeline.
 const [binModule, effects] = cutting ? await Promise.all([
-  import("./source-bin.js?v=9"), import("./cut-effects.js?v=23")
+  import("./source-bin.js?v=12"), import("./cut-effects.js?v=25")
 ]) : [];
 const $ = id => document.getElementById(id);
 const sec = t => t.toFixed(2);

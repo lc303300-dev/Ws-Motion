@@ -44,6 +44,8 @@ TOOLS = [
                     "action": {"type": "string", "default": "inspect"},
                     "target": {},
                     "summary": {"type": "boolean"},
+                    "episode": {"type": "string"},
+                    "stage": {"type": "string"},
                     "full": {"type": "boolean"},
                     "fields": {"type": "array", "items": {"type": "string"}},
                     "limit": {"type": "integer"},
@@ -56,7 +58,7 @@ TOOLS = [
     },
     {
         "name": "wsmotion_api_settings_read",
-        "description": "Check provider enabled and available. No secrets.",
+        "description": "Check enabled, available and selected account. Use python -m motionforge dreamina for Dreamina CLI. No secrets.",
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
@@ -185,13 +187,19 @@ def _cut_schema():
     props = TOOLS[0]["inputSchema"]["properties"]["request"]["properties"]
     props["action"]["enum"] = sorted(ACTIONS)
     for kind, names in {
-        "string": "since ifFingerprint source file folder name key fingerprint quality mode layer job sessionId commandId previewId",
-        "integer": "seq frames count", "number": "at seconds start",
+        "string": "since ifFingerprint source file folder name key fingerprint quality mode layer job sessionId commandId previewId audio episode stage requestId note",
+        "integer": "seq frames count", "number": "at seconds start end quotedCredits",
         "object": "options view change",
     }.items():
         for name in names.split():
             props[name] = {"type": kind}
     props["topic"] = {"type": "string", "description": "describe one action or edit op"}
+    props["cards"] = {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 128}
+    props["permission"] = {"enum": ["codex-cli-builtin-images"]}
+    props["paths"] = {"type": "array", "items": {"type": "string"}}
+    props["times"] = {"type": "array", "items": {"type": "number"}}
+    props["files"] = {"type":"array","items":{"type":"object","required":["taskId","file"],
+                      "properties":{"taskId":{"type":"string"},"file":{"type":"string"}}}}
     props["details"] = {"type": "boolean", "description": "Expanded output"}
     props["solo"] = {}
     props["value"] = {"description": "Frame number, selection keys, zoom factor or panel name"}
@@ -200,7 +208,7 @@ def _cut_schema():
         "view": "Initial URL parameters per describe.view", "fingerprint": "Latest project fingerprint",
         "key": "Bin key or stable selected timeline key", "file": "Local media or LUT path",
         "folder": "Bin folder", "at": "Position in seconds", "seconds": "Listen duration up to 60 s",
-        "options": "Export format, fps, resolution, bitrateMbps, engine", "job": "Export job ID",
+        "options": "Export format, fps, resolution, bitrateMbps, engine", "job": "Export job ID or WsMedia job_key for an authorized card batch",
         "change": "Review action with review revision, fingerprint, note id and optional frame/text",
     }.items():
         props[name]["description"] = detail
@@ -228,7 +236,7 @@ def advertised_tools():
     props = dict(schema["properties"], request={"type": "object", "additionalProperties": True})
     cut = dict(tool, inputSchema=dict(schema, properties=props),
                description="Versioned JSON request. inspect summary:true, context since, extend frames, edit dryRun. "
-                           "Discover actions via {action:'describe',topic:'schema'} or topic:<action>. Export only on request.")
+                           "motion curves, motionCheck visibility, rhythm audio. describe topic: animate, keyframe, retimeKeys, schema or action. Export only on request.")
     return [cut, *TOOLS[1:]]
 
 
@@ -254,7 +262,7 @@ def _call_tool(name: str, args: dict):
         catalog = settings.catalog()
         if args.get("details"):
             return {**data, "catalog": catalog}
-        keys = ("id", "name", "kind", "group", "categories", "models", "enabled", "available", "hasKey")
+        keys = ("id", "name", "kind", "group", "categories", "models", "enabled", "available", "hasKey", "account", "browser")
         return {"pool": [{k: row[k] for k in keys if k in row} for row in data["pool"]], "catalog": catalog}
     if name == "wsmotion_api_settings_update":
         return APISettings().execute(args)

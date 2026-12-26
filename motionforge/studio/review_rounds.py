@@ -49,7 +49,7 @@ def motion_note(store, key, body, now):
     return [note], context
 
 
-def reserve(store, tasks, key, body, *, motion=False):
+def reserve(store, tasks, key, body, *, motion=False, make_note=motion_note, local_images=False):
     path = review.review_path(store.path, tasks, key)
     with store.lock, review.writer_lock(path):
         store.reload()
@@ -57,17 +57,31 @@ def reserve(store, tasks, key, body, *, motion=False):
         if (store.external_error or (not motion and sheet.revision != body.revision)
                 or review.fingerprint(store.document) != body.fingerprint):
             raise HTTPException(409, "版本或意见已变化，请刷新核对。")
-        if (motion and not body.destination) or review_thread.tag(review_thread.bound_thread(tasks, key)) != body.destination:
+        if ((motion and not body.destination and not local_images) or
+                review_thread.tag(review_thread.bound_thread(tasks, key)) != body.destination):
             raise HTTPException(409, "接收对话已变化，请刷新意见后核对。")
         now = datetime.now(timezone.utc)
+        request_id = getattr(body, "requestId", None)
+        if request_id and any(r.notes and r.notes[0].id == request_id for r in sheet.rounds):
+            raise HTTPException(409, "该意见已有记录，请查看回执。")
         for item in sheet.rounds:
+            data=item.motion or {}
+            if (item.state=="queued" and data.get("kind")=="drama"
+                    and data.get("episode")==getattr(body,"episode",None)):
+                plan = getattr(body, "prepare", None)
+                if plan and set(plan.kinds).intersection((data.get("prepare") or {}).get("kinds", [])):
+                    raise HTTPException(409, "这些卡片正在按脚本整理，请查看回执。")
+                if getattr(body,"generate",None) and data.get("generate"):
+                    raise HTTPException(409,"这一集已经发出生成请求，请先查看结果。")
+                if getattr(body,"draw",None) and any(j["card"] in body.draw.cards for j in data.get("draw",[])):
+                    raise HTTPException(409,"所选资料卡已有生图请求，请先查看回执。")
             if item.state == "sending":
                 if (now - datetime.fromisoformat(item.createdAt)).total_seconds() < 360:
                     raise HTTPException(409, "上一轮正在处理。")
                 item.state, item.reply = "failed", "上次发送中断，请核对后重试。"
         context = None
         if motion:
-            notes, context = motion_note(store, key, body, now)
+            notes, context = make_note(store, key, body, now)
         else:
             sent = {(n.id, n.updatedAt) for r in sheet.rounds if r.state in {"queued", "received"} for n in r.notes}
             ids = set(body.ids)
@@ -75,8 +89,13 @@ def reserve(store, tasks, key, body, *, motion=False):
                      and (n.id, n.updatedAt) not in sent]
             if len(notes) != len(body.ids):
                 raise HTTPException(409, "所选意见已发送、重复或不再待处理。")
+        if local_images:
+            from .codex_images import PERMISSION
+            if not motion or (context.get("drawing") or {}).get("permission") != PERMISSION:
+                raise HTTPException(422, "需要明确确认的 Codex CLI 生图请求。")
         item = review.Round(id=uuid4().hex, createdAt=now.isoformat(), notes=notes,
-                            fingerprint=body.fingerprint, state="sending", thread=body.destination, motion=context)
+                            fingerprint=body.fingerprint, state="queued" if local_images else "sending",
+                            thread="" if local_images else body.destination, acknowledged=local_images, motion=context)
         sheet.rounds.append(item)
         sheet.revision += 1
         atomic_json(path, sheet.model_dump())

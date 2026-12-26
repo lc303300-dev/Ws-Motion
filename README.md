@@ -1,5 +1,7 @@
 # MotionForge
 
+[剧情画布](knowledge/guides/story-canvas.md)与 Motion、剪辑共用工程。按剧情看参考和候选，停在要改的一帧写意见，确认后把选中的版本同步到剪辑。
+
 MotionForge 在 Windows 上用 `spec.json` 驱动 Skia 渲染、Studio Lite 和原生 After Effects 工程。项目使用 Python 3.11、FFmpeg 和浏览器原生模块，画布渲染、编码和验帧均在本地运行。
 
 编写关键帧前可查阅[动画字段、预览模式与 AE 导出方式](ANIMATION-SUPPORT.md)。
@@ -150,9 +152,13 @@ Windows x64 上安装 Chrome，更新 WsMotion 并重启 Studio Lite，在「设
 
 ## API 池
 
-在 Studio Lite 的「设置 → API 池」添加配置并通过右侧开关授权 Agent。新配置默认关闭，原先选中的配置保留为开启。检测到的即梦 CLI 自动加入池。用户可在开启前手动测试连接，Agent 只能测试和使用已开启的配置。多个 Atlas 音频配置同时开启时，配乐优先使用最近开启的一项。
+在 Studio Lite 的「设置 → AI 服务」添加配置并通过右侧开关授权 Agent。新配置默认关闭，原先选中的配置保留为开启。多个 Atlas 音频配置同时开启时，配乐优先使用最近开启的一项。
 
-需要 AI 配音或配乐时，推荐在 Atlas Cloud 创建自己的模型 API Key。在「添加 API」中选择 **Atlas Cloud**，粘贴 Key 并保存，点击「测试连接」后即可开启这条配置。已配置 `ATLASCLOUD_API_KEY` 的用户也可直接保存 Atlas Cloud 配置，由进程环境提供 Key。 [Atlas Cloud 中文官网](https://www.atlascloud.ai/zh) · [API Keys 控制台](https://www.atlascloud.ai/console/api-keys)
+检测到即梦 CLI 后，开启服务并点「指定账号」。选择系统默认浏览器或 Google Chrome，点「用浏览器授权」，在即梦网页核对并授权当前账号，再回到设置核对昵称与尾号，点「确认指定」。每次浏览器授权会新建独立的 CLI 登录配置，保留原登录。若要复用已有 CLI 登录，展开「使用已有 CLI 登录」并填写原配置名。`default` 只代表 CLI 的默认配置。以后点「切换账号」可切换、修改该账号的浏览器或移除绑定。移除不会退出本机登录，移除当前账号后不会自动选其他账号。浏览器选择不隔离网页 Cookie，请在授权页核对身份。
+
+旧配置需首次指定账号。Agent 通过 `python -m motionforge dreamina model list --type video` 等命令调用，MotionForge 每次检查开关、登录配置与用户身份。新建或切换画布时按该账号的浏览器设置打开，已有链接可用 `python -m motionforge dreamina open-canvas "<webUrl>"`。已绑定的底图批次切号后暂停，切回原账号可继续。此限制覆盖 MotionForge 入口，系统终端和外部程序有各自的权限。
+
+独立配音、音效、环境声和已确认的原创配乐默认由 Agent 通过内置 Sound 制作。用户指定的素材和制作方式优先。视频默认随片同步音效，不自动新增配乐。
 
 自定义服务支持 HTTPS、可选的 Bearer Key，以及供测试使用的只读 GET 路径。测试不会提交生成任务。开关状态供 Agent 工作流读取，实际生成由各自的 API 或 CLI 执行。已有音频素材可直接用于工程。 [Atlas Cloud 音频 API 文档](https://www.atlascloud.ai/docs/models/audio)
 
@@ -229,7 +235,7 @@ Motion 的[即梦 Agent 模板入口](knowledge/guides/dreamina-prompts.md)按�
 
 `backgrounds` 为即梦视频提示词默认补上「备注：仅生成音效，不生成音乐」。若开工记录中 `audio.generateSoundEffects` 为 `false`，则使用「备注：不生成音效，不生成音乐」。成片配乐单独处理。
 
-确认生成背景音乐后，在 Studio 设置中开启 Atlas Cloud 音频配置，运行 `python -m motionforge music tasks/<任务名> --prompt "轻柔钢琴与弦乐，90 BPM，渐强后收束"`。命令检查 `02-work/intake.json` 的确认与配乐选择，默认使用 [Suno Chirp v5](https://www.atlascloud.ai/docs/more-models/suno/chirp-v5/generateAudio)（`suno/chirp-v5`）生成纯器乐。可用 `--model` 指定新版兼容模型。首次提交可能计费，超时后重复原命令可续查。若提交结果未知，先在控制台核对任务 ID，避免重新计费。候选曲和任务记录位于 `02-work/music/`，试听后将选中曲复制到 `project/assets/` 并添加到工程音轨。
+确认生成背景音乐后，`python -m motionforge music tasks/<任务名> --prompt "轻柔钢琴与弦乐，90 BPM，渐强后收束"` 校验问答并返回 `agent_required`。Agent 使用 Sound 完成生成、试听和入轨。单独执行命令不会提交音频任务。只有用户明确指定具体 Suno 模型时才使用 `--model` 和已开启的 Atlas Cloud 音频配置。详见[制作流程](knowledge/guides/production-workflow.md)。
 
 本工作区即梦生成任务的免询问额度为每批合计 **100 积分（含）**。用户已授权在此额度内按实际报价执行，服务端要求凭证时按官方流程办理。超过上限或报价不明时整批暂停，列明分项、合计，获用户明确同意后再执行。不得拆单绕过上限。免费补帧仍限定 0 积分。
 

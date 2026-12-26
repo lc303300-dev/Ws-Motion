@@ -1,0 +1,85 @@
+/* Keep the video anchor fixed. The material row and both tabs share one surface below it. */
+.col {width:396px}
+.card {grid-template-rows:36px auto;position:relative}
+.card .name,.card .foot {grid-row:1;margin:0 0 6px}
+.card .name {grid-column:1;padding:2px 5px;gap:8px}
+.card .foot {grid-column:2}
+.card>.media {grid-row:2}
+.card .state,.card button.part-button {top:53px}
+.card .script-link {margin-top:4px}
+.col:not(:last-child)::after {top:150px}
+.col:not(:last-child)::before {top:147px}
+.portrait .col:not(:last-child)::after {top:220px}
+.portrait .col:not(:last-child)::before {top:217px}
+.lower {top:calc(100% + 6px)}
+.review-deck {background:#192128;border:1px solid #303c45;border-radius:14px;box-shadow:0 8px 25px #0002;overflow:hidden}
+.active .review-deck {border-color:#435b60}
+.review-deck .shelf {position:static;flex-direction:row;gap:8px;padding:10px 12px 6px}
+.review-deck .refs {min-width:0;flex:1;gap:7px;align-items:center;scrollbar-width:thin;overscroll-behavior:contain}
+.review-deck .refs>* {flex:none;width:53px;min-width:0;height:53px}
+.review-deck .refs .empty-refs {display:grid;align-items:center;width:auto;height:29px;font-size:12px;color:#8e9eaa}
+.review-deck .refs .ref-tile,.review-deck .shelf .ref-add {position:relative;background:#26303a;padding:0;border:1px solid #374550;
+  color:#cedce5;display:grid;place-items:center;border-radius:9px;overflow:hidden}
+.review-deck .shelf .ref-add {width:44px;height:44px;font-size:24px;line-height:1;flex:none}
+.review-deck .shelf.no-refs {padding-block:6px 1px}
+.review-deck .shelf.no-refs .ref-add {width:28px;height:28px;font-size:18px}
+.review-deck .refs .ref-tile:hover,.review-deck .shelf .ref-add:hover {border-color:var(--accent);color:var(--accent)}
+.ref-icon {display:flex;flex-direction:column;align-items:center;justify-content:center;background:#111820;flex:none;
+  overflow:hidden;width:100%;height:100%;border-radius:inherit;gap:4px;color:#b7c8da}
+.ref-icon img {width:100%;height:100%;object-fit:cover;display:block}
+.ref-icon.audio {background:#3e5270;color:#deebfb}
+.ref-wave {height:20px;display:flex;align-items:center;gap:2px}
+.ref-wave i {width:2px;background:currentColor;border-radius:3px}
+.ref-number {position:absolute;top:2px;left:2px;background:#0a141cba;color:#fff;font:11px/16px system-ui;min-width:16px;
+  border-radius:12px;padding:0 3px}
+.ref-old {position:absolute;bottom:0;left:0;right:0;font-size:10px;padding:2px;background:#642e17da;color:#ffe4bc}
+.review-tabs {align-items:center;display:flex;gap:18px;padding:0 12px;border-bottom:1px solid #2b3843}
+.lower .review-tabs button {padding:7px 0 8px;font-size:14px;color:#9faebe;font-weight:500;
+  background:none;border:0;border-bottom:2px solid transparent;border-radius:0}
+.lower .review-tabs button:hover:enabled {color:#ebf5f9;background:none;border-color:transparent}
+.lower .review-tabs button[aria-pressed=true] {color:var(--accent);border-color:var(--accent)}
+.ref-groups {min-width:0;max-width:52%;margin-left:auto;border:none;background:#242f39;font-size:12px;border-radius:6px;
+  color:#bdcbd8;text-overflow:ellipsis;padding:4px 6px}
+.lower .review-quick {text-align:left;width:100%;padding:13px 12px;color:#99a8b4;font-size:13px;cursor:text}
+.lower .review-quick:hover:enabled {color:#d4dfeb;background:#1a262d;border-color:transparent}
+.review-deck .panel {position:relative;background:transparent;border:0;box-shadow:none;padding:9px 12px;font-size:13px}
+.review-deck .panel .row {gap:5px}
+.review-deck .panel .row button {padding:4px 7px;flex:none}
+.review-deck .panel .row b {color:#c8d5e0;font-weight:500;font-size:12px}
+.review-deck .panel .row small {font-size:11px}
+.panel textarea {font-size:14px;caret-color:var(--accent)}
+.ref-origin {display:flex;align-items:center;justify-content:space-between;font-size:12px}
+.panel .ref-origin .submitted {color:#94b9b1}
+.lower .ref-origin button {color:#b5c8d6;padding:1px 5px}
+.review-deck .prompt {padding:1px 2px 7px 0;border:none;margin-top:6px;line-height:1.8;max-height:206px;
+  font-size:14px;overscroll-behavior:contain}
+.ref-details {font-size:12px;color:#97a8b5}
+.ref-details summary {cursor:pointer;padding-top:6px}
+.ref-details .prompt {font-size:12px;max-height:115px}
+:is(.review-deck,.ref-preview) .ref-chip,.ref-choices .ref-option {display:inline-flex;align-items:center;gap:5px;
+  vertical-align:middle;max-width:100%;padding:1px 6px 1px 1px;border:1px solid transparent;border-radius:6px;
+  color:#b2e9e0;font-size:13px;line-height:1.5;margin:0 3px;background:#263940}
+:is(.review-deck,.ref-preview) .ref-chip:hover:enabled {background:#2c474a;border-color:#598580}
+:is(.review-deck,.ref-preview) .ref-chip.retired {color:#fbc494;background:#412b22}
+.ref-chip .ref-icon,.ref-option .ref-icon {width:23px;height:23px;border-radius:4px}
+.ref-chip .ref-wave,.ref-option .ref-wave {transform:scale(.7)}
+.lower .ref-at {font-size:15px;color:var(--accent)}
+.ref-choices {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));position:absolute;bottom:43px;left:8px;right:8px;
+  padding:7px;background:#121b22;border:1px solid #455966;border-radius:9px;max-height:142px;
+  overflow:auto;overscroll-behavior:contain;z-index:3;gap:4px;box-shadow:0 8px 28px #0006}
+.ref-choices .ref-option {margin:0;padding:4px 5px;color:#d7e4ed;background:#202c34}
+.ref-choices .ref-option:is(.on,:hover) {border-color:var(--accent)}
+.ref-choices>small {grid-column:1/-1;padding:6px}
+.ref-pins {display:flex;flex-wrap:wrap;gap:3px;margin-bottom:7px;max-height:66px;overflow:auto}
+.ref-pins:empty {display:none}
+#viewer audio {width:min(430px,83vw);margin:55px 16px 0;color-scheme:dark}
+#viewer p {text-align:center;color:#dae5ec;margin:8px 15px 15px}
+#plane:has(.in-reel) .lower {visibility:hidden}
+#world.overview .review-deck {opacity:.76}
+
+
+.ref-icon.video {position:relative}
+.ref-play {position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);color:#fff;text-shadow:1px 1px 4px #000}
+.ref-preview {min-width:0;overflow-wrap:anywhere}
+.ref-preview .ref-chip {width:auto;text-align:left}
+.ref-preview .ref-pins {max-height:94px}

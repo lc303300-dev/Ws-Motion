@@ -1,4 +1,4 @@
-"""Source roots and version-local video references. Paths never come from the browser."""
+"""Source roots and version-local media references. Paths never come from the browser."""
 
 import hashlib
 import io
@@ -33,7 +33,8 @@ def catalog(spec, project=None):
         return entries, used
     # Prefer the original camera source or existing import, including removed
     # entries. A version may reference the same source through several clips.
-    paths = {path: key for key, (path, _, kind) in entries.items() if kind == "video"}
+    paths = {(kind, path): key for key, (path, _, kind) in entries.items()}
+    extensions = {"video": _video, "image": _images, "audio": _audio}
     seen = set()
     root = spec.parent.resolve()
 
@@ -44,23 +45,26 @@ def catalog(spec, project=None):
         for layer in project.compositions[cid].layers:
             if layer.type == "precomp":
                 yield from visit(layer.compId)
-            elif layer.type == "video":
+            elif layer.type in ("video", "image"):
                 yield layer.assetId
 
-    for asset_id in dict.fromkeys(visit("main")):
+    references = dict.fromkeys(visit("main"))
+    references.update(dict.fromkeys(track.assetId for track in project.audio.tracks))
+    for asset_id in references:
         asset = project.assets[asset_id]
+        kind = asset.type
         key = asset.sourceKey
-        if key not in entries:
+        if key not in entries or entries[key][2] != kind:
             # Keep offline entries visible without granting access outside the project.
             path = (root / asset.src).resolve()
-            if not path.is_relative_to(root) or path.suffix.lower() not in _video:
+            if not path.is_relative_to(root) or path.suffix.lower() not in extensions[kind]:
                 continue
-            key = paths.get(path)
+            key = paths.get((kind, path))
             if key is None:
                 relative = path.relative_to(root).as_posix()
                 key = hashlib.sha256(("project/"+relative).encode("utf-8")).hexdigest()[:24]
-                paths[path] = key
-                entries[key] = (path, relative, "video")
+                paths[kind, path] = key
+                entries[key] = (path, relative, kind)
         used.setdefault(key, []).append(asset_id)
     return entries, used
 

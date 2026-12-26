@@ -7,10 +7,11 @@
   <link rel="stylesheet" href="/static/style.css?v=24">
   <link rel="stylesheet" href="/static/edit.css?v=13">
   <link rel="stylesheet" href="/static/review.css?v=24">
-  <link rel="stylesheet" href="/static/cut.css?v=25">
+  <link rel="stylesheet" href="/static/cut.css?v=27">
   <link rel="stylesheet" href="/static/looks.css?v=3">
-  <link rel="stylesheet" href="/static/navigation.css?v=1">
-  <script type="module" src="/static/js/navigation.js?v=2"></script>
+  <link rel="stylesheet" href="/static/navigation.css?v=5">
+  <link rel="stylesheet" href="/static/actions.css?v=1">
+  <script type="module" src="/static/js/navigation.js?v=5"></script>
 </head>
 <body>
   <header class="toolbar">
@@ -23,18 +24,23 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l5 5-5 5m4-5H9a5 5 0 0 0 0 10h4"/></svg>
       </button>
     </div>
+    <button type="button" id="cut-side-toggle" class="cut-only" aria-controls="cut-side" aria-expanded="false"
+            data-icon="folder" title="打开素材、LUT 和 DLSS">素材</button>
     <span id="save-status" class="save-status" role="status">正在读取工程</span>
     </div>
     <div class="workspace-switch" role="group" aria-label="工作区">
-      <button type="button" id="motion-mode" aria-pressed="false" disabled>
+      <button type="button" id="story-mode" aria-pressed="false" disabled title="剧情" aria-label="剧情">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M1 5h4v10H1zM8 3h5v14H8zM16 5h3v10h-3z"/></svg>剧情
+      </button>
+      <button type="button" id="motion-mode" aria-pressed="false" disabled title="Motion" aria-label="Motion">
         <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m10 2 8 8-8 8-8-8Z M7 10l3-3 3 3-3 3Z"/></svg>Motion
       </button>
-      <button type="button" id="cut-mode" aria-pressed="false" disabled>
+      <button type="button" id="cut-mode" aria-pressed="false" disabled title="剪辑" aria-label="剪辑">
         <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h5v10H3zM12 5h5v10h-5zM10 2v16"/></svg>剪辑
       </button>
     </div>
     <div class="workspace-actions">
-    <button id="versions-link" type="button" aria-controls="versions" aria-haspopup="dialog" disabled>
+    <button id="versions-link" type="button" aria-controls="versions" aria-haspopup="dialog" disabled data-icon="versions" title="版本">
       <span class="version-caption">版本</span><span id="current-version"></span>
     </button>
     <button id="grade-link" type="button" aria-label="打开调色配方" title="打开调色配方" hidden>
@@ -45,32 +51,32 @@
     </div>
   </header>
   <header class="review-only review-header">
-    <button id="review-back">返回</button>
+    <button id="review-back" data-icon="back">返回</button>
     <strong>审阅</strong>
     <span id="review-title"></span>
-    <button id="review-paste" title="预览并勾选微信消息，确认后加入本轮" disabled>粘贴微信</button>
-    <button id="review-send" disabled title="交给独立的只读 Codex 整理清单，结果回到本页">发送给 Agent</button>
-    <button id="review-copy" disabled title="备用复制" aria-label="备用复制">复制</button>
+    <button id="review-paste" title="预览并勾选微信消息，确认后加入本轮" disabled data-icon="paste">粘贴微信</button>
+    <button id="review-send" disabled title="交给独立的只读 Codex 整理清单，结果回到本页" data-icon="send">发送给 Agent</button>
+    <button id="review-copy" disabled title="备用复制" aria-label="备用复制" data-icon="copy" data-icon-only>复制</button>
   </header>
 
   <main class="workspace">
     <iframe id="grade-plan" hidden title="当前锁剪版本的调色配方"></iframe>
-    <aside class="cut-only cut-side" aria-label="素材和全局调整">
+    <aside class="cut-only cut-side" id="cut-side" aria-label="素材和全局调整">
       <nav id="global-tabs" class="effect-tabs" aria-label="素材和全局调整">
-        <button data-effect="media" aria-pressed="true">素材</button>
-        <button data-effect="lut">LUT</button>
-        <button data-effect="neural">DLSS</button>
+        <button data-effect="media" aria-pressed="true" data-icon="cards">素材</button>
+        <button data-effect="lut" data-icon="palette">LUT</button>
+        <button data-effect="neural" data-icon="spark">DLSS</button>
       </nav>
     <p class="cut-hint">点击上方标签，查看素材或全局调整。</p>
     <section class="cut-bin">
       <nav><span id="source-total" class="minor"></span>
-        <button id="bin-import" title="导入文件">＋ 导入</button>
+        <button id="bin-import" title="导入文件" data-icon="upload">导入</button>
         <button id="bin-mkdir" title="新建文件夹" aria-label="新建文件夹"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3 5h7l2 2h9v13H3zM12 10v7m-3.5-3.5h7"/></svg></button>
-        <button id="source-refresh" title="刷新素材" aria-label="刷新素材">↻</button>
+        <button id="source-refresh" title="刷新素材" aria-label="刷新素材" data-icon="sync" data-icon-only>↻</button>
       </nav>
       <div id="bin-path" aria-label="素材路径"></div>
       <div id="cut-library" class="tiles"></div>
-      <div id="bin-info"><span id="bin-message" role="status">拖入文件或文件夹</span><button id="bin-stop" hidden>取消</button><button id="bin-directory-open">导入文件夹</button></div>
+      <div id="bin-info"><span id="bin-message" role="status">拖入文件或文件夹</span><button id="bin-stop" hidden data-icon="close">取消</button><button id="bin-directory-open" data-icon="folder">导入文件夹</button></div>
       <input hidden multiple type="file" id="bin-files" accept="image/*,video/*,audio/*,.mxf,.mts,.mkv">
       <input hidden multiple type="file" id="bin-directory" webkitdirectory>
       <dialog id="bin-dialog" class="confirm-dialog">
@@ -78,8 +84,8 @@
           <h2 class="confirm-title" id="bin-title"></h2>
           <input id="bin-name" maxlength="180" aria-label="文件夹名称" autocomplete="off">
           <div class="bin-commands">
-            <button value="delete" id="bin-delete" class="edit-danger">删除空文件夹</button>
-            <button value="cancel">取消</button><button value="save" class="primary" id="bin-save">确定</button>
+            <button value="delete" id="bin-delete" class="edit-danger" data-icon="trash">删除空文件夹</button>
+            <button value="cancel" data-icon="close">取消</button><button value="save" class="primary" id="bin-save" data-icon="check">确定</button>
           </div>
         </form>
       </dialog>
@@ -103,7 +109,7 @@
           <span>对比</span>
           <select id="grade-right" aria-label="右侧画面"><option value="out">当前输出</option><option value="base">调色</option><option value="ai">DLSS</option><option value="skin">肤色蒙版</option></select>
           <input id="grade-wipe" type="range" min="0" max="100" step="0.1" value="0" aria-label="调色分屏位置">
-          <button id="grade-full">分屏</button>
+          <button id="grade-full" data-icon="split">分屏</button>
         </div>
         <div class="preview-controls">
           <span id="preview-info" class="number"></span>
@@ -148,7 +154,7 @@
         <button class="review-only" id="review-prev" aria-label="前一帧" title="前一帧 · ←">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5v14M19 5L9 12l10 7Z"/></svg>
         </button>
-        <button id="play" type="button" class="play" aria-label="播放 RAM 预览" title="播放或暂停 · 空格">▶</button>
+        <button id="play" type="button" class="play" aria-label="播放 RAM 预览" title="播放或暂停 · 空格" data-icon="play" data-icon-only>▶</button>
         <button class="review-only" id="review-next" aria-label="后一帧" title="后一帧 · →">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 5v14M5 5l10 7-10 7Z"/></svg>
         </button>
@@ -171,8 +177,8 @@
     <aside class="review-only review-panel" aria-label="审阅意见">
       <div class="review-filters">
         <span id="review-count">审阅记录</span>
-        <button id="review-resolved" aria-expanded="false" hidden></button>
-        <button id="review-refresh" class="quiet" title="刷新意见和时间轴">刷新意见</button>
+        <button id="review-resolved" aria-expanded="false" hidden data-icon="adopt"></button>
+        <button id="review-refresh" class="quiet" title="刷新意见和时间轴" data-icon="sync">刷新意见</button>
       </div>
       <div id="review-warning" role="status" hidden></div>
       <div id="review-list" tabindex="0"></div>
@@ -192,12 +198,12 @@
     </aside>
     <aside class="cut-only cut-panel" aria-label="剪辑工作区">
       <header><strong>当前镜头</strong><span id="cut-index"></span>
-        <button id="cut-prev">上一镜</button><button id="cut-next">下一镜</button>
+        <button id="cut-prev" data-icon="prevClip" data-icon-only aria-label="上一镜" title="上一镜">上一镜</button><button id="cut-next" data-icon="nextClip" data-icon-only aria-label="下一镜" title="下一镜">下一镜</button>
       </header>
       <nav id="fx-tabs" class="effect-tabs" aria-label="单片段调整">
-        <button data-effect="grade">调色</button>
-        <button data-effect="speed">变速</button>
-        <button data-effect="sound">声音</button>
+        <button data-effect="grade" data-icon="palette">调色</button>
+        <button data-effect="speed" data-icon="speed">变速</button>
+        <button data-effect="sound" data-icon="sound">声音</button>
       </nav>
       <p class="cut-hint">在时间轴选中片段，查看和调整属性。</p>
       <div class="cut-scroll">
@@ -209,14 +215,14 @@
         </section>
       </div>
       <footer>
-        <button id="source-selection" title="移除源片选段" hidden></button>
+        <button id="source-selection" title="移除源片选段" hidden data-icon="close"></button>
       </footer>
     </aside>
     <aside class="inspector" aria-label="属性检查器">
       <header class="inspector-header">
         <div class="panel-head">
           <span>属性 <span id="layer-type" class="minor"></span></span>
-          <button id="media-import" type="button" class="quiet" title="导入至播放头" disabled>导入素材</button>
+          <button id="media-import" type="button" class="quiet" title="导入至播放头" disabled data-icon="upload">导入素材</button>
         </div>
       </header>
       <div id="inspector-scroll">
@@ -236,7 +242,7 @@
         <div class="align-target">
           <label for="align-to">对齐到</label>
           <select id="align-to"><option value="">画布</option></select>
-          <button id="pick-ref" aria-pressed="false" title="点选画面中的参考元素，也可按住 Shift 点击元素">点选</button>
+          <button id="pick-ref" aria-pressed="false" title="点选画面中的参考元素，也可按住 Shift 点击元素" data-icon="select">点选</button>
         </div>
         <div class="align-tools" role="group" aria-label="对齐方式">
           <button data-align="left" title="左对齐" aria-label="左对齐"><svg viewBox="0 0 20 20"><path d="M3 2v16M5 7h12M5 13h7"/></svg></button>
@@ -246,7 +252,7 @@
           <button data-align="centerY" title="垂直居中" aria-label="垂直居中"><svg viewBox="0 0 20 20"><path d="M2 10h16M7 2v16M13 5v10"/></svg></button>
           <button data-align="bottom" title="底对齐" aria-label="底对齐"><svg viewBox="0 0 20 20"><path d="M2 17h16M7 3v12M13 8v7"/></svg></button>
         </div>
-        <button data-align="center" id="center-both">画布居中</button>
+        <button data-align="center" id="center-both" data-icon="target">画布居中</button>
         <div id="align-note" role="status"></div>
         <label id="motion-scope" title="仅影响已设置动画的位置、缩放与旋转。静态属性始终作用于整层。">动画调整<select id="edit-scope"><option value="all">整段动画</option><option value="frame">当前帧</option></select></label>
       </section>
@@ -272,9 +278,9 @@
       <div id="sequence-resize" role="separator" tabindex="0" aria-label="调整时间轴高度" aria-orientation="horizontal" title="拖动调整时间轴高度，双击恢复"></div>
       <div class="panel-head timeline-head">
         <div role="group" aria-label="时间轴视图" class="timeline-tabs">
-          <button id="view-cut" aria-pressed="true" title="浏览镜头与当前画面的元素">成片</button>
-          <button id="view-audio" aria-pressed="false" title="对照成片镜头调整音轨">声音</button>
-          <button id="view-layers" aria-pressed="false" title="所有图层与关键帧">全部图层</button>
+          <button id="view-cut" aria-pressed="true" title="浏览镜头与当前画面的元素" data-icon="clip">成片</button>
+          <button id="view-audio" aria-pressed="false" title="对照成片镜头调整音轨" data-icon="sound">声音</button>
+          <button id="view-layers" aria-pressed="false" title="所有图层与关键帧" data-icon="layers">全部图层</button>
         </div>
         <input id="layer-search" type="search" placeholder="查找元素或分组" aria-label="查找元素或分组">
         <div id="cut-tools" class="cut-only" role="group" aria-label="剪辑工具">
@@ -284,7 +290,7 @@
           <button id="cut-delete"></button><button id="cut-mark"></button><i></i>
         </div>
         <input type="search" class="cut-only" id="cut-search" aria-label="搜索镜头、原片、字幕或脚本" placeholder="搜索镜头、原片、字幕或脚本">
-        <button class="cut-only" id="cut-find">下一处</button>
+        <button class="cut-only" id="cut-find" data-icon="nextClip">下一处</button>
         <span class="cut-only minor" id="cut-count"></span>
         <span class="cut-only minor" id="cut-selection"></span>
         <span class="cut-only" id="place-append" hidden>＋ 追加到片尾</span>
@@ -298,9 +304,9 @@
         </div>
         <span id="frame-rate" class="number minor"></span>
         <div class="zoom-tools">
-          <button id="zoom-out" aria-label="缩小时间轴">−</button>
-          <button id="zoom-fit" title="适应全片">1×</button>
-          <button id="zoom-in" aria-label="放大时间轴">＋</button>
+          <button id="zoom-out" aria-label="缩小时间轴" data-icon="minus" data-icon-only title="缩小">−</button>
+          <button id="zoom-fit" title="适应全片" data-icon="fit">1×</button>
+          <button id="zoom-in" aria-label="放大时间轴" data-icon="plus" data-icon-only title="放大">＋</button>
         </div>
       </div>
       <div id="timeline" class="timeline" tabindex="0" aria-label="图层与音轨"></div>
@@ -316,8 +322,8 @@
     <p id="confirm-message" class="confirm-message"></p>
     <p id="confirm-error" class="confirm-error" role="alert" hidden></p>
     <div class="confirm-actions">
-      <button id="confirm-cancel" class="quiet" type="button" autofocus>取消</button>
-      <button id="confirm-ok" class="danger-btn" type="button">确认删除</button>
+      <button id="confirm-cancel" class="quiet" type="button" autofocus data-icon="close">取消</button>
+      <button id="confirm-ok" class="danger-btn" type="button" data-icon="trash">确认删除</button>
     </div>
   </dialog>
   <dialog id="fx-place" aria-labelledby="place-title">
@@ -329,11 +335,11 @@
     </div>
     <div id="place-transport">
       <output id="place-span"></output>
-      <button id="place-play" aria-label="播放或暂停" title="播放或暂停 · 空格"></button>
+      <button id="place-play" aria-label="播放或暂停" title="播放或暂停 · 空格" data-icon="play" data-icon-only></button>
       <div>
-        <button id="place-less" aria-label="缩小胶片条">−</button>
+        <button id="place-less" aria-label="缩小胶片条" data-icon="minus" data-icon-only title="缩小">−</button>
         <input id="place-zoom" type="range" min="0" max="1" step=".01" aria-label="胶片条缩放">
-        <button id="place-more" aria-label="放大胶片条">+</button>
+        <button id="place-more" aria-label="放大胶片条" data-icon="plus" data-icon-only title="放大">+</button>
       </div>
     </div>
     <div id="place-strip" title="拖动亮框选择范围，点按框内或按 Shift 拖动预览，左右键微调入点">
@@ -344,14 +350,14 @@
     <div id="place-note" role="status"></div>
     <footer>
       <label title="保留原镜头的构图、变速、关键帧、调色、蒙版与效果"><input id="place-reuse" type="checkbox" checked>复用原视频效果</label>
-      <button type="button" id="place-reset">使用完整素材</button>
-      <button type="button" class="primary" value="replace">替换片段</button>
-      <button type="button" value="cancel">取消</button>
+      <button type="button" id="place-reset" data-icon="adopt">使用完整素材</button>
+      <button type="button" class="primary" value="replace" data-icon="sync">替换片段</button>
+      <button type="button" value="cancel" data-icon="close">取消</button>
     </footer>
   </dialog>
   <dialog id="append-place" aria-label="追加到片尾">
-    <form method="dialog"><p></p><button value="cancel">取消</button>
-      <button class="primary" value="append">追加到片尾</button></form>
+    <form method="dialog"><p></p><button value="cancel" data-icon="close">取消</button>
+      <button class="primary" value="append" data-icon="plus">追加到片尾</button></form>
   </dialog>
   <dialog id="source-preview" aria-labelledby="source-name">
     <header>
@@ -396,20 +402,20 @@
     </header>
     <nav id="version-list" aria-label="版本列表"></nav>
     <footer>
-      <button id="version-create" type="button" aria-haspopup="dialog" disabled>＋ 另存为新版本</button>
+      <button id="version-create" type="button" aria-haspopup="dialog" disabled data-icon="versions">另存为新版本</button>
     </footer>
   </dialog>
   <dialog id="versions-dialog" class="confirm-dialog" aria-labelledby="versions-title">
     <header>
       <h2 id="versions-title" class="confirm-title">另存为新版本</h2>
-      <button id="versions-close" class="quiet" type="button" aria-label="关闭版本窗口">关闭</button>
+      <button id="versions-close" class="quiet" type="button" aria-label="关闭版本窗口" data-icon="close" data-icon-only title="关闭">关闭</button>
     </header>
     <form id="version-form">
       <label for="version-name">版本名称</label>
       <p class="minor">保留原版，共用素材。新版本可单独编辑和导出。</p>
       <div>
         <input id="version-name" maxlength="48" placeholder="例如 轻快配乐版" required>
-        <button class="primary" type="submit">创建并打开</button>
+        <button class="primary" type="submit" data-icon="plus">创建并打开</button>
       </div>
     </form>
     <p id="version-error" role="alert" hidden></p>
@@ -419,8 +425,8 @@
       <h2 id="rename-title" class="confirm-title">重命名</h2>
       <input id="rename-value" aria-label="名称" required autofocus>
       <div class="confirm-actions">
-        <button id="rename-cancel" type="button" class="quiet">取消</button>
-        <button type="submit" class="primary">保存</button>
+        <button id="rename-cancel" type="button" class="quiet" data-icon="close">取消</button>
+        <button type="submit" class="primary" data-icon="save">保存</button>
       </div>
     </form>
   </dialog>
@@ -430,35 +436,35 @@
     <div class="chat-bar">
       <strong id="review-chat-title">确认微信消息</strong>
       <select id="chat-self" aria-label="选择我的微信昵称" hidden></select>
-      <button id="chat-edit" class="quiet">编辑文字</button>
+      <button id="chat-edit" class="quiet" data-icon="edit">编辑文字</button>
     </div>
     <div id="chat-stream" tabindex="0"></div>
     <textarea hidden rows="9" maxlength="10000" aria-label="反馈文字" placeholder="粘贴聊天记录或截图，也可以补充说明"></textarea>
     <p role="status"></p>
     <footer>
-      <button id="chat-close" class="quiet">取消</button>
-      <button id="chat-confirm" class="primary">确认加入本轮</button>
+      <button id="chat-close" class="quiet" data-icon="close">取消</button>
+      <button id="chat-confirm" class="primary" data-icon="check">确认加入本轮</button>
     </footer>
   </dialog>
   <dialog id="review-wechat-detail" aria-labelledby="wechat-detail-title">
     <div class="chat-bar"><strong id="wechat-detail-title">微信消息</strong>
-      <form method="dialog"><button class="quiet" autofocus>关闭</button></form>
+      <form method="dialog"><button class="quiet" autofocus data-icon="close" data-icon-only aria-label="关闭" title="关闭">关闭</button></form>
     </div>
     <div id="wechat-detail-body"></div>
   </dialog>
   <dialog id="review-round" aria-labelledby="round-title">
     <div class="round-head"><strong id="round-title"></strong><span id="round-status"></span>
       <time id="round-date"></time>
-      <button id="round-close" class="quiet" aria-label="关闭" title="关闭">×</button>
+      <button id="round-close" class="quiet" aria-label="关闭" title="关闭" data-icon="close" data-icon-only>×</button>
     </div>
     <div id="round-body"></div>
   </dialog>
   <dialog class="confirm-dialog" id="review-fallback">
     <h2 class="confirm-title">请手动复制审阅意见</h2>
     <textarea readonly rows="12" aria-label="待复制的意见"></textarea>
-    <form method="dialog" class="confirm-actions"><button>关闭</button></form>
+    <form method="dialog" class="confirm-actions"><button data-icon="close" data-icon-only aria-label="关闭" title="关闭">关闭</button></form>
   </dialog>
-  <dialog id="chat-photo" aria-label="查看原图"><button>关闭</button><img alt="反馈原图"></dialog>
-  <script type="module" src="/static/js/app.js?v=111"></script>
+  <dialog id="chat-photo" aria-label="查看原图"><button data-icon="close" data-icon-only aria-label="关闭" title="关闭">关闭</button><img alt="反馈原图"></dialog>
+  <script type="module" src="/static/js/app.js?v=115"></script>
 </body>
 </html>

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {mkdtempSync,writeFileSync,readFileSync,mkdirSync,rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join,resolve} from 'node:path'
-import {schedule,fastRejected} from './queue.mjs'
+import {schedule,fastRejected,batchSize,parseSlots} from './queue.mjs'
 import {board,editSpec} from './board.mjs'
 import {checkInputs,checkPair,referencePairs,checkComparison} from './input.mjs'
 import {createHash} from 'node:crypto'
@@ -96,7 +96,76 @@ test('B workflow uses scene and character in order, keeps style local and restor
     assert.doesNotMatch(page,/Current card details/)
     writeFileSync(task.inputs[2],'different character card')
     assert.equal(JSON.parse(run('picks.mjs',plan))[0].prompt,task.prompt)
+    writeFileSync(resolve(shot.output,'abc-0.png'),'rejected')
+    archived.reviewOnly=true
+    archived.shared.initialFilter='pending'
+    shot.reviewIndices=[1]
+    writeFileSync(plan,JSON.stringify(archived))
+    const curated=board(plan)
+    assert.deepEqual([...curated.items.keys()],['S01-02'])
+    assert.equal(curated.view.groups[0].candidates.length,1)
+    assert.equal(curated.view.initialFilter,'pending')
+    assert.ok(!curated.assets.has('S01-01'))
   }finally{process.chdir(old);rmSync(tmp,{recursive:true,force:true})}
+})
+
+test('multiple text tasks can be reviewed as a single shot without losing their job IDs',()=>{
+  const old=process.cwd(),tmp=mkdtempSync(join(tmpdir(),'wsmj-groups-'))
+  try{
+    process.chdir(tmp)
+    mkdirSync('logs')
+    const shots=['A','B','C','D'].map(id=>{
+      const dir='outputs/Test/v01/'+id
+      mkdirSync(dir,{recursive:true})
+      writeFileSync('logs/Test-v01-'+id+'.jsonl',JSON.stringify({status:'accepted',job_ids:['job'+id]}))
+      for(let n=0;n<4;n++)writeFileSync(join(dir,'job'+id+'-'+n+'.png'),'original')
+      return {id,title:'Shot',reviewGroup:'Shot1',args:{}}
+    })
+    const plan={project:'Test',version:'v01',references:[],shared:{},shots}
+    writeFileSync('plan.json',JSON.stringify(plan))
+    assert.equal(board('plan.json').view.groups.length,4)
+    writeFileSync('plan.json',JSON.stringify({...plan,reviewOnly:true}))
+    const b=board('plan.json')
+    assert.equal(b.view.groups.length,1)
+    assert.equal(b.view.groups[0].id,'Shot1')
+    assert.equal(b.view.groups[0].candidates.length,16)
+    assert.equal(b.view.groups[0].candidates[14].key,'D-03')
+    assert.equal(b.items.get('D-03').job,'jobD')
+    assert.deepEqual(b.save({rev:0,keys:['D-03']}).keys,['D-03'])
+  }finally{process.chdir(old);rmSync(tmp,{recursive:true,force:true})}
+})
+
+test('pending filters by shot, skips chosen groups in viewer and keeps selections',()=>{
+  const data={title:'Test',key:'x',version:'v01',paths:{},initialFilter:'pending',
+    state:{keys:['a-01'],rev:1,confirmed:null},
+    groups:['a','b','c'].map(id=>({id,title:id,pair:[null,null],candidates:['01','02'].map(n=>({key:id+'-'+n}))}))}
+  const element=()=>({classList:{add(){},toggle(){}},append(){},before(){},
+    setAttribute(k,v){this[k]=v},getAttribute(k){return this[k]},
+    showModal(){this.open=true},close(){this.open=false}})
+  const elements={offline:{textContent:JSON.stringify(data)}}
+  const get=id=>elements[id]??=element()
+  const doc={getElementById:get,createElement:element,querySelector:element}
+  const source=readFileSync(new URL('./review.js',import.meta.url),'utf8')
+  const run=new Function('document','window','localStorage','scrollTo',source+'\nreturn {frames,visible,show,move,viewer}')
+  const {frames,visible,show,move,viewer}=run(doc,{},{getItem(){},setItem(){}},()=>{})
+  const shown=()=>frames.filter(visible).map(f=>f.key)
+  assert.deepEqual(shown(),['b-01','b-02','c-01','c-02'])
+  show(2)
+  get('choose').onclick()
+  assert.deepEqual(shown(),['c-01','c-02'])
+  assert.match(get('caption').textContent,/c-01/)
+  move(-1)
+  assert.match(get('caption').textContent,/c-02/)
+  get('choose').onclick()
+  assert.equal(viewer.open,false)
+  assert.equal(get('noMatches').hidden,false)
+  get('picked').onclick()
+  assert.deepEqual(shown(),['a-01','b-01','c-02'])
+  frames[2].button.onclick()
+  get('pending').onclick()
+  assert.deepEqual(shown(),['b-01','b-02'])
+  get('resetFilter').onclick()
+  assert.equal(shown().length,6)
 })
 
 test('V03 uses original pixel coordinates per candidate, including partial views',()=>{
@@ -140,10 +209,36 @@ test('B blocks a missing pair, wrong order, third image, old style receipts and 
   assert.throws(()=>checkComparison({mjInput:'scene-character',shots:[]},new Map()),/comparison plan/)
 })
 
-test('ten grids fill five slots and overlap early downloads without resubmitting',async()=>{
+test('one prompt is one job with four candidates, up to ten jobs per batch',async()=>{
+  assert.equal(parseSlots(),10)
+  assert.equal(parseSlots('--slots=10'),10)
+  for(const n of [1,2,10]){
+    assert.deepEqual(batchSize(n),{tasks:n,expectedCandidates:n*4})
+    const ready=Array.from({length:n},(_,i)=>i)
+    const sent=[],got=[],samples=[]
+    await schedule({ready,pending:[],pause:async()=>{},start:i=>sent.push(i),wait:i=>i,
+      sample:p=>samples.push(p.length),download:i=>got.push(i)})
+    assert.deepEqual(samples,[n])
+    assert.equal(new Set(sent).size,n)
+    assert.deepEqual(got,sent)
+  }
+})
+test('invalid sizes fail before submission, existing larger plans still collect',async()=>{
+  for(const n of [0,11,1.5,-1,NaN]) {
+    assert.throws(()=>batchSize(n))
+    assert.throws(()=>parseSlots('--slots='+n))
+  }
+  const sent=[],got=[],jobs=Array.from({length:11},(_,i)=>i)
+  await assert.rejects(schedule({ready:[...jobs],pending:[],slots:2,start:i=>sent.push(i)}),/10/)
+  await assert.rejects(schedule({ready:[1],pending:[],slots:11,start:i=>sent.push(i)}),/10/)
+  await schedule({ready:[],pending:[...jobs],wait:i=>i,download:i=>got.push(i)})
+  assert.deepEqual(sent,[])
+  assert.deepEqual(got,jobs)
+})
+test('explicit five-slot limit overlaps downloads without resubmitting',async()=>{
   const ready=Array.from({length:10},(_,i)=>i)
   const sent=[],got=[],samples=[]
-  await schedule({ready,pending:[],pause:async()=>{},start:i=>sent.push(i),wait:i=>({id:i}),
+  await schedule({ready,pending:[],slots:5,pause:async()=>{},start:i=>sent.push(i),wait:i=>({id:i}),
     sample:jobs=>samples.push(jobs.length),download:(i,r)=>{
       if(!got.length)assert.ok(sent.length<10)
       assert.equal(i,r.id)

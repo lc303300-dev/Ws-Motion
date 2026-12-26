@@ -183,7 +183,7 @@ export function neuralPanel({ api, commit, projectId, stop, current }) {
       video.removeAttribute("src");
       video.load();
     }
-    $("play").textContent="播放";
+    $("play").textContent="播放";$("play").dataset.icon="play";
   }
   function tick() {
     if (!comparison || video.paused) return;
@@ -200,8 +200,8 @@ export function neuralPanel({ api, commit, projectId, stop, current }) {
     paint();
     status("对比视频解码失败，已保留首帧对比",true);
   }};
-  video.onplaying=()=>{ cancelAnimationFrame(frameId); $("play").textContent="暂停"; tick(); };
-  video.onpause=()=>{ $("play").textContent="播放"; cancelAnimationFrame(frameId); };
+  video.onplaying=()=>{ cancelAnimationFrame(frameId); $("play").textContent="暂停";$("play").dataset.icon="pause"; tick(); };
+  video.onpause=()=>{ $("play").textContent="播放";$("play").dataset.icon="play"; cancelAnimationFrame(frameId); };
   $("play").onclick=()=>video.paused?video.play():video.pause();
   // Serialize work on the single GPU. Only the most recent request may paint.
   function cancelJob(job) {

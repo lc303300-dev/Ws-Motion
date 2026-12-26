@@ -11,7 +11,7 @@ from .versions import Library, delivery_for, split_key, task_projects
 
 GLOBAL = ("commands", "guides", "projects", "settings", "neural", "search", "report")
 PROJECT = ("overview", "deliveries", "blender", "music", "backgrounds", "motion", "three", "audio", "fonts", "assets", "color", "grade",
-           "review", "versions", "references", "bin", "exports", "timeline")
+           "review", "versions", "references", "bin", "exports", "timeline", "story", "drama", "ad")
 LIVE = {"gradeJob":"grade/job", "exportJob":"export/latest", "sessions":"agent/sessions"}
 AREAS = ("areas", *GLOBAL, *PROJECT, *LIVE)
 
@@ -122,7 +122,7 @@ def global_data(area, query, job):
         apps = {key:(APP_DIR/key).is_file() for key in ("blender","ableton")}
         apps["wsmj"] = (APP_DIR.parent/"wsmj"/"enabled").is_file()
         api = APISettings()
-        flags = ("id","name","kind","group","categories","models","enabled","available","hasKey")
+        flags = ("id","name","kind","group","categories","models","enabled","available","hasKey","account","browser")
         return dict(apps=apps, pool=[{k:r[k] for k in flags if k in r} for r in api.read()["pool"]],
                     catalog=api.catalog())
     if area == "neural":
@@ -166,6 +166,13 @@ def project_data(area, spec, key, tasks):
 
     doc = read_spec(spec)
     comps = doc["compositions"]
+    if area == "story":
+        from .studio.story import board
+        return {s["id"]: s for s in board(doc)}
+    if area in ("drama","ad"):
+        from .studio.story_episode import index, detail
+        return {s["name"]: {**s, **detail(doc,s["name"])} for s in index(doc)
+                if s.get("production","drama")==area}
     if area == "overview":
         return {"meta":doc["meta"], "compositions":{k:len(c.get("layers", [])) for k,c in comps.items()},
                 "scenes3d":len(doc.get("scenes3d", {})), "fonts":len(doc.get("fonts", {})),

@@ -11,11 +11,13 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 from pathlib import Path
+from threading import Lock
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from motionforge.importers.dreamina_prompt import MarkdownPrompt, video_prompt
 from motionforge.io import atomic_json
 from motionforge.schema import Project
+from motionforge.studio.api_settings import APISettings, SettingsError
 
 MODEL = "seedance_2.6_flash"
 RESOLUTION = "720p"
@@ -273,10 +275,24 @@ def generate(plan, gfx_dir, work_dir, title, duration, fps, budget, *, project_a
     ratio = plan["ratio"]
     project = str(uuid5(NAMESPACE_URL, root.resolve().as_uri()))
     canvas = {}
+    canvas_path = root / "canvas.json"
+    account_lock = Lock()
+    settings = APISettings()
 
     def cli(*args):
-        from motionforge.studio.api_settings import APISettings
-        return run_json([APISettings().dreamina_command(), "--non-interactive", *args], deadline)
+        # Old canvases have no account receipt. Pin on the first successful remote
+        # call only, so reusing a local video needs no login or network access.
+        if not canvas.get("accountKey"):
+            with account_lock:
+                if not canvas.get("accountKey"):
+                    argv, key = settings.dreamina_command(args)
+                    data = run_json(argv, deadline)
+                    canvas["accountKey"] = key
+                    if canvas_path.exists():
+                        save_json(canvas_path, canvas)
+                    return data
+        argv, _ = settings.dreamina_command(args, expected=canvas["accountKey"])
+        return run_json(argv, deadline)
 
     def result(page, status, **data):
         return {"page": page, "status": status, **data}
@@ -317,6 +333,7 @@ def generate(plan, gfx_dir, work_dir, title, duration, fps, budget, *, project_a
         if "lastFrame" in shot:
             sources.append(("last-image", source.with_name(shot["lastFrame"])))
         state = {"projectId": project, "submitId": str(uuid5(NAMESPACE_URL, f"{project}/{page}/run"))}
+        legacy = False
         try:
             with source.open("rb") as image_file:
                 digest = hashlib.file_digest(image_file, "sha256")
@@ -371,7 +388,8 @@ def generate(plan, gfx_dir, work_dir, title, duration, fps, budget, *, project_a
                         if len(image_nodes) == 2:
                             prompt += f"以 {{{{node:{image_nodes[1]}}}}} 为尾帧。"
                     state.update({"imageNodeId": image_nodes[0], "videoNodeId": video, "input": current_input,
-                                  "audioNote": text.rsplit("\n", 1)[-1]})
+                                  "audioNote": text.rsplit("\n", 1)[-1], "prompt": f"{prompt}\n{text}",
+                                  "model":model,"resolution":resolution,"ratio":ratio})
                     if len(image_nodes) == 2:
                         state["lastImageNodeId"] = image_nodes[1]
                     cli("node", "create", "video", "--project-id", project, "--node-id", video,
@@ -415,6 +433,12 @@ def generate(plan, gfx_dir, work_dir, title, duration, fps, budget, *, project_a
                     try:
                         cli("node", "run", "--project-id", project, "--node-id", node,
                             "--submit-id", state["submitId"], *credit_args)
+                    except SettingsError:
+                        # Blocked before launch. Keep the original quote resumable.
+                        state.pop("submissionStarted")
+                        state["creditPending"] = True
+                        save_json(state_path, state)
+                        raise
                     except BackgroundError as exc:
                         state["submitError"] = str(exc)
                         save_json(state_path, state)
@@ -446,9 +470,18 @@ def generate(plan, gfx_dir, work_dir, title, duration, fps, budget, *, project_a
                     resource = smooth_resource(cli, state, state_path, deadline)
                 download_video(cli, project, resource, target)
             check_video(target, ratio, duration, fps, deadline, smooth=smooth)
+            # Link only the original output to the accepted job. A smooth derivative is a different file.
+            original = target.with_name(target.name.removesuffix("-60.mp4") + ".mp4") if smooth else target
+            task = Path(work_dir).resolve().parent
+            if (state.get("resourceId") and state.get("videoNodeId") and not legacy and state.get("prompt")
+                    and original.is_file() and original.resolve().is_relative_to(task)):
+                relative = original.resolve().relative_to(task).as_posix()
+                if state.get("storySource") != relative:
+                    state["storySource"] = relative
+                    save_json(state_path, state)
             return result(page, "generated", file=str(target), submitId=state["submitId"])
         except (BackgroundError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
-            reason = str(exc) if isinstance(exc, BackgroundError) else type(exc).__name__
+            reason = str(exc) if isinstance(exc, (BackgroundError, SettingsError)) else type(exc).__name__
             return result(page, "fallback", reason=reason, submitId=state.get("submitId"))
 
     eligible = [page for page in pages if prepare(page) is None]
@@ -457,14 +490,18 @@ def generate(plan, gfx_dir, work_dir, title, duration, fps, budget, *, project_a
     else:
         try:
             if eligible:
-                canvas_path = root / "canvas.json"
                 if canvas_path.exists():
                     canvas = read_json(canvas_path)
                 else:
                     payload = cli("canvas", "create", title, "--project-id", project)
-                    canvas = next((item for item in records(payload) if item.get("projectId") == project), {})
-                    canvas = {"projectId": project, "webUrl": canvas.get("webUrl")}
+                    created = next((item for item in records(payload) if item.get("projectId") == project), {})
+                    canvas.update(projectId=project, webUrl=created.get("webUrl"))
                     save_json(canvas_path, canvas)
+                    if canvas.get("webUrl"):
+                        try:
+                            settings.open_dreamina_canvas(canvas["webUrl"], canvas["accountKey"])
+                        except (ValueError, OSError) as exc:
+                            print(f"画布已创建，未自动打开页面。{exc}", flush=True)
                 if canvas.get("webUrl"):
                     print(f"DREAMINA_CANVAS_URL: {canvas['webUrl']}", flush=True)
             with ThreadPoolExecutor(max_workers=3) as pool:
@@ -484,7 +521,7 @@ def generate(plan, gfx_dir, work_dir, title, duration, fps, budget, *, project_a
                     for r in pending:
                         r["batchBlockedBy"] = blockers
         except (BackgroundError, OSError, ValueError, subprocess.SubprocessError) as exc:
-            reason = str(exc) if isinstance(exc, BackgroundError) else type(exc).__name__
+            reason = str(exc) if isinstance(exc, (BackgroundError, SettingsError)) else type(exc).__name__
             generated = [result(page, "fallback", reason=reason) for page in pages]
     return {"canvas": canvas, "shots": {item["page"]: item for item in generated}}
 

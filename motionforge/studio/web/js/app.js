@@ -1,10 +1,10 @@
 import { ViewportSocket, api, projectId } from "./ws.js?v=10";
-import { reviewMode } from "./review.js?v=34";
+import { reviewMode } from "./review.js?v=35";
 import { Gizmo, inverseVector } from "./gizmo.js?v=2";
 import { alignDelta, canMove, canvasBox, references } from "./alignment.js";
-import { Timeline } from "./timeline.js?v=38";
+import { Timeline } from "./timeline.js?v=41";
 import { motionNeural } from "./motion-neural.js?v=2";
-import { clipNeighbors, cutDesk, cutting } from "./cut.js?v=26";
+import { clipNeighbors, cutDesk, cutting } from "./cut.js?v=29";
 import { editedValue, inspector, transformAt, transformPatch } from "./inspector.js?v=6";
 import { RAMPlayer } from "./ram_player.js?v=6";
 import { GPUPlayer, precisionReason } from "./gpu_player.js?v=19";
@@ -503,6 +503,16 @@ const desk = cutting ? cutDesk(api, (t,keepView=false) => {
   if(isGpu())gpu.seek(pos, false);
   else latest=socket.send({cmd:"seek",t:pos,scale:.5,maxEdge:viewportEdge(),revision:project.revision});
 }) : null;
+$("story-mode").onclick = async () => {
+  if (!ready) return;
+  await prepareNavigation();
+  const url = new URL(workspaceURL("/"), location.href);
+  url.searchParams.set("mode","story");
+  const picked = desk?.messageTarget();
+  const layer = cutting ? (picked?.kind==="layer" && picked.clipId) : selected;
+  if (layer) url.searchParams.set("layer",layer);
+  location.assign(url);
+};
 $("motion-mode").onclick = $("cut-mode").onclick = async event => {
   if ((event.currentTarget.id === "cut-mode") === cutting || !ready) return;
   await prepareNavigation();
@@ -521,7 +531,7 @@ const gpu = new GPUPlayer(canvas, {
   onFrame: (metadata, playing) => applyGpuFrame(metadata, playing),
   onStatus: note => { $("ram-status").textContent = note; },
   onEnd: t => {
-    $("play").textContent = "▶";
+    $("play").textContent = "▶";$("play").dataset.icon="play";$("play").setAttribute("aria-label","播放预览");
     $("gizmo").style.visibility = "";
     setTime(t);
   },
@@ -529,7 +539,7 @@ const gpu = new GPUPlayer(canvas, {
 const ram = new RAMPlayer((bitmap, metadata) => draw(bitmap, metadata, true), note => {
   $("ram-status").textContent = note;
 }, (t, error) => {
-  $("play").textContent = "▶";
+  $("play").textContent = "▶";$("play").dataset.icon="play";$("play").setAttribute("aria-label","播放预览");
   $("gizmo").style.visibility = "";
   seek(t);
   if (error) status(error, true);
@@ -541,7 +551,7 @@ if (motionAI) $("motion-ai").onchange = () => setTime(time);
 function stop() {
   ram.stop();
   gpu.stop({ keepFrame: true });
-  $("play").textContent = "▶";
+  $("play").textContent = "▶";$("play").dataset.icon="play";$("play").setAttribute("aria-label","播放预览");
   $("gizmo").style.visibility = "";
   seek(time);
 }
@@ -721,6 +731,7 @@ function hydrate(data, message) {
   }
   project = data;
   composer.connect(data.projectId);
+  $("story-mode").disabled = false;
   for (const id of ["motion-mode","cut-mode"]) {
     $(id).disabled = false;
     $(id).setAttribute("aria-pressed", String((id === "cut-mode") === cutting));
@@ -745,6 +756,8 @@ function hydrate(data, message) {
   const resume = initial && history.state?.studio;
   if (initial) {
     const at = Number(new URLSearchParams(location.search).get("t"));
+    const layer = new URLSearchParams(location.search).get("layer");
+    if (!cutting && layer && selectedLayer(layer)) selected = layer;
     try { localStorage.setItem("motionforge.lastVersion." + data.groupId, data.projectId); } catch {}
     if (Number.isFinite(at) && at >= 0) {
       time = frameTime(at);
@@ -842,7 +855,7 @@ function startPlayback(position) {
   clearTimeout(settle);
   clearTimeout(seekTimer);
   latest = 0;
-  $("play").textContent = "❚❚";
+  $("play").textContent = "❚❚";$("play").dataset.icon="pause";$("play").setAttribute("aria-label","暂停预览");
   $("gizmo").style.visibility = "hidden";
   if (isGpu()) {
     gpu.setQuality(activeQuality());
@@ -1133,6 +1146,7 @@ function deletedVersions(items, expanded) {
     restore.type = "button";
     restore.className = "quiet version-restore";
     restore.textContent = "恢复";
+    restore.dataset.icon = "reset";
     restore.setAttribute("aria-label", "恢复版本 " + item.name);
     restore.onclick = async () => {
       restore.disabled = true;

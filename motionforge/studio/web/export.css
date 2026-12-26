@@ -98,7 +98,7 @@ form p { line-height: 1.65; }
 }
 .bundle-option:hover:not(:disabled) { background: #24313d; }
 .bundle-option[aria-selected="true"] { background: #263741; color: var(--accent); }
-.bundle-option:disabled { opacity: .4; cursor: not-allowed; }
+.bundle-option:disabled { color: #99acb9; opacity: 1; cursor: not-allowed; }
 .bundle-option span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .app-icon { flex: none; width: 20px; height: 20px; display: block; border-radius: 4px; }
 @media (width > 760px) {

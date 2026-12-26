@@ -146,6 +146,258 @@ def browser_exports(browser):
     return results
 
 
+@contextlib.contextmanager
+def controls_server(spec, port):
+    """Limit the test instance to temporary projects, independent of the user's Studio."""
+    import asyncio
+    from threading import Thread
+
+    import uvicorn
+    from motionforge.studio.server import create_app
+
+    app = create_app(spec, tasks=spec.parents[2])
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
+    def serve():
+        # On Windows, a browser switching pages can reset the Proactor transport during shutdown.
+        with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop if os.name == "nt" else None) as runner:
+            runner.run(server.serve())
+
+    thread = Thread(target=serve, daemon=True)
+    thread.start()
+    try:
+        until(lambda: server.started)
+        yield
+    finally:
+        server.should_exit = True
+        thread.join(10)
+
+
+def check_workspace_header(browser, width):
+    """Top-level workspaces keep the project library inside the brand menu."""
+    assert browser.js("""(()=>{
+        const buttons=[...document.querySelectorAll('.toolbar .workspace-left button,'+
+            '.workspace-switch button,.workspace-actions button')]
+            .filter(b=>b.offsetWidth && getComputedStyle(b).visibility!=='hidden');
+        const rects=buttons.map(b=>b.getBoundingClientRect());
+        const center=q('.workspace-switch').getBoundingClientRect();
+        return buttons[0]===q('#studio-menu-button') && !q('#workspace-back') &&
+            !q('.toolbar').innerText.includes('项目库') && !q('#library-link').offsetWidth &&
+            q('#studio-menu #library-link').pathname==='/projects' &&
+            rects[0].x<=24 && rects[0].y>=0 && rects[0].y<20 && rects[0].height>=30 &&
+            Math.abs(center.left+center.right-innerWidth)<=2 &&
+            rects.every((r,i)=>r.left>=0 && r.right<=innerWidth+1 &&
+                buttons[i].contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)) &&
+                rects.slice(i+1).every(t=>t.left>=r.right-.5 || t.right<=r.left+.5 ||
+                    t.top>=r.bottom-.5 || t.bottom<=r.top+.5));
+    })()"""), width
+
+
+def check_creation(browser, url, resize):
+    """Exercise draft isolation, the board return path and grouped ads using only temporary projects."""
+    def enter(path, condition):
+        browser.cdp("Page.navigate", url=url + "/?mode=story&" + path)
+        browser.wait(condition)
+        browser.js("""window.q=s=>document.querySelector(s);
+            window.hit=e=>{
+                const r=e.getBoundingClientRect();
+                return r.width>0 && e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+            };
+            window.typeDraft=v=>{
+                const t=q('.drama-text');
+                t.value=v;
+                t.dispatchEvent(new Event('input',{bubbles:true}));
+            }""")
+
+    def click(selector):
+        browser.wait(f"q('{selector}') && hit(q('{selector}'))")
+        browser.click(browser.point(selector))
+
+    def back(label):
+        browser.wait(f"q('#workspace-back')?.ariaLabel==='返回{label}'")
+        assert browser.js("""(()=>{
+            const b=q('#workspace-back'), r=b.getBoundingClientRect();
+            return hit(b) && r.x>=0 && r.x<=24 && r.y>=0 && r.y<20 && r.height>=30 &&
+                b===q('.workspace-left').firstElementChild;
+        })()"""), label
+        click("#workspace-back")
+
+    enter("project=controls", """document.querySelector('#drama-mode')?.ariaPressed==='true'
+        && document.querySelector('.drama-text') && !document.querySelector('dialog[open]')""")
+    assert browser.js("document.querySelectorAll('.d-tile').length===5")
+    browser.js("typeDraft('本集草稿')")
+    click("#ad-mode")
+    browser.wait("q('#ad-mode').ariaPressed==='true' && q('.drama-text')?.ariaLabel==='创意脚本'")
+    assert browser.js("!q('.d-shelf') && !q('.drama-text').value && !hit(q('#production'))")
+    assert browser.js("[...document.querySelectorAll('.d-edition [data-stage]')].map(b=>b.textContent)") == [
+        "创意脚本", "镜头卡", "即梦 AI 脚本"]
+    browser.js("typeDraft('广告片草稿')")
+    widths = [1280, 820, 681, 680, 621, 620, 546, 545, 391, 390, 320]
+    for width in widths:
+        resize(width)
+        check_workspace_header(browser, width)
+        assert browser.js("""(()=>{
+            const r=q('#creation-switch').getBoundingClientRect();
+            return Math.abs(r.left+r.right-innerWidth)<=2 && ['#drama-mode','#ad-mode','#board-mode',
+                '.ad-assets','.d-import','.d-save','.d-next'].every(s=>hit(q(s)));
+        })()"""), width
+    click("#board-mode")
+    browser.wait("q('#drama').hidden && hit(q('#production')) && !hit(q('#creation-switch'))")
+    assert browser.js("q('#empty').textContent.includes('广告片 01')")
+    click("#production")
+    browser.wait("q('.production[open]') && !q('.production .finish')")
+    back("分镜画布")
+    back("广告片创作")
+    browser.wait("q('.drama-text')?.value==='广告片草稿'")
+    click("#drama-mode")
+    browser.wait("q('.drama-text')?.value==='本集草稿' && !!q('.d-tile[data-kind=voice]')")
+    resize(1100)
+    enter("project=ad-controls&production=ad&stage=execution", "document.querySelectorAll('.ad-tile').length===2")
+    assert browser.js("[...document.querySelectorAll('.ad-tile')].map(b=>b.dataset.code)") == ["02", "13A"]
+    click(".ad-tile")
+    assert browser.js("q('.ad-info').innerText.includes('镜 04') && !!q('.ad-edit')")
+    click("[data-view=prompt]")
+    browser.wait("q('.ad-save')?.textContent==='已核对'")
+    click("#board-mode")
+    back("广告片创作")
+    browser.wait("q('.ad-prompt') && q('.ad-save')?.textContent==='已核对'")
+    click(".ad-deliver")
+    browser.wait("!!q('.ad-checklist')")
+    assert browser.js("[...document.querySelectorAll('.ad-checklist input:enabled')].map(c=>c.value)") == ["13A"]
+    click(".drama-pop .d-dismiss")
+    assert browser.js("q('.ad-save').textContent==='已核对'")
+    back("镜头卡")
+    click(".ad-script")
+    click(".ad-line-image")
+    back("文字稿")
+    assert browser.js("document.querySelectorAll('.ad-copy').length===3")
+    # A second editor changes the plan while this tab has a draft, including a deleted bridge.
+    browser.js("""(async()=>{
+        const fields=document.querySelectorAll('.ad-copy');
+        for (const [i,text] of ['手向前推开窗','保留这个动作'].entries()){
+            fields[i].value=text;
+            fields[i].dispatchEvent(new Event('input',{bubbles:true}));
+        }
+        const api='/api/story/drama?project=ad-controls';
+        window.adPlan=async()=> (await fetch(api+'&episode='+encodeURIComponent('测试样片'))).json();
+        const {episode,revision,fingerprint}=await adPlan(), [first,,last]=episode.ad.rows;
+        const rows=[{...first,camera:'缓推',action:'打开窗户'}, {...last,action:'海浪拍岸'}];
+        for(const dryRun of [true,false]){
+            const body={episode:'测试样片',production:'ad',revision,fingerprint,dryRun,edits:[{op:'storyAd',rows}]};
+            const result=await fetch(api,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+            if(!result.ok)throw Error(await result.text());
+        }
+    })()""", wait=True)
+    browser.wait("q('.drama-warning')?.textContent.includes('保留这个动作')")
+    assert browser.js("q('.ad-copy').readOnly && q('.drama-warning').textContent.includes('打开窗户')")
+    click(".drama-warning button:last-child")
+    click(".d-save")
+    browser.wait("!q('.drama-warning') && q('.d-save')?.hidden && q('#drama').ariaBusy!=='true'")
+    assert browser.js("adPlan().then(r=>r.episode.ad.rows.map(v=>[v.code,v.action,v.camera||'']))", wait=True) == [
+        ["02", "手向前推开窗", "缓推"], ["13A", "海浪拍岸", ""]]
+    back("镜头卡")
+    click(".ad-assets")
+    browser.wait("q('dialog[open] .ad-folders')?.value==='all'")
+    click(".d-folder-bar button")
+    browser.wait("q('.d-folder-back')?.ariaLabel==='返回素材'")
+    resize(375, 280)
+    assert browser.js("""(()=>{
+        const pop=q('.drama-pop'), back=q('.d-folder-back');
+        pop.scrollTop=pop.scrollHeight;
+        const p=pop.getBoundingClientRect(), r=back.getBoundingClientRect();
+        return pop.scrollTop>0 && hit(back) && r.x>=p.x && r.x-p.x<32 && r.y>=p.y && r.y-p.y<32;
+    })()""")
+    click(".d-folder-back")
+    resize(1100)
+    browser.wait("q('dialog[open] .ad-folders')?.value==='all'")
+    click(".drama-pop .d-dismiss")
+    back("创意脚本")
+    browser.wait("q('.drama-text')?.ariaLabel==='创意脚本'")
+    browser.js("typeDraft('从审阅返回时保留此草稿')")
+    click("#review-link")
+    browser.wait("document.body.classList.contains('reviewing') && document.querySelector('#review-back')?.ariaLabel==='返回剧情'")
+    browser.click(browser.point("#review-back"))
+    browser.wait("document.querySelector('.drama-text')?.value==='从审阅返回时保留此草稿'")
+    # Opening the same project card preserves the editor, without a separate resume shortcut.
+    browser.click(browser.point("#studio-menu-button"))
+    browser.wait("document.querySelector('#studio-menu:popover-open #library-link')?.offsetWidth>0")
+    browser.click(browser.point("#library-link"))
+    browser.wait("document.querySelector('.project-card.editing .project-link')?.offsetWidth>0")
+    assert browser.js("""!document.querySelector('#back, #nav-editor, .toolbar a') &&
+        !document.body.innerText.includes('继续编辑') &&
+        document.querySelector('.toolbar').firstElementChild.id==='studio-menu-button'""")
+    browser.click(browser.point(".project-card.editing .project-link"))
+    browser.wait("document.querySelector('.drama-text')?.value==='从审阅返回时保留此草稿'")
+    return widths
+
+
+def check_controls(browser, url):
+    """Exercise the real toolbar, cut bin and audio picker without editing or exporting."""
+    browser.cdp("Runtime.enable")
+    browser.cdp("Page.enable")
+
+    def resize(width, height=720):
+        browser.cdp("Emulation.setDeviceMetricsOverride", width=width, height=height,
+                    deviceScaleFactor=1, mobile=False)
+        browser.js("new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))", wait=True)
+
+    browser.cdp("Page.navigate", url=url + "/?mode=cut")
+    browser.wait("document.querySelector('#cut-mode')?.getAttribute('aria-pressed')==='true'")
+    browser.js("""window.q=s=>document.querySelector(s);
+        window.inView=e=>{
+            const r=e.getBoundingClientRect();
+            return r.width>0 && e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+        }""")
+    widths = [941, 940, 691, 690, 621, 620, 546, 545, 391, 390, 375, 320]
+    for width in widths:
+        resize(width)
+        check_workspace_header(browser, width)
+        assert browser.js("""['review-link','export-link'].every(id=>{
+            const el=document.getElementById(id),range=document.createRange();
+            range.selectNodeContents(el);
+            const r=el.getBoundingClientRect(),t=range.getBoundingClientRect();
+            return inView(el) && !el.dataset.icon && t.width>=22 &&
+                Math.abs(t.left+t.right-r.left-r.right)<2 && Math.abs(t.top+t.bottom-r.top-r.bottom)<=4;
+        })"""), width
+        if width > 940:
+            assert browser.js("inView(q('#bin-import')) && !inView(q('#cut-side-toggle'))"), width
+            continue
+        assert browser.js("inView(q('#cut-side-toggle')) && !q('#cut-side').offsetWidth"), width
+        browser.click(browser.point("#cut-side-toggle"))
+        browser.wait("q('#cut-side-toggle').ariaExpanded==='true' && inView(q('#bin-import'))")
+        assert browser.js("""q('#workspace-back').ariaLabel==='返回剪辑' && inView(q('#workspace-back')) &&
+            !inView(q('#cut-side-toggle')) &&
+            q('#cut-side').getBoundingClientRect().bottom <= q('.sequence').getBoundingClientRect().top"""), width
+        if width % 2:
+            for event in ("keyDown", "keyUp"):
+                browser.cdp("Input.dispatchKeyEvent", type=event, key="Escape", code="Escape", windowsVirtualKeyCode=27)
+        else:
+            browser.click(browser.point("#workspace-back"))
+        browser.wait("q('#cut-side-toggle').ariaExpanded==='false' && inView(q('.viewer'))")
+        check_workspace_header(browser, width)
+    resize(1100)
+    browser.wait("inView(q('#bin-import')) && inView(q('.cut-panel'))")
+    browser.cdp("Page.navigate", url=url + "/?mode=story&production=drama&stage=outline")
+    browser.wait("!!document.querySelector('.d-tile[data-kind=voice]')")
+    browser.click(browser.point(".d-tile[data-kind=voice]"))
+    browser.wait("!!document.querySelector('dialog[open] .d-upload')")
+    contrast = {}
+    for width in (1100, 320):
+        resize(width)
+        ratio = browser.js("""(()=>{
+            const el=document.querySelector('dialog[open] .d-upload'),s=getComputedStyle(el);
+            if(parseFloat(s.fontSize)<12 || getComputedStyle(el,'::before').backgroundColor!==s.color) return 0;
+            const lum=c=>c.match(/[0-9.]+/g).slice(0,3).map(x=>x/255)
+                .map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4)
+                .reduce((sum,x,i)=>sum+x*[.2126,.7152,.0722][i],.05);
+            const a=lum(s.color),b=lum(s.backgroundColor);
+            return Math.max(a,b)/Math.min(a,b);
+        })()""")
+        assert ratio >= 4.5, (width, ratio)
+        contrast[width] = round(ratio, 2)
+    story_widths = check_creation(browser, url, resize)
+    return dict(cutWidths=widths, audioContrast=contrast, storyWidths=story_widths, browserErrors=browser.errors)
+
+
 def edit_project(browser, spec, url, *, full):
     browser.cdp("Runtime.enable")
     browser.cdp("Page.enable")
@@ -253,7 +505,9 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--project", default=BASE / "tasks/golden/project/spec.json", type=Path)
     cli.add_argument("--delivery", default=BASE / "tasks/golden/04-deliver/studio-verify.json", type=Path)
-    cli.add_argument("--handoff", action="store_true", help="Apply the two UI edits to the supplied handoff task")
+    mode = cli.add_mutually_exclusive_group()
+    mode.add_argument("--handoff", action="store_true", help="Apply the two UI edits to the supplied handoff task")
+    mode.add_argument("--controls", action="store_true", help="Check responsive controls and creation views on disposable projects")
     args = cli.parse_args()
     cache = BASE / "tasks/_cache"
     cache.mkdir(parents=True, exist_ok=True)
@@ -270,17 +524,31 @@ def main():
     with tempfile.TemporaryDirectory(dir=cache, prefix="studio-", ignore_cleanup_errors=True) as td:
         directory = Path(td)
         spec = args.project.resolve(strict=True) if args.handoff else directory / "project/spec.json"
-        if not args.handoff:
+        if args.controls:
+            from motionforge.studio.cut_edits import compile_edits
+            spec = directory / "tasks/controls/project/spec.json"
+            blank = read_spec(BASE / "tasks/_template/project/spec.json")
+            atomic_json(spec, blank)
+            rows = [dict(code="02",title="开窗",frames=75),dict(code="04",title="手部",frames=50,mode="bridge"),
+                    dict(code="13A",title="海面",frames=100)]
+            spot = dict(op="storyAd",episode="测试样片")
+            ad, *_ = compile_edits(blank, [dict(spot,rows=rows,prompts={"02":"先开窗，再切到手。","13A":"看向海面。"}),
+                                           dict(spot,rows=[dict(rows[0],camera="平移"),*rows[1:]])])
+            atomic_json(directory / "tasks/ad-controls/project/spec.json", ad)
+        elif not args.handoff:
             populate(args.project.resolve(strict=True), spec)
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
         url = f"http://127.0.0.1:{port}"
         with (directory / "studio.log").open("w+", encoding="utf-8", errors="replace") as log, contextlib.ExitStack() as stack:
-            studio = subprocess.Popen([sys.executable, "-m", "motionforge", "studio", str(spec), "--port", str(port)],
-                                      cwd=BASE, stdout=log, stderr=log, encoding="utf-8")
-            stack.callback(studio.wait, 10)
-            stack.callback(studio.terminate)
+            if args.controls:
+                stack.enter_context(controls_server(spec, port))
+            else:
+                studio = subprocess.Popen([sys.executable, "-m", "motionforge", "studio", str(spec), "--port", str(port)],
+                                          cwd=BASE, stdout=log, stderr=log, encoding="utf-8")
+                stack.callback(studio.wait, 10)
+                stack.callback(studio.terminate)
             profile = directory / "edge"
             edge_options = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "encoding": "utf-8"}
             if os.name == "nt":
@@ -298,7 +566,10 @@ def main():
                              max_size=16_000_000, proxy=None) as connection:
                     browser = Browser(connection)
                     try:
-                        result = edit_project(browser, spec, url, full=not args.handoff)
+                        if args.controls:
+                            result = check_controls(browser, url)
+                        else:
+                            result = edit_project(browser, spec, url, full=not args.handoff)
                     finally:
                         with contextlib.suppress(ConnectionClosed):
                             browser.cdp("Browser.close")
@@ -306,6 +577,9 @@ def main():
             except (TimeoutError, RuntimeError, AssertionError) as error:
                 log.seek(0)
                 raise RuntimeError(f"{error}\n{log.read()[-4500:]}") from error
+    if args.controls:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return int(bool(result["browserErrors"]))
     result["pass"] = (result["gizmoPaintDelayMs"] < 30 and (args.handoff or result["pixelExact"]
                       and result["externalReloadMs"] < 1000 and not result["browserErrors"]))
     atomic_json(args.delivery, result)

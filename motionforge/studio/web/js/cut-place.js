@@ -1,5 +1,5 @@
 import {stripArt,releaseStrip} from "./strip.js?v=3";
-import {binAsset} from "./bin-folders.js?v=2";
+import {binAsset} from "./bin-folders.js?v=4";
 import {speedPoints,average,timedLayer} from "./cut-retime.js";
 
 const $=id=>document.getElementById(id);
@@ -249,13 +249,13 @@ function replaceClip({asset,source,layer,length,save}){
   listen("pointercancel",release);
   window.addEventListener("blur",()=>{drag=null;cancelAnimationFrame(scrollFrame);flushSeek();},{signal:listeners.signal});
   play.onclick=video.onclick=toggle;
-  play.textContent="▶";
+  play.textContent="▶";play.dataset.icon="play";
   video.onplaying=()=>{
-    play.textContent="Ⅱ";
+    play.textContent="Ⅱ";play.dataset.icon="pause";
     cancelAnimationFrame(raf);
     tick();
   };
-  video.onpause=video.onended=()=>{play.textContent="▶";};
+  video.onpause=video.onended=()=>{play.textContent="▶";play.dataset.icon="play";};
   status.textContent=asset.originalUrl?"正在准备播放代理，可拖动选段预览原片":"正在加载预览…";
   video.onloadeddata=()=>{
     ready=true;

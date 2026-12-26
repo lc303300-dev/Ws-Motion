@@ -31,9 +31,13 @@ def import_name(filename: str) -> tuple[str, str]:
 
 def probe_import(path: Path, kind: str, source: str) -> Asset:
     if kind == "image":
-        image = skia.Image.MakeFromEncoded(path.read_bytes())
-        if image is None or image.toarray().size == 0:
-            raise ValueError("无法解码这张图片。")
+        # Skia defers decoding. It must own the encoded buffer until pixels are read.
+        try:
+            image = skia.Image.MakeFromEncoded(skia.Data.MakeWithCopy(path.read_bytes()))
+            if image is None or image.toarray().size == 0:
+                raise ValueError("无法解码这张图片。")
+        except RuntimeError as error:
+            raise ValueError("无法解码这张图片。") from error
         return Asset(type=kind, src=source)
     try:
         with av.open(str(path)) as container:

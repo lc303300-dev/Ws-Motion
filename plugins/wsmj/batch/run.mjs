@@ -1,7 +1,7 @@
 import {readFileSync,existsSync,appendFileSync,writeFileSync,mkdirSync,readdirSync} from 'node:fs'
 import {resolve,join,relative} from 'node:path'
 import {evidence} from '../upload/architecture.mjs'
-import {schedule,fastRejected} from './queue.mjs'
+import {schedule,fastRejected,parseSlots,batchSize,CANDIDATES_PER_TASK} from './queue.mjs'
 import {connect,scrub} from './mcp.mjs'
 import {referencePairs,checkInputs,checkComparison} from './input.mjs'
 import {compile} from '../.agents/skills/mj-prompt-hylan/scripts/plan.mjs'
@@ -9,15 +9,18 @@ import {loadConfig} from '../vendor/@thenavidm/midjourney-mcp-cli/dist/config.js
 
 const flags=process.argv.slice(2)
 const comparison=flags.includes('--compare-abc')
-const [path,flag,concurrency='--slots=5',downloads='--downloads=2']=flags.filter(f=>!['--with-images','--compare-abc'].includes(f))
+const [path,flag,concurrency,downloads='--downloads=2',...extra]=flags.filter(f=>!['--with-images','--compare-abc'].includes(f))
+if(extra.length)throw Error('Unexpected batch arguments')
 if(!/^--downloads=[12]$/.test(downloads))throw Error('Expected --downloads=1 or --downloads=2')
-if(!/^--slots=[1-5]$/.test(concurrency))throw Error('Expected --slots=1 to --slots=5')
+const slots=parseSlots(concurrency)
 const plan=JSON.parse(readFileSync(path,'utf8'))
 const {project,version,shots}=plan
-const check=await compile(plan,{...loadConfig(),defaultVersion:'9',defaultSpeed:'fast'})
 if(resolve(path)!==resolve('prompts',project,version+'.json'))throw Error('Expected archived plan')
 const submit=flag==='--submit='+shots.length
 if(!submit && flag!=='--collect') throw Error('Use --collect or confirm the exact number of grids with --submit=N')
+// Archived plans larger than today's limit remain readable and collectible.
+if(submit)console.log(batchSize(shots.length))
+const check=await compile(plan,{...loadConfig(),defaultVersion:'9',defaultSpeed:'fast'})
 const refs=submit?referencePairs(plan):null
 if(submit&&comparison)checkComparison(plan,refs.pairs)
 const jobs=shots.map((s,i)=>{
@@ -42,7 +45,7 @@ const ready=jobs.filter(j=>!j.history.length)
 for(const j of ready)if(existsSync(j.s.output))throw Error('Output exists without receipt '+j.s.id)
 const unknown=jobs.filter(j=>j.history.length&&!j.id)
 if(unknown.length&&submit)throw Error('Check unresolved shots: '+unknown.map(j=>j.s.id))
-const pending=jobs.filter(j=>j.id && filesOnDisk(j.s,j.id).size!==4)
+const pending=jobs.filter(j=>j.id && filesOnDisk(j.s,j.id).size!==CANDIDATES_PER_TASK)
 console.log('Existing',jobs.length-ready.length,'unresolved',unknown.length,'new submissions',submit?ready.length:0)
 if(!pending.length && (!submit || !ready.length))process.exit(0)
 if(submit&&ready.length)refs.verify()
@@ -121,6 +124,6 @@ async function sample(active){
   console.log(record)
 }
 try{
-  await schedule({ready:submit?ready:[],pending,start,wait,download:collect,sample,slots:Number(concurrency.at(-1)),lanes:Number(downloads.at(-1))})
+  await schedule({ready:submit?ready:[],pending,start,wait,download:collect,sample,slots,lanes:Number(downloads.at(-1))})
 }catch(e){console.error(scrub(e.message));process.exitCode=1}
 finally{for(const reader of readers)reader?.close();close()}

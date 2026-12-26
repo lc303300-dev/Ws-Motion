@@ -88,7 +88,7 @@ function schedule() {
 function stop() {
   if (playStart===null) return;
   playStart=null;
-  $("play").textContent="▶ 播放";
+  $("play").textContent="播放";$("play").dataset.icon="play";
   controls();
 }
 function seek(n) {
@@ -334,7 +334,6 @@ async function bake() {
   }
 }
 function bind() {
-  $("back").href="/"+query;
   $("save").onclick=()=>action(save);
   $("bake").onclick=()=>action(bake);
   $("dlss5").onchange=()=>{if (!$("dlss5").disabled) {scene.dlss5=$("dlss5").checked;change();}};
@@ -387,7 +386,7 @@ function bind() {
   $("play").onclick=()=>{
     if (playStart!==null) return stop();
     playStart=performance.now()-seconds()*1000;
-    $("play").textContent="Ⅱ 暂停"; schedule();
+    $("play").textContent="暂停";$("play").dataset.icon="pause"; schedule();
   };
   $("prev").onclick=()=>seek(frame-1);
   $("next").onclick=()=>seek(frame+1);
@@ -453,7 +452,6 @@ async function init() {
   ({width,height}=doc.spec.meta.renderCanvas);
   $("project").textContent=doc.spec.meta.title||doc.projectId;
   $("resolution").textContent=width+" × "+height+" · "+fps+" fps";
-  $("back").href="/"+query;
   stage=new Stage($("view"),query);
   bind();
   const selected=new URLSearchParams(location.search).get("scene");

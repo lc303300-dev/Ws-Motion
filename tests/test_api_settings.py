@@ -3,10 +3,11 @@ import tempfile
 import unittest
 from datetime import date, timedelta
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
 from motionforge.studio.api_settings import APISettings, DREAMINA_ID, SettingsError
+from motionforge.studio import dreamina_accounts as dreamina
 
 
 class APISettingsTests(unittest.TestCase):
@@ -19,6 +20,15 @@ class APISettingsTests(unittest.TestCase):
     def enable(self, key, enabled=True):
         return self.settings.execute({"action": "toggle", "id": key, "enabled": enabled}, studio=True)
 
+    def bind(self, profile="default", user=10001):
+        with patch.object(dreamina, "_auth", side_effect=[
+            {"loggedIn": True, "profile": profile}, {"userId": user, "displayName": "测试"}
+        ] * 2):
+            account = dreamina.identify("cli", profile)
+            command = dict(action="dreamina_select", profile=profile, key=account["key"])
+            self.settings.execute(command, studio=True)
+            return command
+
     @patch("motionforge.studio.api_settings.dreamina_executable", return_value="dreamina-canvas")
     def test_agent_cannot_authorize_or_probe_disabled_provider(self, cli):
         with self.assertRaises(SettingsError):
@@ -28,7 +38,11 @@ class APISettingsTests(unittest.TestCase):
         with self.assertRaises(SettingsError):
             self.settings.execute({"action": "test", "id": DREAMINA_ID})
         self.enable(DREAMINA_ID)
-        self.assertEqual(self.settings.dreamina_command(), cli.return_value)
+        with self.assertRaisesRegex(SettingsError, "指定"):
+            self.settings.dreamina_command()
+        self.assertFalse(self.settings.read()["pool"][0]["available"])
+        self.assertFalse(self.settings.catalog()["byCategory"]["video"])
+        self.bind()
         self.enable(DREAMINA_ID, False)
         with self.assertRaises(SettingsError):
             self.settings.dreamina_command()
@@ -51,6 +65,138 @@ class APISettingsTests(unittest.TestCase):
         self.enable(b, False)
         with self.assertRaises(SettingsError):
             self.settings.atlas_audio_key()
+
+    @patch("motionforge.studio.api_settings.dreamina_executable", return_value="cli")
+    def test_dreamina_switch_and_revoke_are_studio_only(self, _):
+        self.enable(DREAMINA_ID)
+        first = self.bind()
+        second = self.bind("work", 9999999)
+        reader = APISettings(self.path)
+        row = reader.read(studio=True)["pool"][0]
+        self.assertEqual(row["profile"], "work")
+        self.assertEqual(len(row["accounts"]), 2)
+        public = reader.read()["pool"][0]
+        self.assertNotIn("accounts", public)
+        self.assertNotIn("9999999", str(public))
+        self.assertNotIn("profile", public)
+        self.assertIn("9999", public["account"])
+        for command in [first, dict(second, action="dreamina_remove"),
+                        dict(action="dreamina_login", profile="work"),
+                        dict(action="dreamina_wait", ticket="0"*32)]:
+            with self.assertRaisesRegex(SettingsError, "Studio"):
+                reader.execute(command)
+        with patch.object(dreamina, "_auth") as auth:
+            with self.assertRaisesRegex(SettingsError, "原账号"):
+                reader.dreamina_command(["node", "run"], expected=first["key"])
+            auth.assert_not_called()
+            auth.side_effect = [{"loggedIn": True, "profile": "work"}, {"userId": 9999999}]
+            argv, key = reader.dreamina_command(["model", "list"])
+            self.assertEqual(argv, ["cli", "--non-interactive", "--profile", "work", "model", "list"])
+            self.assertEqual(key, second["key"])
+            self.assertTrue(all(c.args[1] == "work" for c in auth.call_args_list))
+        self.settings.execute(dict(second, action="dreamina_remove"), studio=True)
+        self.assertIsNone(reader.read()["pool"][0]["account"])
+        with self.assertRaisesRegex(SettingsError, "指定"):
+            reader.dreamina_command()
+
+    @patch("motionforge.studio.api_settings.dreamina_executable", return_value="cli")
+    def test_dreamina_identity_and_argument_guards(self, _):
+        self.enable(DREAMINA_ID)
+        chosen = self.bind("work")
+        with patch.object(dreamina, "_auth") as auth:
+            for args in (["auth", "logout"], ["auth", "login"], ["--yes", "auth", "login"],
+                         ["node", "run", "--profile=other"], ["canvas", "list", "--profile", "default"],
+                         ["canvas", "list", "--region=us"]):
+                with self.assertRaises(SettingsError):
+                    self.settings.dreamina_command(args)
+            auth.assert_not_called()
+            for responses in [[{"loggedIn": False}], [{"loggedIn": True, "profile": "default"}],
+                              [{"loggedIn": True, "profile": "work"}, {}],
+                              [{"loggedIn": True, "profile": "work"}, {"userId": 12345}]]:
+                auth.side_effect = responses
+                with self.assertRaises(SettingsError):
+                    self.settings.dreamina_command(["canvas", "list"])
+            auth.side_effect = [{"loggedIn": True, "profile": "work"}, {"userId": 88888}] * 2
+            with self.assertRaisesRegex(SettingsError, "身份"):
+                self.settings.execute(chosen, studio=True)
+            self.assertFalse(self.settings.execute(dict(action="test", id=DREAMINA_ID))["ok"])
+            self.assertEqual(self.settings.read(studio=True)["pool"][0]["profile"], "work")
+
+    @patch("motionforge.studio.api_settings.dreamina_executable", return_value="cli")
+    def test_dreamina_device_flow_does_not_authorize_automatically(self, _):
+        login = dict(action="dreamina_login", profile="work")
+        with self.assertRaises(SettingsError):
+            self.settings.execute(login, studio=True)
+        self.enable(DREAMINA_ID)
+        challenge = dict(verificationUriComplete="https://example.com/login", deviceCode="private", userCode="code")
+        responses = [
+            {"ok": True, "data": dict(status="authorization_required", challenge=challenge)},
+            {"ok": False, "error": {"code": 40011}},
+            {"ok": True, "data": {"status": "logged_in"}},
+            {"ok": True, "data": {"loggedIn": True, "profile": "work"}},
+            {"ok": True, "data": {"userId": 987654321, "displayName": "测试账号"}},
+        ]
+        with patch.object(dreamina, "open_page") as opened, patch.object(dreamina.subprocess, "run", side_effect=[
+                Mock(stdout=json.dumps(r), returncode=int(not r["ok"])) for r in responses]) as run:
+            start = self.settings.execute(login, studio=True)
+            opened.assert_called_once_with("default", "https://example.com/login")
+            self.assertNotIn("private", str(start))
+            wait = dict(action="dreamina_wait", ticket=start["ticket"])
+            self.assertTrue(self.settings.execute(wait, studio=True)["pending"])
+            result = self.settings.execute(wait, studio=True)
+            self.assertIn("测试账号", result["account"]["label"])
+            self.assertNotIn("987654321", str(result))
+            self.assertTrue(all(c.args[0][2:4] == ["--profile", "work"] for c in run.call_args_list))
+            with self.assertRaises(SettingsError):
+                self.settings.execute(wait, studio=True)
+        self.assertFalse(self.settings.read()["pool"][0]["available"])
+        self.assertNotIn(b"private", self.path.read_bytes())
+
+    @patch("motionforge.studio.api_settings.dreamina_executable", return_value="cli")
+    def test_browser_follows_account_and_never_falls_back(self, _):
+        self.enable(DREAMINA_ID)
+        default = self.bind()
+        work = self.bind("work")
+        url = "https://jimeng.jianying.com/ai-tool/canvas"
+        with patch.object(dreamina, "chrome_executable", return_value="chrome.exe"), \
+                patch.object(dreamina.subprocess, "Popen") as launch, \
+                patch.object(dreamina, "_auth", side_effect=[
+                    {"loggedIn": True, "profile": "work"}, {"userId": 10001},
+                    {"loggedIn": True, "profile": "default"}, {"userId": 10001}]):
+            self.settings.execute(dict(work, browser="chrome"), studio=True)
+            reader = APISettings(self.path)
+            self.assertEqual(reader.read()["pool"][0]["browser"], "chrome")
+            reader.open_dreamina_canvas(url, work["key"])
+            self.assertEqual(launch.call_args.args[0], ["chrome.exe", url])
+            with self.assertRaises(ValueError):
+                reader.open_dreamina_canvas("https://jimeng.jianying.com.example.org/", work["key"])
+            with patch.object(dreamina, "chrome_executable", return_value=None):
+                with self.assertRaisesRegex(ValueError, "Chrome"):
+                    reader.open_dreamina_canvas(url, work["key"])
+            self.settings.execute(default, studio=True)
+            self.assertEqual(reader.read()["pool"][0]["browser"], "default")
+            with self.assertRaises(SettingsError):
+                reader.open_dreamina_canvas(url, work["key"])
+            with patch.object(dreamina, "open_page") as opened:
+                reader.open_dreamina_canvas(url, default["key"])
+                opened.assert_called_once_with("default", url, canvas=True)
+            launch.assert_called_once()
+        with self.assertRaises(SettingsError):
+            self.settings.execute(dict(work, browser="other"), studio=True)
+
+    def test_canvas_command_uses_bound_browser_and_preserves_result(self):
+        import io
+        from contextlib import redirect_stdout
+        from motionforge import __main__ as cli
+        url = "https://jimeng.jianying.com/ai-tool/canvas"
+        output = json.dumps({"ok": True, "data": {"currentCanvas": {"canvas": {"webUrl": url}}}})
+        with patch.object(APISettings, "dreamina_command", return_value=(["cli"], "bound")), \
+             patch.object(APISettings, "open_dreamina_canvas") as opened, \
+             patch.object(cli.subprocess, "run", return_value=Mock(returncode=0, stdout=output)), \
+             redirect_stdout(io.StringIO()) as stdout:
+            self.assertEqual(cli.main(["dreamina", "canvas", "use", "project"]), 0)
+            self.assertEqual(stdout.getvalue(), output)
+            opened.assert_called_once_with(url, "bound")
 
     def test_shared_selection_and_credential_redaction(self):
         form = {"action": "save", "name": "Audio", "kind": "atlas", "categories": ["audio"]}
@@ -77,6 +223,7 @@ class APISettingsTests(unittest.TestCase):
         with patch("motionforge.studio.api_settings.dreamina_executable", return_value="dreamina-canvas"):
             self.assertEqual(self.settings.read()["pool"][0]["id"], DREAMINA_ID)
             self.enable(DREAMINA_ID)
+            self.bind()
         with patch("motionforge.studio.api_settings.dreamina_executable", return_value=None):
             offline = self.settings.read()
             self.assertFalse(offline["pool"][0]["available"])
@@ -235,6 +382,7 @@ class APISettingsTests(unittest.TestCase):
         })["changedId"]
         self.enable(enabled_id)
         self.enable(DREAMINA_ID)
+        self.bind()
         catalog = self.settings.catalog()
         self.assertEqual(catalog["policy"]["image"], "default_agent_builtin_fallback_api")
         img_entries = catalog["byCategory"]["image"]

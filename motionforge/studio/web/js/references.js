@@ -20,7 +20,7 @@ function sendTime() {
 function pauseDemo() {
   playing = false;
   cancelAnimationFrame(animation);
-  play.textContent = "播放";
+  play.textContent = "播放";play.dataset.icon="play";
 }
 
 function selectMode(next) {
@@ -87,7 +87,7 @@ play.addEventListener("click", () => {
   const duration = current.preview.demo.duration;
   if (duration - time <= Number(seek.step)) time = 0;
   playing = true;
-  play.textContent = "暂停";
+  play.textContent = "暂停";play.dataset.icon="pause";
   const started = performance.now() - time * 1000;
   let previous = -Infinity;
   const tick = now => {

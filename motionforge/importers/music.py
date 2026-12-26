@@ -13,7 +13,7 @@ from motionforge.io import atomic_json
 from motionforge.studio.api_settings import APISettings, ATLAS_BASE, _NoRedirect
 from .video_backgrounds import read_approval, read_json
 
-DEFAULT_MODEL = "suno/chirp-v5"
+DEFAULT_MODEL = "sound"
 
 
 def _api(key, path, body=None):
@@ -54,17 +54,30 @@ def _download(url, folder, index):
 
 def generate(task, prompt, *, model=None, wait=600, instrumental=True):
     work = task / "02-work"
-    audio = read_approval(work / "intake.json")["audio"]
+    plan = read_approval(work / "intake.json")
+    audio = plan["audio"]
     if not audio["generateMusic"] or audio["musicProvided"]:
-        raise ValueError("仅在已确认生成新配乐且未沿用音乐时调用 Suno")
+        raise ValueError("仅在已确认生成新配乐且未沿用音乐时制作配乐")
     if type(instrumental) is not bool:
         raise ValueError("instrumental 须为布尔值")
     model = model or DEFAULT_MODEL
-    if not re.fullmatch(r"suno/chirp-v[0-9][a-z0-9.-]*", model):
-        raise ValueError("请指定有效的 Suno Chirp 模型")
     prompt = prompt.strip()
     if not 1 <= len(prompt) <= 3000 or wait < 0:
         raise ValueError("配乐提示词须为 1 至 3000 字符，等待时间不能为负")
+    if model == "sound":
+        if not instrumental:
+            raise ValueError("Sound 配乐支持纯器乐。歌唱需求请先与用户确认，不能自动改为器乐")
+        # Sound is hosted by the Agent. A local CLI cannot submit plugin calls.
+        seconds = max(.1, round(plan["duration"]*10)/10)
+        result = dict(provider="sound", status="agent_required", submitted=False,
+                      skill="audiogen:generate-audio", seconds=seconds,
+                      directory=str(work / "music" / "sound"))
+        if seconds > 180:
+            return dict(result, prompt=prompt, next="按 Sound 技能的 continuations 指引规划长配乐")
+        return dict(result, tool="generate_audio",
+                    arguments=dict(seconds=seconds, caption=dict(description="原创纯器乐配乐，"+prompt)))
+    if not re.fullmatch(r"suno/chirp-v[0-9][a-z0-9.-]*", model):
+        raise ValueError("请使用 sound 或用户明确指定的 Suno Chirp 模型")
     body = {"model": model, "prompt": prompt, "instrumental": instrumental, "custom": False}
     digest = hashlib.sha256(json.dumps(body, sort_keys=True).encode("utf-8")).hexdigest()
     folder = work / "music" / digest[:16]

@@ -18,6 +18,8 @@ python -m motionforge workspace overview --project ID
 | 全局 | projects、settings、neural、report | 项目库、本机应用与 API 池开关、神经增强状态、报告 |
 | 工程 | overview、versions、references、review | 工程概要、版本、项目参考、审片记录 |
 | 工程 | motion、three、audio、timeline | 合成与图层、三维场景、音轨、时间轴 |
+| 工程 | story | [剧情画布](story-canvas.md)的镜头、参考资料、候选、采用结果及时间线关联 |
+| 工程 | ad、drama | [广告片](ad.md)和[短剧](drama.md)按作品名分别查看脚本、素材与分组。广告片可按 `片名/ad/rows` 分页读取 |
 | 工程 | grade、color | 调色工作台方案、工程调整及主合成图层调色 |
 | 工程 | assets、fonts、bin | 工程资源、字体、素材库 |
 | 工程 | music、backgrounds、blender | 任务目录下的配乐和背景生成记录、Blender 工作文件 |

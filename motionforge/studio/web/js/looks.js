@@ -53,21 +53,21 @@ export function openLooks(project,caption,apply,initial=1){
   dialog.setAttribute("aria-label","LUT 预设库");
   dialog.innerHTML=`
     <header><strong>LUT 预设库</strong><input type="search" placeholder="搜索名称或风格" aria-label="搜索预设">
-    <button data-manage aria-expanded="false">导入 .cube</button>
-    <button class="quiet" data-close aria-label="关闭预设库">✕</button></header>
+    <button data-manage aria-expanded="false" data-icon="upload">导入 .cube</button>
+    <button class="quiet" data-close aria-label="关闭预设库" data-icon="close" data-icon-only title="关闭">✕</button></header>
     <div class="look-import" hidden>
       <label>导入到 <select aria-label="导入分组"></select></label>
-      <button data-new>新建组</button><button data-import>选择文件</button>
+      <button data-new data-icon="plus">新建组</button><button data-import data-icon="folder">选择文件</button>
     </div>
     <form hidden><input maxlength="32" placeholder="输入分组名称" aria-label="分组名称" required>
-    <button>创建</button><button type="button" data-cancel>取消</button></form>
+    <button data-icon="plus">创建</button><button type="button" data-cancel data-icon="close">取消</button></form>
     <div class="look-body"><nav aria-label="预设分组"></nav><section>
       <div class="look-focus"><canvas></canvas><div><strong data-name>当前画面</strong>
       <small data-info></small><label>强度 <output></output><input type="range" min="0" max="100" aria-label="预设强度"></label>
-      <button data-compare>按住对比</button></div></div>
+      <button data-compare data-icon="compare">按住对比</button></div></div>
       <div class="look-grid"></div>
     </section></div>
-    <footer><span role="status"></span><button data-use disabled></button></footer>`;
+    <footer><span role="status"></span><button data-use data-icon="adopt" disabled></button></footer>`;
   document.body.append(dialog);
   const q=s=>dialog.querySelector(s), status=q("footer span"), grid=q(".look-grid");
   const search=q('[type=search]'),strength=q('[type=range]'),use=q("[data-use]");
@@ -115,6 +115,7 @@ export function openLooks(project,caption,apply,initial=1){
     const matches=(i,g)=>g===null|| (g===favoriteGroup?favorites.has(i.id):i.group===g);
     function category(g,text){
       const button=make("button",text);
+      if(g!==favoriteGroup)button.dataset.icon=g===null?"palette":"folder";
       button.append(make("small",data.items.filter(i=>matches(i,g)).length));
       button.setAttribute("aria-pressed",String(group===g));
       button.onclick=()=>{group=g;search.value="";render();};

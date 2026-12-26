@@ -1,8 +1,24 @@
 import {setTimeout as sleep} from 'node:timers/promises'
 
+export const MAX_TASKS=10
+export const CANDIDATES_PER_TASK=4
+
+export function batchSize(tasks){
+  if(!Number.isInteger(tasks)||tasks<1||tasks>MAX_TASKS)
+    throw Error(`每批限 1–${MAX_TASKS} 个 MJ 任务，每个任务默认 ${CANDIDATES_PER_TASK} 张候选。请先分批。`)
+  return {tasks,expectedCandidates:tasks*CANDIDATES_PER_TASK}
+}
+
+export function parseSlots(flag=`--slots=${MAX_TASKS}`){
+  const match=/^--slots=([1-9]\d*)$/.exec(flag)
+  if(!match||Number(match[1])>MAX_TASKS)throw Error(`Expected --slots=1 to --slots=${MAX_TASKS}`)
+  return Number(match[1])
+}
+
 // One control stream, with independent serial download streams on the same tab.
-export async function schedule({ready,pending,start,wait,download,sample,slots=5,lanes=2,pause=sleep}){
-  if(!Number.isInteger(slots)||slots<1||slots>5)throw Error('Use 1–5 slots')
+export async function schedule({ready,pending,start,wait,download,sample,slots=MAX_TASKS,lanes=2,pause=sleep}){
+  if(ready.length)batchSize(ready.length+pending.length)
+  if(!Number.isInteger(slots)||slots<1||slots>MAX_TASKS)throw Error(`Use 1–${MAX_TASKS} slots`)
   if(![1,2].includes(lanes))throw Error('Use 1–2 download lanes')
   const backlog=[],active=new Map()
   let failure

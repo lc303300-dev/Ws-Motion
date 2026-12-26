@@ -5,8 +5,9 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>动态参考 · MotionForge</title>
   <link rel="stylesheet" href="/static/style.css">
-  <link rel="stylesheet" href="/static/navigation.css?v=1">
-  <script type="module" src="/static/js/navigation.js?v=1"></script>
+  <link rel="stylesheet" href="/static/navigation.css?v=5">
+  <link rel="stylesheet" href="/static/actions.css?v=1">
+  <script type="module" src="/static/js/navigation.js?v=5"></script>
 </head>
 <body>
   <header class="toolbar"><a class="toolbar-link" id="studio-back" href="/">返回</a><strong>动态参考</strong></header>
@@ -14,7 +15,7 @@
     <section class="reference-search" aria-label="搜索 OpenMotion 案例">
       <form id="case-search">
         <label for="case-query">搜索 OpenMotion 案例</label>
-        <div class="reference-input"><input id="case-query" name="q" required maxlength="160" placeholder="建筑、品牌、横移、定格"><button type="submit">搜索</button></div>
+        <div class="reference-input"><input id="case-query" name="q" required maxlength="160" placeholder="建筑、品牌、横移、定格"><button type="submit" data-icon="search">搜索</button></div>
       </form>
       <p id="case-status" class="minor" role="status"></p>
       <div id="case-results" class="reference-results"></div>
@@ -23,14 +24,14 @@
       <header><h1 id="case-title"></h1><a id="case-original" class="toolbar-link" target="_blank" rel="noopener noreferrer" hidden>独立打开原片 ↗</a></header>
       <p id="case-summary"></p>
       <div class="reference-modes" aria-label="预览模式">
-        <button id="movie-mode" type="button" aria-pressed="true">参考原片</button>
-        <button id="demo-mode" type="button" aria-pressed="false">动作示意</button>
+        <button id="movie-mode" type="button" aria-pressed="true" data-icon="clip">参考原片</button>
+        <button id="demo-mode" type="button" aria-pressed="false" data-icon="clip">动作示意</button>
       </div>
       <video id="case-movie" controls playsinline preload="metadata" aria-label="参考原片"></video>
       <div id="demo-panel" hidden>
         <iframe id="case-demo" sandbox="allow-scripts" referrerpolicy="no-referrer" title="OpenMotion 动作示意"></iframe>
         <div class="demo-transport">
-          <button id="demo-play" type="button" disabled>播放</button>
+          <button id="demo-play" type="button" disabled data-icon="play">播放</button>
           <input id="demo-seek" type="range" min="0" max="1" step="0.01" value="0" aria-label="示意时间" disabled>
           <output id="demo-time" class="number"></output>
         </div>

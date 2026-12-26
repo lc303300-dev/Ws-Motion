@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>剧情画布 · MotionForge</title>
+  <link rel="stylesheet" href="/static/style.css?v=24">
+  <link rel="stylesheet" href="/static/navigation.css?v=5">
+  <link rel="stylesheet" href="/static/story.css">
+  <link rel="stylesheet" href="/static/production.css">
+  <link rel="stylesheet" href="/static/story-screen.css">
+  <link rel="stylesheet" href="/static/story-drama.css">
+  <link rel="stylesheet" href="/static/story-card-workshop.css">
+  <link rel="stylesheet" href="/static/story-references.css">
+  <link rel="stylesheet" href="/static/story-source-list.css">
+  <link rel="stylesheet" href="/static/story-ad.css">
+  <link rel="stylesheet" href="/static/actions.css?v=1">
+  <script type="module" src="/static/js/navigation.js?v=5"></script>
+</head>
+<body>
+  <header class="toolbar">
+    <div class="workspace-left">
+      <div class="history-actions" role="group" aria-label="编辑历史">
+        <button class="quiet" id="undo" title="撤销 Ctrl+Z" aria-label="撤销" disabled><svg viewBox="0 0 24 24"><path d="M9 5 4 10l5 5M5 10h10a5 5 0 0 1 0 10h-4"/></svg></button>
+        <button class="quiet" id="redo" title="重做 Ctrl+Shift+Z" aria-label="重做" disabled><svg viewBox="0 0 24 24"><path d="M15 5l5 5-5 5m4-5H9a5 5 0 0 0 0 10h4"/></svg></button>
+      </div>
+    </div>
+    <div class="workspace-switch" role="group" aria-label="工作区">
+      <button id="story-mode" aria-pressed="true" title="剧情" aria-label="剧情"><svg viewBox="0 0 20 20"><path d="M1 5h4v10H1zM8 3h5v14H8zM16 5h3v10h-3z"/></svg>剧情</button>
+      <button id="motion-mode" aria-pressed="false" title="Motion" aria-label="Motion"><svg viewBox="0 0 20 20"><path d="m10 2 8 8-8 8-8-8Z M7 10l3-3 3 3-3 3Z"/></svg>Motion</button>
+      <button id="cut-mode" aria-pressed="false" title="剪辑" aria-label="剪辑"><svg viewBox="0 0 20 20"><path d="M3 5h5v10H3zM12 5h5v10h-5zM10 2v16"/></svg>剪辑</button>
+    </div>
+    <div class="workspace-actions">
+      <span id="version"></span>
+      <button id="review-link" type="button">审阅</button>
+    </div>
+  </header>
+  <nav id="story-nav" aria-label="剧情工作区">
+    <div class="scope">
+      <select id="episode-filter" aria-label="选择作品" hidden></select>
+      <button id="board-status" title="查看全部镜头和进度" data-icon="list"></button>
+    </div>
+    <div class="story-pages">
+      <div id="creation-switch" role="group" aria-label="创作类型">
+        <button id="drama-mode" title="短剧创作" aria-pressed="false" data-icon="slate">短剧创作</button>
+        <button id="ad-mode" title="广告片创作" aria-pressed="false" data-icon="film">广告片创作</button>
+      </div>
+      <strong id="story-location">分镜画布</strong>
+    </div>
+    <div class="story-add">
+      <button id="new-shot" title="一行写一个镜头" aria-label="新建镜头" data-icon="plus"><span>新建镜头</span></button>
+      <button id="production" title="为画布上的镜头快速选片" data-icon="choose">即梦选片</button>
+      <button id="drama-activity" hidden title="查看创作沟通和回复" data-icon="comments">沟通</button>
+      <button id="board-mode" title="进入这部作品的分镜画布" data-icon="board">进入分镜画布</button>
+    </div>
+  </nav>
+  <section id="drama" hidden aria-label="短剧创作"></section>
+  <main id="plane" aria-label="剧情画布">
+    <div id="world"></div>
+    <div id="empty"><strong>正在读取剧情</strong></div>
+  </main>
+  <div class="row strip" id="ribbon">
+    <div class="row glass" id="outline">
+      <select id="jump" aria-label="定位镜头"></select>
+      <span id="progress"></span>
+    </div>
+    <div class="row glass" id="tools">
+      <button id="fold" hidden data-icon="collapse" title="收起全部">收起全部</button>
+      <button id="assemble" hidden data-icon="board" title="排入剪辑">排入剪辑</button>
+      <button id="frames" aria-pressed="false" title="查看已关联镜头在时间线中段的合成帧" data-icon="frame">合成帧</button>
+      <button id="play" title="依次预览已采用或当前显示的原片" data-icon="play">连播</button>
+    </div>
+  </div>
+  <div class="row strip" id="bottom">
+    <span id="hint">点镜头名提意见 · 展开版本选片 · 确认后同步到剪辑</span>
+    <div class="row glass" id="controls">
+      <button id="prev" aria-label="上一镜" title="上一镜 ←" data-icon="left" data-icon-only>‹</button>
+      <button id="next" aria-label="下一镜" title="下一镜 →" data-icon="right" data-icon-only>›</button>
+      <i></i><button id="less" aria-label="缩小" data-icon="minus" data-icon-only title="缩小">−</button>
+      <button id="scale" title="还原至 100%" data-icon="target">100%</button>
+      <button id="more" aria-label="放大" data-icon="plus" data-icon-only title="放大">＋</button>
+      <i></i><button id="fit" title="适应全部镜头 F" data-icon="grid">总览</button>
+    </div>
+  </div>
+  <div id="notice" role="status" hidden></div>
+  <dialog id="viewer"><button aria-label="关闭预览" autofocus data-icon="close" data-icon-only title="关闭">关闭</button><div></div></dialog>
+  <dialog id="confirm">
+    <strong>同步到剪辑</strong><p></p>
+    <form method="dialog" class="row"><button value="cancel" data-icon="close">取消</button><button value="sync" class="primary" data-icon="sync">同步画面</button></form>
+  </dialog>
+  <script type="module" src="/static/js/story.js"></script>
+</body>
+</html>

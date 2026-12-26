@@ -98,7 +98,9 @@ export function renderRounds(list, sheet, player, update, start = 0) {
       inFlight(round) ? "提交中" : round.state !== "received" ? "未送达" :
       done ? "已解决" : "已回复";
     const title = "第 " + (index + 1) + " 轮";
-    const source = round.motion && (round.motion.cut || frames[0]?.text.includes("\n\n【剪辑】") ? "剪辑" : "Motion");
+    const story = round.motion?.kind === "story";
+    const drama=round.motion?.kind==="drama";
+    const source = drama?"短剧":round.motion?.kind==="storyImages"?"画布生图":story ? "剧情" : round.motion && (round.motion.cut || frames[0]?.text.includes("\n\n【剪辑】") ? "剪辑" : "Motion");
     const reply = splitReply(round.reply || "");
     const date = new Date(round.createdAt).toLocaleString("zh-CN", { hour12: false });
     const card = element("button", "", "round-card");
@@ -129,6 +131,26 @@ export function renderRounds(list, sheet, player, update, start = 0) {
         const { kind, group, name, id, assetId } = round.motion;
         const label = kind === "layer" ? "图层" : kind === "audio" ? "音轨" : "画布";
         const cut = round.motion.cut;
+        if(drama){
+          const link=element("a",round.motion.episode+" · "+name,"toolbar-link");
+          link.href="/?"+new URLSearchParams({project,mode:"story",production:"drama",
+            episode:round.motion.episode,stage:round.motion.stage,round:round.id});
+          body.append(link);
+        }else if (story) {
+          const take = round.motion.take;
+          const original=!!round.motion.sourceKey;
+          const link = element("a",original?"回看即梦原片":"在画布定位","toolbar-link");
+          link.href = "/?" + new URLSearchParams({project,mode:"story",round:round.id,
+            ...(original?{production:"dreamina"}:{shot:id})});
+          body.append(link, element("p", [take?.label, take?.id, take?.prompt].filter(Boolean).join("\n")));
+          const part=round.motion.segment;
+          if(part)body.append(element("strong",part.title+" · "+part.start+" – "+part.end+" 秒"));
+            if(round.motion.protect)body.append(element("p","保留 · "+round.motion.protect));
+          }else if(kind==="storyImages"){
+            const link=element("a","查看生图批次","toolbar-link");
+            link.href="/?"+new URLSearchParams({project,mode:"story",production:"images"});
+            body.append(link,element("p",round.motion.taskIds.length+" 张 · "+round.motion.ratio));
+        }
         body.append(element("p", [source, label, group, name, id, assetId !== id && assetId].filter(Boolean).join(" · ")));
         if (cut) body.append(element("p", [cut.source,
           cut.selected?.length && "选中片段 " + cut.selected.join("、")].filter(Boolean).join("\n")));
@@ -150,7 +172,7 @@ export function renderRounds(list, sheet, player, update, start = 0) {
           load();
           section.append(pack);
         } else {
-          section.append(element("strong", player.timecode(n.seconds) + " · 第 " + n.frame + " 帧"),
+          section.append(element("strong", (story ? "候选片内 " + n.seconds.toFixed(3) + " 秒" : player.timecode(n.seconds)) + " · 第 " + n.frame + " 帧"),
             element("p", n.text));
         }
         const live = current.get(n.id);

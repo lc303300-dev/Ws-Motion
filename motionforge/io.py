@@ -3,6 +3,7 @@
 import json
 import os
 import tempfile
+import time
 from pathlib import Path
 
 
@@ -19,7 +20,16 @@ def atomic_text(path: Path, text: str):
             stream.write(text)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(name, path)
+        # A Windows preview/read can hold the destination open very briefly. Retry
+        # just the atomic rename, never repeat the operation that produced the file.
+        for delay in (.01, .025, .05, .1, None):
+            try:
+                os.replace(name, path)
+                break
+            except PermissionError:
+                if os.name != "nt" or delay is None:
+                    raise
+                time.sleep(delay)
     finally:
         Path(name).unlink(missing_ok=True)
 

@@ -5,7 +5,6 @@ import os
 import re
 import shutil
 import sqlite3
-import subprocess
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -16,6 +15,8 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, TypeAdapter, ValidationError
+
+from . import dreamina_accounts as dreamina
 
 Category = Literal["video", "image", "audio"]
 CATEGORIES = ("video", "image", "audio")
@@ -71,7 +72,30 @@ class ProviderAction(Command):
     id: str
 
 
-COMMAND = TypeAdapter(Annotated[SaveProvider | ToggleProvider | SetModels | ProviderAction, Field(discriminator="action")])
+Profile = Annotated[str, Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$")]
+Browser = Literal["default", "chrome"]
+
+
+class LoginProfile(Command):
+    action: Literal["dreamina_login"]
+    profile: Profile
+    browser: Browser = "default"
+
+
+class WaitLogin(Command):
+    action: Literal["dreamina_wait"]
+    ticket: str = Field(pattern=r"^[a-f0-9]{32}$")
+
+
+class ChangeAccount(Command):
+    action: Literal["dreamina_select", "dreamina_remove"]
+    profile: Profile
+    key: str = Field(pattern=r"^[a-f0-9]{64}$")
+    browser: Browser = "default"
+
+
+COMMAND = TypeAdapter(Annotated[SaveProvider | ToggleProvider | SetModels | ProviderAction |
+                                LoginProfile | WaitLogin | ChangeAccount, Field(discriminator="action")])
 
 
 def dreamina_executable() -> str | None:
@@ -85,29 +109,20 @@ def dreamina_executable() -> str | None:
     return None
 
 
-def _dreamina_provider(available):
-    return {"id": DREAMINA_ID, "name": "即梦 CLI", "kind": "dreamina", "group": "cli",
-            "categories": list(CATEGORIES), "managed": True, "available": available, "hasKey": False}
+def _selected(doc):
+    return doc.get("dreaminaAccounts", {}).get(doc.get("dreaminaProfile"))
 
 
-def _probe_dreamina(executable):
-    if not executable:
-        return _result(False, "未检测到即梦 CLI。")
-    try:
-        options = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
-        for command in ("status", "account"):
-            process = subprocess.run(
-                [executable, "--non-interactive", "--format", "json", "auth", command],
-                capture_output=True, text=True, encoding="utf-8", timeout=6, **options,
-            )
-            result = json.loads(process.stdout)
-            if command == "status" and not result.get("data", {}).get("loggedIn"):
-                return _result(False, "即梦 CLI 尚未登录。请在本机完成即梦登录后重试。")
-            if process.returncode or not result.get("ok"):
-                return _result(False, "即梦 CLI 无法验证账号连接。请检查登录状态和网络。")
-    except (OSError, ValueError, AttributeError, subprocess.TimeoutExpired):
-        return _result(False, "即梦 CLI 未能完成连接检查。")
-    return _result(True, "即梦 CLI 已登录，账号服务可访问。")
+def _dreamina_provider(doc, cli, studio):
+    selected = _selected(doc)
+    row = {"id": DREAMINA_ID, "name": "即梦 CLI", "kind": "dreamina", "group": "cli",
+           "categories": list(CATEGORIES), "managed": True, "installed": bool(cli), "hasKey": False,
+           "available": bool(cli and selected), "account": selected["label"] if selected else None,
+           "browser": selected.get("browser", "default") if selected else None}
+    if studio:
+        row.update(accounts=list(doc.get("dreaminaAccounts", {}).values()), profile=doc.get("dreaminaProfile"))
+        row["chromeInstalled"] = bool(dreamina.chrome_executable())
+    return row
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -307,13 +322,13 @@ def _fetch_models(provider: dict) -> dict:
     raise SettingsError(last_error)
 
 
-def _public(doc, cli):
+def _public(doc, cli, *, studio=False):
     pool = [{**{key: value for key, value in row.items() if key != "apiKey"},
              "group": "api", "models": list(row.get("models") or []),
              "hasKey": bool(_api_key(row)), "hasStoredKey": bool(row["apiKey"]), "managed": False, "available": True}
             for row in doc["pool"].values()]
-    if cli or DREAMINA_ID in doc["enabled"]:
-        pool.insert(0, _dreamina_provider(bool(cli)))
+    if cli or DREAMINA_ID in doc["enabled"] or doc.get("dreaminaAccounts"):
+        pool.insert(0, _dreamina_provider(doc, cli, studio))
     for row in pool:
         row["enabled"] = row["id"] in doc["enabled"]
     return {"pool": pool}
@@ -322,6 +337,7 @@ def _public(doc, cli):
 class APISettings:
     def __init__(self, path=SETTINGS_PATH):
         self.path = path
+        self._login = dreamina.Login()
 
     def _connect(self):
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -346,18 +362,70 @@ class APISettings:
             doc["enabled"] = list(dict.fromkeys(old[k] for k in ("audio", "video", "image") if old.get(k)))
         return doc
 
-    def read(self):
+    def read(self, *, studio=False):
         with closing(self._connect()) as connection:
-            return _public(self._load(connection), dreamina_executable())
+            return _public(self._load(connection), dreamina_executable(), studio=studio)
 
-    def dreamina_command(self):
+    def _dreamina_config(self):
         with closing(self._connect()) as connection:
-            if DREAMINA_ID not in self._load(connection)["enabled"]:
+            doc = self._load(connection)
+            if DREAMINA_ID not in doc["enabled"]:
                 raise SettingsError("请先在设置的 AI 服务中开启即梦 CLI。")
         cli = dreamina_executable()
         if not cli:
             raise SettingsError("未检测到即梦 CLI。")
-        return cli
+        return cli, _selected(doc)
+
+    def dreamina_command(self, args=(), *, expected=None):
+        cli, selected = self._dreamina_config()
+        if not selected:
+            raise SettingsError("请先在设置 → AI 服务 → 即梦 CLI 指定 Agent 账号。")
+        if expected is not None and expected != selected["key"]:
+            raise SettingsError("此画布属于其他即梦账号，请切回原账号后继续。")
+        try:
+            argv = dreamina.arguments(cli, selected["profile"], dreamina.agent_args(list(args)) if args else [])
+            dreamina.identify(cli, selected["profile"], selected["key"])
+        except dreamina.AccountError as exc:
+            raise SettingsError(str(exc)) from None
+        # The user may have switched or revoked access while the network probe ran.
+        if self._dreamina_config() != (cli, selected):
+            raise SettingsError("即梦账号设置已改变，已停止调用。")
+        return argv, selected["key"]
+
+    def open_dreamina_canvas(self, url, expected):
+        _, selected = self._dreamina_config()
+        if not selected or selected["key"] != expected:
+            raise SettingsError("即梦账号已改变，未打开画布。")
+        dreamina.open_page(selected.get("browser", "default"), url, canvas=True)
+
+    def _account_action(self, command):
+        if command.action != "dreamina_remove":
+            cli, _ = self._dreamina_config()
+            if getattr(command, "browser", None) == "chrome" and not dreamina.chrome_executable():
+                raise SettingsError("未找到 Google Chrome，请安装后刷新或选择系统默认浏览器。")
+            if command.action == "dreamina_login":
+                return self._login.start(cli, command.profile, command.browser)
+            if command.action == "dreamina_wait":
+                return self._login.wait(cli, command.ticket)
+            account = dreamina.identify(cli, command.profile, command.key)
+            account["browser"] = command.browser
+        with closing(self._connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            doc = self._load(connection)
+            accounts = doc.setdefault("dreaminaAccounts", {})
+            if command.action == "dreamina_remove":
+                if accounts.get(command.profile, {}).get("key") != command.key:
+                    raise SettingsError("账号列表已改变，请刷新。")
+                del accounts[command.profile]
+                if command.profile == doc.get("dreaminaProfile"):
+                    doc.pop("dreaminaProfile")
+            else:
+                if DREAMINA_ID not in doc["enabled"]:
+                    raise SettingsError("即梦 CLI 已关闭。")
+                accounts[command.profile] = account
+                doc["dreaminaProfile"] = command.profile
+            connection.execute("INSERT OR REPLACE INTO settings VALUES (1, ?)", (json.dumps(doc, ensure_ascii=False),))
+        return _public(doc, dreamina_executable(), studio=True)
 
     def catalog(self) -> dict:
         by_category: dict[str, list[dict]] = {cat: [] for cat in CATEGORIES}
@@ -447,6 +515,13 @@ class APISettings:
             command = COMMAND.validate_python(data)
         except ValidationError:
             raise SettingsError("API 设置参数有误。请检查字段和格式。") from None
+        if isinstance(command, (LoginProfile, WaitLogin, ChangeAccount)):
+            if not studio:
+                raise SettingsError("只有用户可以在 Studio 设置中管理即梦账号。")
+            try:
+                return self._account_action(command)
+            except dreamina.AccountError as exc:
+                raise SettingsError(str(exc)) from None
         cli = dreamina_executable()
         if not studio and command.action == "toggle":
             raise SettingsError("请由用户在设置的 AI 服务中操作开关。")
@@ -460,7 +535,11 @@ class APISettings:
             if command.id == DREAMINA_ID:
                 if command.action == "models":
                     raise SettingsError("CLI 工具不支持远程拉取模型列表。")
-                return _probe_dreamina(cli)
+                try:
+                    self.dreamina_command()
+                except SettingsError as exc:
+                    return _result(False, str(exc))
+                return _result(True, "即梦 CLI 已连接，账号与指定身份一致。")
             with closing(self._connect()) as connection:
                 row = self._load(connection)["pool"].get(command.id)
             if not row:
@@ -471,7 +550,7 @@ class APISettings:
             doc = self._load(connection)
             changed_id = self._update(doc, command, cli)
             connection.execute("INSERT OR REPLACE INTO settings VALUES (1, ?)", (json.dumps(doc, ensure_ascii=False),))
-        return {**_public(doc, cli), "changedId": changed_id}
+        return {**_public(doc, cli, studio=studio), "changedId": changed_id}
 
     @staticmethod
     def _update(doc, command, cli):

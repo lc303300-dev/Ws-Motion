@@ -191,7 +191,8 @@ class DreaminaPromptTests(unittest.TestCase):
         cli.assert_not_called()
 
     @patch.object(bg, "run_json", return_value={"confirmationRequired": True, "totalMaxCredits": 101})
-    def test_compiled_prompt_is_submitted_and_resumable(self, cli):
+    @patch.object(bg.APISettings, "dreamina_command", side_effect=lambda args, **kw: (["cli", *args], "test-key"))
+    def test_compiled_prompt_is_submitted_and_resumable(self, command, cli):
         intake = self.root / "intake.json"
         self.plan["shots"]["p01"]["lastFrame"] = "end.jpg"
         bg.save_json(intake, self.plan)

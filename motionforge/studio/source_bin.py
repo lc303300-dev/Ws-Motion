@@ -15,6 +15,7 @@ from motionforge.schema import load_project
 from . import source_library as library
 
 _lock = RLock()
+_DEFAULT_FOLDERS = {"video": "视频", "image": "图片", "audio": "音频"}
 
 
 def manifest(spec):
@@ -76,11 +77,25 @@ def _project(spec, project):
     return load_project(spec) if project is None and spec.is_file() else project
 
 
+def _group_sources(data, sources):
+    # Derive folders on read. An explicit location (including the root) always wins.
+    folders = set(data["folders"])
+    removed = set(data.get("removed", []))
+    for key, kind in sources:
+        if key in data["locations"] or key in data["imports"] or key in removed:
+            continue
+        folder = _DEFAULT_FOLDERS[kind]
+        folders.add(folder)
+        data["locations"][key] = folder
+    data["folders"] = sorted(folders)
+
+
 def inventory(spec, project=None):
     project = _project(spec, project)
     with _lock:
         data = read(spec)
         rows = library.inventory(spec, project)
+    _group_sources(data, ((row["id"], row["kind"]) for row in rows))
     for row in rows:
         key = row["id"]
         row["folder"] = data["locations"].get(key, "")
@@ -94,6 +109,8 @@ def inventory(spec, project=None):
 def organize(spec, command, project=None):
     with _lock:
         data = read(spec)
+        files = library.files(spec, _project(spec, project))
+        _group_sources(data, ((key, entry[2]) for key, entry in files.items()))
         folders = set(data["folders"])
         locations = data["locations"]
         op = command.get("op")
@@ -103,7 +120,7 @@ def organize(spec, command, project=None):
         removed = set(data.get("removed", []))
         if op in ("move", "remove", "restore"):
             key = command.get("key")
-            if not isinstance(key, str) or key not in library.files(spec, _project(spec, project)):
+            if not isinstance(key, str) or key not in files:
                 raise ValueError("素材不存在")
             if op == "remove":
                 removed.add(key)

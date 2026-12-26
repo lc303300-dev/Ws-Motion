@@ -232,7 +232,6 @@ body:not(.cutting) .cut-only, .reviewing .cut-only,
 }
 :is(#cut-tools,#cut-switches) svg { width:18px; height:18px; pointer-events:none }
 :is(#cut-tools,#cut-switches) button:hover:enabled { background:#3a3e44 }
-:is(#cut-tools,#cut-switches) button:disabled { opacity:.36 }
 #cut-switches button[aria-pressed=true],.timeline-head:has(+ [data-tool]:not([data-tool=select])) #cut-tool {
   background:#112b2c; color:var(--accent);
 }
@@ -275,7 +274,9 @@ body:not(.cutting) .cut-only, .reviewing .cut-only,
 .cut-bin nav,.cut-panel header { display:flex; align-items:center; gap:6px }
 .cut-panel header,.cut-bin nav { padding:0 10px; border-bottom:1px solid var(--border) }
 .cut-panel header strong { margin-right:auto }
-.cut-bin nav button,.cut-panel :where(header,.cut-scroll,footer) button,.cut-side :where(#global-controls) button { padding:5px 8px; background:var(--control) }
+.cut-bin nav button,.cut-panel :where(header,.cut-scroll,footer) button,.cut-side :where(#global-controls) button { padding:5px 8px }
+.cut-panel :where(header,.cut-scroll,footer) button:where(:not(.primary)),
+.cut-side :where(#global-controls) button:where(:not(.primary)) { background:var(--control) }
 .cut-bin nav button,#bin-path button,#bin-info button { padding:4px 6px; background:none; border:0; color:#bbc4ce; font-size:12px }
 .cut-bin nav button:hover,#bin-path button:hover,#bin-info button:hover { background:#34343a; color:var(--accent) }
 #bin-import { margin-left:auto; color:var(--accent); background:#23403f }
@@ -298,18 +299,24 @@ body:not(.cutting) .cut-only, .reviewing .cut-only,
 .bin-media:not(:hover) .bin-action:not(.restore):not(:focus-visible) { opacity:0; pointer-events:none }
 .bin-action:is(:hover,:focus-visible) { background:#b33741 }
 .bin-action.restore:is(:hover,:focus-visible) { background:#296b65 }
-.bin-folder .bin-art { color:#e2bc72; background:#232427 }
+.bin-folder .bin-art { color:var(--muted); background:#15191e; grid-template:minmax(0,1fr)/minmax(0,1fr); gap:2px; font-size:11px; pointer-events:none }
+.bin-folder .bin-art[data-count="2"] { grid-template-columns:repeat(2,minmax(0,1fr)) }
+.bin-folder .bin-art:is([data-count="3"],[data-count="4"]) { grid-template:repeat(2,minmax(0,1fr))/repeat(2,minmax(0,1fr)) }
+.bin-folder .bin-art[data-count="3"] img:first-child { grid-row:span 2 }
+.bin-folder .bin-art > img { position:static; min-height:0 }
+.bin-folder .bin-art canvas.strip-art { width:100%; height:100%; padding:10px 5px; background:#13292a }
+.bin-folder .bin-art canvas:not([height]) { opacity:0 }
+.bin-folder:not(:hover,:focus-within) .folder-more { opacity:0 }
 .bin-folder .folder-more { position:absolute; top:7px; right:7px; padding:0 5px; background:#19191cbf; border:0 }
 .cut-bin .bin-over { outline:2px solid var(--accent); outline-offset:-2px; background:#58e0cf12 }
 .bin-empty { grid-column:1/-1; height:105px; border:1px dashed #485456; background:transparent; color:#a5b5b9 }
 #bin-name { width:100%; padding:8px }
-.bin-commands { justify-content:flex-end; margin-top:12px; padding:0 }
+.bin-commands { justify-content:flex-end; margin-top:12px; padding:0; color:#bbc4ce }
 #bin-delete { margin-right:auto }
 .bin-art > img { width:100%; height:100%; position:absolute; inset:0 }
 .tiles .bin-item { padding:4px }
 .tiles .bin-item small { margin:0 }
 .tiles .bin-art { margin-bottom:3px }
-.tiles .bin-art small { margin-bottom:2px }
 .tiles .bin-item > span { font-size:11px }
 #cut-script { margin-top:10px }
 #cut-script summary { color:var(--accent); cursor:pointer }
@@ -332,8 +339,8 @@ body:not(.cutting) .cut-only, .reviewing .cut-only,
 #source-preview #source-play:hover { background:#444d59 }
 #source-play svg { fill:currentColor; stroke-width:1 }
 .source-actions { grid-column:3; justify-self:end }
-#source-preview #source-use { background:var(--accent); color:#103332 }
-#source-preview #source-use:hover { filter:brightness(1.1) }
+#source-preview #source-use:enabled { background:var(--accent); color:#103332 }
+#source-preview #source-use:enabled:hover { filter:brightness(1.1) }
 #source-range { color:var(--accent); margin:0 16px 10px }
 @media(max-width:460px) {
   #source-preview footer { grid-template-columns:1fr auto; padding-inline:12px }
@@ -359,7 +366,12 @@ body:not(.cutting) .cut-only, .reviewing .cut-only,
 .bin-art .strip-art { position:absolute; inset:0; display:flex }
 .bin-art img,.picture img { object-fit:cover; min-width:0; flex:1 }
 .cutting:not(:where(.reviewing)) small { display:block; margin:3px 0; font-size:11px; color:#afb0b8 }
-.bin-art small { position:absolute; bottom:0; right:3px; padding:1px 4px; background:#111b; color:white; border-radius:3px }
+.tiles .bin-art .bin-type {
+  position:absolute; bottom:4px; right:4px; display:flex; align-items:center; gap:4px;
+  padding:3px 4px; line-height:14px; font-variant-numeric:tabular-nums;
+  background:#101218cf; color:white; border-radius:4px;
+}
+.bin-type svg { display:block; width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:2; stroke-linejoin:round; stroke-linecap:round }
 .bin-art .bin-in-use {
   position:absolute; top:4px; left:4px; padding:1px 5px; border-radius:4px;
   background:var(--accent); color:#102c29; font:600 10px/15px "Microsoft YaHei",sans-serif;
@@ -412,16 +424,56 @@ body:not(.cutting) .cut-only, .reviewing .cut-only,
 .cutting .playhead { background:#fff }
 .cutting .timeline-head { height:38px }
 #cut-search { width:min(23vw,260px); padding:5px 8px; background:#151518; font-weight:400 }
+#cut-side-toggle { display:none }
 @media(max-width:1150px) {
   .cutting :is(.brand,#preview-info,.save-status) { display:none }
   .cutting .transport { padding:0 6px; gap:6px }
 }
 @media(max-width:940px) {
-  .cutting:not(.reviewing) .workspace { grid-template-areas:"viewer inspector" "sequence sequence" "bin bin"; grid-template-columns:minmax(0,1fr) 290px; grid-template-rows:380px 280px 300px }
-  .cutting .toolbar { overflow:auto }
-  #cut-library.tiles { grid-template-columns:repeat(auto-fill,minmax(135px,1fr)) }
+  .cutting .workspace-left { gap:4px }
+  .cutting:not(.reviewing) #cut-side-toggle {
+    display:inline-flex; flex:none; align-items:center; justify-content:center; height:32px;
+    border:1px solid #416862; color:var(--accent); background:#203436;
+    padding:0 8px; border-radius:7px; --glyph-gap:5px; font-weight:600;
+  }
+  .cutting #cut-side-toggle:is(:hover,:focus-visible,[aria-expanded=true]) {
+    background:#28514d; color:#bbfff2; border-color:#66b4a6;
+  }
+  .cutting #cut-side-toggle[aria-expanded=true] {visibility:hidden}
+  /* The two side panels share one column on smaller monitors. Stay above the timeline. */
+  .cutting:not(.reviewing) .workspace {
+    grid-template-areas:"viewer inspector" "sequence sequence"; grid-template-columns:minmax(0,1fr) 290px;
+    grid-template-rows:minmax(300px,1fr) var(--timeline-height,clamp(240px,36dvh,360px));
+  }
+  .cutting:has(#cut-side-toggle[aria-expanded=false]) .cut-side { display:none }
+  .cutting:not(.reviewing):has(#cut-side-toggle[aria-expanded=true]) .workspace {
+    grid-template-areas:"bin viewer" "sequence sequence"; grid-template-columns:290px minmax(0,1fr);
+  }
+}
+@media(690px < width <= 940px) {
+  .cutting:has(#cut-side-toggle[aria-expanded=true]) .cut-panel { display:none }
 }
 @media(max-width:690px) {
-  .cutting:not(.reviewing) .workspace { grid-template-areas:"viewer" "sequence" "inspector" "bin"; grid-template-columns:100%; grid-template-rows:330px 320px 420px 300px }
+  .cutting:not(.reviewing) .workspace {
+    grid-template-areas:"viewer" "sequence" "inspector"; grid-template-columns:100%;
+    grid-template-rows:clamp(288px,45dvh,370px) 320px 420px;
+  }
+  .cutting:not(.reviewing):has(#cut-side-toggle[aria-expanded=true]) .workspace {
+    grid-template-areas:"bin viewer" "sequence sequence" "inspector inspector";
+    grid-template-columns:260px minmax(0,1fr);
+  }
   .cutting .timeline-head { height:auto }
+}
+@media(max-width:620px) {
+  .cutting .workspace-left .history-actions button { width:27px }
+  .cutting:not(.reviewing) #cut-side-toggle {font-size:12px;padding:0 6px;--glyph-gap:4px;--glyph-size:14px}
+  .cutting:not(.reviewing):has(#cut-side-toggle[aria-expanded=true]) .workspace {
+    grid-template-areas:"bin" "sequence" "inspector"; grid-template-columns:100%;
+  }
+  .cutting:has(#cut-side-toggle[aria-expanded=true]):not(.reviewing) .viewer { grid-area:bin; visibility:hidden }
+  #cut-library.tiles { grid-template-columns:repeat(auto-fill,minmax(min(118px,100%),1fr)) }
+}
+@media(max-width:545px) {
+  .cutting #cut-side-toggle { position:absolute; left:var(--edge); bottom:6px }
+  .cutting .toolbar .workspace-actions { padding-inline-start:72px }
 }

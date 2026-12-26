@@ -14,6 +14,7 @@
 2. Agent 通过 MCP、CLI 或 API 负责执行、回读、验证，处理批量参数、重试和诊断。遵守授权与费用边界，保留用户选片、确认和纠错的主动权。
 3. 比较不同方案对查找、点击、理解、误操作和预览空间的影响。高频或必须随时可达的操作适合常驻，例如播放、撤销。只对选中片段有意义的微调可随选择出现。可可靠代办的内部参数可只提供 Agent 接口。若一个新按钮能省去反复翻菜单，就直接加。已有入口也可合并或精简，保留必要能力。
 4. 以用户完成任务是否更轻松验收，不设控件数量上限。运行相关无浏览器功能测试，覆盖执行、回读和失败处理。涉及 UI 时对比改动前后的典型操作路径，核对默认、选中和窄屏状态，交付时简述取舍及验证结果。
+5. 有上一级时，返回入口统一放在当前页或面板的左上角，标明目的地，窄屏保留箭头和无障碍名称。工作区首页以 MotionForge 主标开头，「项目库」只放在主标菜单里。项目库页通过项目卡片打开工程，不放「继续编辑」。返回时保留作品、编辑位置和草稿。关闭、取消和撤销各自保留原义。
 
 - 通用审阅默认调用 `wsmotion_review_create/update/status/results` 或 `python -m motionforge review`，优先复用模板，免读写网页。见 [WsReview](knowledge/guides/wsreview.md)。已有 WsMJ 选片流程保留原记录，成片用 Studio。
 
@@ -31,6 +32,7 @@
 
 - **逐镜决策**：新片先只读对照素材与目标动作，据此推荐制作方式。确认后、写脚本或提交生成前，按 [逐镜制作决策](knowledge/guides/shot-plan.md) 记录并运行 `shot-plan`。续作、改稿、补拍先 handoff，再复核受影响镜头。尊重 Agent 结合画面目标的判断，在免询额度内放心选用效果最好的手段；涉及真实表演、接触、遮挡、形变、光影、视差的缺失运动优先即梦整镜，已有合格运动素材与精确字标/包装留给 Motion（不误送生成）。**绝不为了替用户省积分或图写代码方便而选择效果更差的本地硬凑**，超额或未授权时直接停下问用户而非自行降级。验收检查动作与因果，出现明显人工感先重选方案。
 
+- **内置生图**：单张留在当前对话，2 张及以上默认用本仓库 [Codex CLI 并行生图](knowledge/guides/story-canvas.md#生图批次流程)，同一镜多版也按总张数计算。使用已登录的 ChatGPT 账号，每批自动选择支持图片的轻量思考模型和最低可用推理档。图像用当时最佳内置模型、最高可用画质，保留原图。用户明确指定线路时从其选择。Studio 已接管的批次只跟进，禁止重复提交。
 - **API 池授权**：调用即梦 CLI、Atlas Cloud 或池中其他服务之前，先读取 API 池，限用用户已开启且可用的配置。关闭时提示用户在设置中开启，不自行修改开关或绕行。
 
 - **本机应用授权**：Blender、Ableton Live 和 WsMJ 仅在用户于 Studio 设置中开启对应开关后才能调用。关闭时提示用户开启，不自行更改开关或绕行外部命令。
@@ -38,7 +40,7 @@
 - **剪辑开工与素材预读**：从素材目录选镜前按 [VIDEO-INDEX.md](VIDEO-INDEX.md#剪辑开工) 运行只读 `python scripts/video_index.py intake "<素材根目录>" --mode visual|dialogue|mixed`（建筑/航拍/混剪默认 `visual`，访谈/口播用 `dialogue` 并加 `--audio`，混合片用 `mixed` + `--sound-key`）。缺索引时把返回的 `handoff` 原文交给用户转发给 DSH 或轻量模型窗口；主剪窗口不自动全量看片、不自动派单。索引只写可复核视听事实，严禁写入审美、评分或选段决策。
 - **任务与接力**：一个视频任务只占一个项目标签，备选稿用 `python -m motionforge version "<ID>" --create "短版本名"` 在原项目内另存，共享素材不覆盖旧依赖。续作先跑 `python -m motionforge handoff "项目名称"`；首次制作复制 `tasks/_template/` 到 `tasks/<YYYYMMDD-HHMM-slug>/` 并登记台账。收工更新 `00-brief.md` 开头「当前接手状态」、`task.json` 的 `aliases` 和台账。
 - **新片制作前问答**：新片制作、衍生新片或「准备开始制作」时，先只读核对资料，再发一轮原生选择题确认底图处理、时长、画幅和配乐来源。视频默认同步生成音效、不生成音乐，不再单问音效；未收到用户实际答复前不得开工、上传或发起生成，确认结果写入 `02-work/intake.json`。完整题表与字段见 [production-workflow.md](knowledge/guides/production-workflow.md#2-制作前问答)。
-- **即梦与音画生成**：默认 **Seedance 2.6 Flash**（`seedance_2.6_flash`）+ **`720p`**；每批免询额度 **≤100 积分**，超限或报价不明整批暂停（禁拆单）；默认用原片，慢放、慢推不自动补帧。仅在目标速度下明显卡顿且常规调整无效时局部试补，按[补帧规则](knowledge/guides/production-workflow.md#即梦生成额度模型与补帧)对比验收，保留时间轴帧率。审稿/改稿/提交前先跑 `python -m motionforge dreamina-guides ad`（人物戏 `drama`、补拍 `pickup`）。提示词末行默认加「备注：仅生成音效，不生成音乐」（静音改「不生成音效，不生成音乐」）。确认生成配乐用 `python -m motionforge music`（Atlas Cloud Suno Chirp）。动态参考用 `inspire --dynamic --json`，不进浏览器点播。Blender 仅走原生模式（[BLENDER.md](BLENDER.md)）。
+- **即梦与音画生成**：默认 **Seedance 2.6 Flash**（`seedance_2.6_flash`）+ **`720p`**；每批免询额度 **≤100 积分**，超限或报价不明整批暂停（禁拆单）；默认用原片，慢放、慢推不自动补帧。仅在目标速度下明显卡顿且常规调整无效时局部试补，按[补帧规则](knowledge/guides/production-workflow.md#即梦生成额度模型与补帧)对比验收，保留时间轴帧率。审稿/改稿/提交前先跑 `python -m motionforge dreamina-guides ad`（人物戏 `drama`、补拍 `pickup`）。提示词末行默认加「备注：仅生成音效，不生成音乐」（静音改「不生成音效，不生成音乐」）。独立音频默认由 Agent 用 Sound 制作，详见下文。动态参考用 `inspire --dynamic --json`，不进浏览器点播。Blender 仅走原生模式（[BLENDER.md](BLENDER.md)）。
 - **默认交付与画布规范**：校验用 `validate` + `contact-sheet` + 启动 Studio 并确认 `/api/project`，直接交付 `http://127.0.0.1:8765/?project=<任务目录名>`；仅用户明确要求时才导 MP4/AE。多镜头与复杂组件必须标 `group` 分层路径。渲染画布默认最长边 **1920** 且两边偶数（`meta.designCanvas` 保留原坐标），原生默认 **25 fps**（包装/字幕沿用主片帧率）。
 
 ## 制作文件落盘
@@ -57,6 +59,8 @@
 ## 按需文档路由
 
 用户明确要求 MJ / Midjourney 时，统一使用内置 [WsMJ 插件](plugins/wsmj/README.md) 和其中的提示词技能。以 `python -m motionforge mj` 为入口，不再调用同级 WsMJ 或全局技能中的旧绝对路径。普通制片不依赖此插件。
+
+- **MJ 数量**：每张目标图默认对应 1 个任务、4 张候选。两张目标图同批提交 2 个任务，返回 8 张候选。每批最多 10 个任务、40 张候选，按实际需求提交，不凑满批次。超出上限按已授权的任务数分批，已收图和已受理的任务不重投。
 
 - **MJ 速度**：按 [WsMJ 速度规则](plugins/wsmj/README.md#速度与回执) 执行。默认 Fast 不写死 `--fast`。首次失败或编号查无任务立即核对 Fast 余额与创建状态。余额用尽且确认未创建时自动切 Relax 一次，当前批次余下未提交任务沿用 Relax。不要把失败回执里的 UUID 当作成功任务。
 - MJ 默认 Fast。额度耗尽未受理，或提交后按 ID、提示词、最近历史和队列复核两次（间隔≥90秒）均无任务，自动原素材原参数转 Relax 一次，记录两次提交并继续查原单，同批后续默认 Relax。匹配只跟踪收图。等待、查询失败、验证或权限拦截不重投。Relax 不重投，不买时长。用户指定速度优先，此切换规则优先于 WsMJ 文档。
@@ -94,6 +98,8 @@
 
 ## 专项流程路由
 
+- **广告片创作、镜头卡与按组提交**：按[广告片创作](knowledge/guides/ad.md)读取创意脚本、盘点素材、分组并回读。制卡参考与视频用图分开，用户选片。
+
 - **短剧模式、诊断、台词、导演与执行脚本、短剧提示词**：优先按 [短剧制作](knowledge/guides/drama.md) 选对应章节。普通人物戏仍用 dreamina-drama。
 
 - **参考视频 + PDF 复刻**：读 `knowledge/guides/复刻指导-全模态输入规范.md`，新片仍须先过制作前问答。
@@ -109,8 +115,10 @@
 
 ## 工作区 API 池
 
-- 确认生成 BGM 用 `python -m motionforge music <任务目录> --prompt "..."`（Atlas Cloud Suno Chirp，默认纯器乐，需人声加 `--vocal`；核对 `https://www.atlascloud.ai/docs/models/audio`）。
-- 已开启的 AI 服务会按勾选的分类（视频/图片/音频）和已选模型自动汇总进调用库 `catalog`（`wsmotion_api_settings_read` / `workspace settings`）。**图片默认使用 Agent 内置模型，仅在 Agent 内置模型不可用时才回退调用 `python -m motionforge image`（使用已授权 `image` 分类 API）**。
+- 即梦 CLI 由用户在「设置 → AI 服务 → 即梦 CLI」指定账号和浏览器。Agent 先查池，再用 `python -m motionforge dreamina <命令> …`（如 `model list --type video`），命令在前。创建或切换画布会用指定浏览器打开，已有画布用 `python -m motionforge dreamina open-canvas "<webUrl>"`。不得直接运行原 CLI、自选 profile、代登录、切号或通过设置接口改授权。账号未指定、身份不一致或外部工具无法确保使用指定账号时停止并告知用户。
+
+- **独立音频首选 Agent 自带 Sound**。配乐、音效、环境声、旁白和对白按 [音频制作](knowledge/guides/production-workflow.md#配乐动态参考与逐画板底图) 执行，遵循 `audiogen:generate-audio`。确认生成配乐后，`python -m motionforge music <任务目录> --prompt "..."` 默认仅准备 Sound 请求，Agent 接手生成和验收。只有用户明确指定具体第三方音乐模型时才使用该模型，不自动切换。
+- 已开启的 AI 服务会按勾选的分类（视频/图片/音频）和已选模型自动汇总进调用库 `catalog`（`wsmotion_api_settings_read` / `workspace settings`）。图片遵循上方内置生图规则。内置批次不自动转付费服务。另有明确授权的 API 生图请求才使用 `python -m motionforge image`。
 - `wsmotion_api_settings_read` 查看 API 池，每次调用前确认对应配置的 enabled 和 available 均为 true。关闭时请用户在设置中开启，不自行授权或绕行。更新工具支持 save、test、delete，测试仅限已开启的服务。需要手填 Key 时引导打开 `<Studio URL>/settings`。
 
 ## 禁区

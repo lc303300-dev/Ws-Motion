@@ -1,0 +1,22 @@
+/* Keep disabled labels legible. Fading a bright button also fades its dark text. */
+button:disabled { opacity:.8; cursor:not-allowed }
+button:is(.primary,.accent,[data-use],#review-paste,#review-send):disabled:not(.screen-use) {
+  background:#29363e; color:#a4b8c3; border-color:#394852; opacity:1;
+}
+/* Stroke icons stay independent of editable text, counter updates and flex layout. */
+:where(button,a,summary)[data-icon]::before {
+  content:""; display:inline-block; flex:none; width:var(--glyph-size,16px); height:var(--glyph-size,16px);
+  background:currentColor; mask:var(--glyph) center/contain no-repeat;
+  vertical-align:-.2em; margin-inline-end:var(--glyph-gap,6px); pointer-events:none;
+}
+:where(button,a)[data-icon][data-icon-only] {
+  font-size:0!important; letter-spacing:0!important; line-height:0; --glyph-gap:0;
+  text-indent:0; align-items:center; justify-content:center;
+}
+:where(button,a)[data-icon][data-icon-only]::before {vertical-align:middle}
+:where(button,a,summary)[data-icon]:focus-visible {outline:2px solid var(--accent,#71e2d0); outline-offset:2px}
+@media (prefers-reduced-motion:no-preference) {
+  :where(button,a,summary)[data-icon] {transition:color .13s ease,background-color .13s ease,border-color .13s ease,box-shadow .13s ease}
+  :where(button,a,summary)[data-icon]::before {transition:transform .13s ease}
+  :where(button:enabled,a,summary)[data-icon]:active::before {transform:scale(.9)}
+}

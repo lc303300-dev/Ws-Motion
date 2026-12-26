@@ -12,6 +12,7 @@ from uuid import uuid4
 from motionforge.schema import Project
 from .cut_edits import COMMANDS, TRACKS, compile_edits, select, summarize
 from .cut_retime import PRESETS, number, snap
+from . import motion_edits
 
 COMPACT_ITEM_FIELDS = (
     "type", "group", "name", "text", "assetId", "enabled", "comment",
@@ -21,6 +22,16 @@ DEFAULT_INSPECT_CAP = 12
 LIST_ACTIONS = {"evidence", "bin", "sources", "exports", "versions", "review", "luts"}
 
 ACTIONS = {
+    "story": "key full limit offset ifFingerprint",
+    "drama": "episode stage full limit offset ifFingerprint",
+    "ad": "episode stage full limit offset ifFingerprint",
+    "storyInbox": "key mode full limit offset",
+    "storyFiles": "files revision fingerprint dryRun key job",
+    "storyGenerate": "episode cards note revision fingerprint dryRun requestId previewId permission",
+    "storyDraw": "key mode limit offset quotedCredits",
+    "motion": "target paths times start end limit offset",
+    "motionCheck": "target start end edits audio",
+    "rhythm": "target start end",
     "context": "since limit offset", "extend": "frames sessionId", "apply": "edits revision fingerprint",
     "inspect": "target full summary fields limit offset ifFingerprint", "document": "", "sources": "", "source": "source at", "evidence": "", "luts": "file",
     "import": "revision fingerprint file start",
@@ -71,6 +82,40 @@ def dry_run_preview(updated, edits, changed, *, full=False):
         keep = list(extra_fields if only_set else set(COMPACT_ITEM_FIELDS) | extra_fields)
         proposed = [_project_row(r, fields=keep) for r in rows[:DEFAULT_INSPECT_CAP]]
     preview = {"proposed": proposed}
+    if any(e["op"].startswith("story") for e in edits):
+        from .story import board
+        shots = board(updated)
+        preview["storyCount"] = len(shots)
+        targets = {e.get("shot") or e.get("id") for e in edits if e["op"].startswith("story")}
+        targets.update(job["shot"] for e in edits if e["op"]=="storyBatch" for job in e["jobs"])
+        tasks = {e["taskId"] for e in edits if e["op"] == "storyResult"}
+        episodes = {e["episode"].strip() for e in edits if e["op"].startswith("story") and e.get("episode")}
+        if episodes:
+            from .story_episode import index
+            preview["drama"] = [row for row in index(updated) if row["name"] in episodes]
+        relevant = [s for s in shots if s["id"] in targets or s["episode"] in episodes or
+                    any(t["taskId"] in tasks for t in s["takes"]+s["resources"])]
+        preview["story"] = [dict(id=s["id"], selected=s["selected"], takes=len(s["takes"]),
+                                 resources=len(s["resources"]), layerId=s["layerId"])
+                            for s in (relevant or shots)[:DEFAULT_INSPECT_CAP]]
+    reports = {}
+    for e in edits:
+        if e.get("op") not in motion_edits.COMMANDS:
+            continue
+        target = e["target"]
+        if isinstance(target, dict):
+            ids = {r["key"] for r in select(updated, target)}
+        else:
+            ids = {target} if isinstance(target, str) else set(target)
+        for row in rows[:DEFAULT_INSPECT_CAP]:
+            pair = (row["key"], e["path"])
+            if row["key"] in ids and pair not in reports and len(reports) < 24:
+                try:
+                    reports[pair] = motion_edits.report(row, e["path"], updated["meta"]["fps"], {})
+                except (ValueError, IndexError, KeyError, ArithmeticError) as err:
+                    reports[pair] = dict(key=row["key"], path=e["path"], warning=str(err))
+    if reports:
+        preview["motion"] = list(reports.values())
     if len(rows) > len(proposed):
         preview["omittedProposed"] = len(rows) - len(proposed)
     if any(isinstance(e, dict) and e.get("op") == "setMeta" for e in edits):
@@ -79,7 +124,17 @@ def dry_run_preview(updated, edits, changed, *, full=False):
 
 
 def describe():
+    from . import story
     return {"actions": ACTIONS, "commands": COMMANDS, "tracks": TRACKS, "presets": PRESETS, "view": VIEW,
+            **story.HELP,
+            "drama": "List episode status or use episode and stage with full:true to read one script page, materials or storyboard. See storyDraft, storyCard, storyPublish.",
+            "ad": "Read advertising spots. Pass episode=spot name and full:true. Stages: brief, execution (ordered rows), prompts, materials (scriptHash, active cards and reference warnings), groups (timing, actual refs and stale prompts). See knowledge/guides/ad.md. Edit with storyAd, storyDraft (brief), storyCardPlan, storyCard, storyPublish.",
+            "story": "Read shots in plot order. Optional key = shot ID, full:true includes prompts and refs. URL opens the board.",
+            "storyInbox": "Production desk. mode jobs (default), selections, dreamina (local receipts), audio, images, videos, deliveries. Optional key for taskId, submitId, assetId or exact export filename (hash-checked). Prompts and detailed tracks only with full:true.",
+            "storyGenerate": "Studio CLI batch for 2–128 existing card IDs. Only on explicit user request. Pass episode, cards, revision, fingerprint and optional note. Preview first. For dryRun:false echo requestId and previewId, permission=codex-cli-builtin-images. Check receipt with storyDraw, never resubmit.",
+            "storyDraw": "Read one authorized card queue by key=receipt ID. queue gives ordered inputs, prompts and task IDs. mode manifest writes the WsMedia input only for explicit paid receipts with verified quotedCredits. No submission.",
+            "storyFiles": "Attach files:[{taskId,file}] for registered jobs in one transaction. For drama cards pass key=receipt id. A paid card receipt can use job=WsMedia job_key instead of files to collect completed slots. Requires revision and fingerprint. Defaults to dryRun:true.",
+            **motion_edits.HELP,
             "context": "Offline checkpoint. Pass previous cursor as since to get changes or unchanged.",
             "extend": "Commit once. Read one paused selection, dry-run positive frames, verify, extend and refresh.",
             "apply": "Commit edits once after validation and internal dry-run. Requires current revision and fingerprint.",
@@ -89,7 +144,7 @@ def describe():
             "target": "layer:id, audio:id, fx:id, list of keys, or {track,at,before,after,search,group,type,range:[start,end]}. Times in seconds.",
             "inspect": "Use summary:true for group/track outline, fields:[...] for selective keys, limit/offset for paging; bare inspect returns counts. Use limit/offset for rows, details:true for expanded metadata.",
             "preview": "mode main, grade, auto, exact, live or render. live/render accept count up to 120.",
-            "set": "Recursive values object, e.g. grade, finishMix, transform, gainDb, text, enabled, settings, amount.",
+            "set": "Recursive values object. Arrays replace wholesale. Use keyframe for local k changes.",
             "example": {"action": "edit", "revision": 0, "dryRun": True,
                         "edits": [{"op": "speed", "target": "layer:story17", "rate": 2}]}}
 
@@ -104,7 +159,10 @@ def help_for(topic=None):
         from .mcp_server import TOOLS
         return TOOLS[0]["inputSchema"]["properties"]["request"]
     if topic in COMMANDS:
-        return {"op": topic, "fields": COMMANDS[topic]}
+        result = {"op": topic, "fields": COMMANDS[topic]}
+        if topic in motion_edits.HELP or topic == "set" or topic.startswith("story"):
+            result["usage"] = describe()[topic]
+        return result
     if topic not in ACTIONS:
         raise ValueError("未知 topic，请先 describe")
     result = {"action": topic, "fields": ACTIONS[topic]}
@@ -181,6 +239,8 @@ class Studio:
         upload = isinstance(data, bytes) or hasattr(data, "read")
         body = data if upload or data is None else json.dumps(data, allow_nan=False).encode("utf-8")
         headers = {"Content-Type": "application/octet-stream" if upload else "application/json"}
+        if route == "agent/story-images":
+            headers["X-WsMotion-Agent"] = "storyGenerate"
         conn = HTTPConnection("127.0.0.1", self.port, timeout=240)
         try:
             conn.request("GET" if body is None else "POST", url, body, headers)
@@ -340,6 +400,116 @@ class Studio:
             return {k: sheet[k] for k in ("projectId", "revision", "fingerprint")} | {"id": change["id"], "note": note}
         if action == "document":
             return {**base, "spec": doc, "path": s["path"], "fontWarnings": s["fontWarnings"]}
+        if action in ("drama","ad"):
+            from .story_episode import detail, index, preview
+            name, stage = request.get("episode"), request.get("stage")
+            params = dict(mode="story", project=self.key, production=action)
+            episodes = [r for r in index(doc) if r.get("production", "drama") == action]
+            extra = {}
+            if name:
+                params["episode"] = name
+                episodes = [row for row in episodes if row["name"]==name]
+                if not episodes:
+                    raise ValueError("没有找到这支广告片" if action=="ad" else "没有找到这集")
+                if stage:
+                    params["stage"] = stage
+                if request.get("full"):
+                    if stage == "groups":
+                        extra["plan"] = preview(detail(doc, name, include_disabled=True))
+                    else:
+                        extra["episode"] = detail(doc,name,stage)
+                        if action == "ad" and stage == "materials":
+                            from .story_ad import material_checks
+                            extra["episode"].update(material_checks(doc, name))
+            offset, limit = page_bounds(request)
+            return {**base, "total":len(episodes), "episodes":episodes[offset:offset+(limit or DEFAULT_INSPECT_CAP)],
+                    "url":f"http://127.0.0.1:{self.port}/?"+urlencode(params), **extra}
+        if action == "storyGenerate":
+            payload = {k: v for k, v in request.items() if k not in ("action", "details")}
+            answer = self.call("agent/story-images", payload, project=s["projectId"])
+            ad = any(ep["name"]==request["episode"] and ep.get("ad") for ep in doc.get("drama", []))
+            params = dict(mode="story", project=self.key, production="ad" if ad else "drama",
+                          episode=request["episode"], stage="brief" if ad else "novel", folder=answer["folder"])
+            return {**base, **answer, "url":f"http://127.0.0.1:{self.port}/?"+urlencode(params)}
+        if action == "storyDraw":
+            from .story_draw import batches
+            sheet = self.call("review", project=self.key)
+            return {**base, **batches(doc, self.path.parent, sheet, self.key, request)}
+        if action == "storyInbox":
+            from .story import board
+            mode = request.get("mode","jobs")
+            rows = []
+            if mode=="jobs":
+                for shot in board(doc):
+                    rows.extend(dict(t, shot=shot["id"], title=shot["title"])
+                                for t in shot["takes"]+shot["resources"] if t.get("taskId"))
+            elif mode=="selections":
+                for shot in board(doc):
+                    rows.extend(dict(t, shot=shot["id"], title=shot["title"],
+                                     choice="selected" if t["id"]==shot["selected"] else "backup")
+                                for t in shot["takes"] if t["id"]==shot["selected"] or t["backup"])
+            elif mode=="deliveries":
+                rows=self.call("story/deliveries",project=s["projectId"],key=request.get("key",""))["items"]
+            elif mode in ("dreamina","audio","images","videos"):
+                catalog = self.call("story/library",project=s["projectId"])
+                if mode=="dreamina":
+                    rows = catalog["history"]
+                else:
+                    kind = {"audio":"audio","images":"image","videos":"video"}[mode]
+                    rows = [v for v in catalog["assets"] if v["kind"]==kind]
+            else:
+                raise ValueError("mode: jobs, selections, dreamina, audio, images, videos, deliveries")
+            if request.get("key") and mode!="deliveries":
+                lookup = ("key","taskId") if mode=="dreamina" else ("taskId","submitId","assetId")
+                rows = [r for r in rows if any(r.get(k)==request["key"] for k in lookup)]
+            offset, limit = page_bounds(request)
+            page = rows[offset:offset+(limit or DEFAULT_INSPECT_CAP)]
+            if mode=="deliveries" and not request.get("full"):
+                page=[{k:v for k,v in r.items() if k not in ("tracks","clips","mtime")} for r in page]
+            elif not request.get("full"):
+                fields = ("shot","title","id","choice","taskId","submitId","originProject","label","provider","batch","purpose","status","assetId","duration")
+                page = [{k:r[k] for k in fields if r.get(k)} for r in page]
+            params = dict(mode="story",project=self.key,production=mode if mode!="jobs" else "overview")
+            if mode=="dreamina" and request.get("key") and len(rows)==1:
+                params["source"]=rows[0]["key"]
+            return {**base, "mode":mode,"total":len(rows),"items":page,
+                    "url":f"http://127.0.0.1:{self.port}/?"+urlencode(params)}
+        if action == "story":
+            from .story import board, find
+            shots = board(doc)
+            params = {"mode": "story", "project": self.key}
+            if "key" in request:
+                params["shot"] = request["key"]
+                shots = [find(shots, request["key"])]
+            offset, limit = page_bounds(request)
+            page = shots[offset:offset + (limit or DEFAULT_INSPECT_CAP)]
+            if not request.get("full"):
+                page = [dict(id=row["id"], title=row["title"], layerId=row["layerId"], selected=row["selected"],
+                             current=(row["clip"] or {}).get("assetId"),
+                             takes=[{k: t[k] for k in ("id","status","assetId","taskId","submitId","purpose","provider","batch","backup") if t.get(k)}
+                                    for t in row["takes"]+row["resources"]]) for row in page]
+            return {**base, "total":len(shots), "shots":page,
+                    "url":f"http://127.0.0.1:{self.port}/?"+urlencode(params)}
+        if action == "rhythm":
+            from .rhythm import analyze
+            return {**base, **analyze(doc, self.path.parent, request)}
+        if action == "motionCheck":
+            from .motion_check import analyze
+            if "edits" in request:
+                doc, _, changed, _ = compile_edits(doc, request["edits"], root=self.path.parent)
+                base.update(dryRun=True, changed=changed)
+            return {**base, **analyze(doc, self.path.parent, request)}
+        if action == "motion":
+            paths = request.get("paths", ["transform.x", "transform.y"])
+            if not request.get("target") or not isinstance(paths, list) or not 1 <= len(paths) <= 8:
+                raise ValueError("指定 target 和 1–8 个属性路径 paths")
+            selected = select(doc, request["target"])
+            offset, limit = page_bounds(request)
+            limit = min(limit or DEFAULT_INSPECT_CAP, 24)
+            return {**base, "fps": doc["meta"]["fps"], "totalLayers": len(selected),
+                    "limit": limit, "offset": offset, "motion": [
+                        motion_edits.report(r, path, doc["meta"]["fps"], request)
+                        for r in selected[offset:offset+limit] for path in paths]}
         if action == "inspect":
             selected = select(doc, request.get("target"))
             if request.get("summary"):
@@ -411,6 +581,41 @@ class Studio:
                 or request.get("fingerprint", s["fingerprint"]) != s["fingerprint"]):
             raise ValueError("需传入最新 revision，请先 inspect 核对工程再提交")
         payload = {"revision": s["revision"]}
+        if action=="storyFiles":
+            from .story_library import prepare,copy_results
+            from .review import fingerprint
+            if not request.get("fingerprint") or type(request.get("dryRun",True)) is not bool:
+                raise ValueError("需要最新 fingerprint 和布尔 dryRun")
+            materials=None
+            if request.get("key"):
+                from .story_materials import receipt
+                materials=receipt(self.call("review",project=self.key),self.key,request["key"])
+                if (materials.get("drawing") or {}).get("route") == "codex" and not materials["closed"]:
+                    raise ValueError("Studio 正在逐张回填，请勿重复提交。")
+            if "job" in request:
+                from .story_draw import collect
+                if "files" in request:
+                    raise ValueError("批次号与手动文件清单只能选一种")
+                files, info = collect(doc,self.path.parent,materials,request.get("key"),request["job"])
+                base.update(info)
+                if not files:
+                    return {**base,"dryRun":request.get("dryRun",True),"results":[]}
+            else:
+                files = request.get("files")
+            updated,ops,copies,results=prepare(doc,self.path.parent,files,materials=materials)
+            if materials:
+                results=[dict(card=e["card"]["id"],taskId=f["taskId"],
+                              assetId=next(c["assetId"] for c in e["card"]["candidates"] if c["taskId"]==f["taskId"]))
+                         for e,f in zip(results,files,strict=True)]
+            trial=request.get("dryRun",True)
+            if not trial:
+                copy_results(copies)
+                if ops:
+                    answer=self.call("spec/patch",{**payload,"fingerprint":s["fingerprint"],"operations":ops})
+                    if answer["fingerprint"]!=fingerprint(updated):
+                        raise ValueError("提交后工程有更新，请回读任务状态")
+                    base.update({k:answer[k] for k in ("revision","fingerprint","canUndo","canRedo")})
+            return {**base,"dryRun":trial,"results":results}
         if action == "saveVersion":
             return self.call("versions", {**payload, "name": request["name"], "fingerprint": s["fingerprint"]})
         context = None
@@ -458,7 +663,7 @@ class Studio:
                 available = {r["id"]: dict(type="video", src=r["src"], fps=r["fps"], duration=r["duration"])
                              for r in self.call("source-bin")["items"]
                              if r.get("src") and r["kind"] == "video" and not r.get("unavailable")}
-            updated, ops, changed, deleted = compile_edits(doc, edits, bin_assets=available)
+            updated, ops, changed, deleted = compile_edits(doc, edits, bin_assets=available, root=self.path.parent)
             checked = Project.model_validate(updated)
             for key, asset in checked.assets.items():
                 if updated["assets"][key] != doc.get("assets", {}).get(key):

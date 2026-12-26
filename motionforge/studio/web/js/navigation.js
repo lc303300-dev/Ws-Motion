@@ -1,11 +1,11 @@
-// Shared top-level navigation. The embedded grade panel owns its close action.
+import "./actions.js";
+import {editorContext} from "./workspace-back.js";
+// The embedded grade panel uses the enclosing workspace's return control.
 const header = document.querySelector("body > header");
 const params = new URLSearchParams(location.search);
 const page = location.pathname;
-const context = new URLSearchParams();
-for (const key of ["project","mode","t","view","zoom"]) {
-  if (params.has(key)) context.set(key,params.get(key));
-}
+const context = editorContext(params);
+const workspaceName=context.get("mode")==="story"?"剧情":context.get("mode")==="cut"?"剪辑":"Motion";
 function href(path) {
   return path + (context.size ? "?" + context : "");
 }
@@ -30,8 +30,10 @@ function buildNavigation() {
   document.body.append(menu);
   (workspace || header).prepend(trigger);
   if (anchor) {
-    trigger.after(anchor);
+    trigger.before(anchor);
     anchor.className = "studio-return";
+    anchor.dataset.icon = "back";
+    if(page==="/3d")anchor.href=href("/");
   }
 
   const icons = {
@@ -55,10 +57,10 @@ function buildNavigation() {
     menu.append(line);
     return item;
   }
-  if (workspace) row("library-link","返回项目库","home","/projects");
+  if (workspace) row("library-link","项目库","home","/projects");
   else if (page !== "/") row("nav-library","项目库","home","/projects");
   if (page !== "/" && page !== "/projects" && context.has("project")) {
-    row("nav-editor",context.get("mode")==="cut" ? "剪辑" : "Motion","edit","/");
+    row("nav-editor",workspaceName,"edit","/");
   }
   if (menu.childElementCount) menu.append(document.createElement("hr"));
   row("reference-link","动态参考","reference","/references");
@@ -104,13 +106,17 @@ function buildNavigation() {
     if (menu.matches(":popover-open") && !menu.contains(e.target) && !trigger.contains(e.target)) menu.hidePopover();
   });
 
+  if(!anchor)return;
+  const labels={"/projects":"项目库","/settings":"设置","/references":"动态参考","/export":"导出","/3d":"三维工作室","/grade":"调色台"};
+  let destination=context.has("project")?workspaceName:"工作区";
   if (["/settings","/references","/export"].includes(page)) {
     const previous = document.referrer ? new URL(document.referrer) : null;
     const internal = previous?.origin === location.origin &&
-      ["/","/projects","/export","/settings","/references","/grade","/3d"].includes(previous.pathname) &&
+      (previous.pathname==="/" || Object.hasOwn(labels,previous.pathname)) &&
       previous.pathname !== page;
     anchor.href = internal && previous.pathname !== "/" ? previous.href :
       href(context.has("project") || page === "/export" ? "/" : "/projects");
+    destination=labels[anchor.pathname]||destination;
     if (internal && history.length > 1) {
       anchor.addEventListener("click", e => {
         if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
@@ -119,5 +125,7 @@ function buildNavigation() {
       });
     }
   }
+  anchor.title="返回"+destination;
+  anchor.setAttribute("aria-label",anchor.title);
 }
 if (parent === window || !params.has("embedded")) buildNavigation();

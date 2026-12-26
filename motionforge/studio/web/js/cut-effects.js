@@ -1,3 +1,5 @@
+import {action as styleAction} from "./actions.js";
+import {workspaceBack} from "./workspace-back.js";
 import { curveEditor } from "./cut-curves.js?v=1";
 import { draftGrade } from "./cut-color.js?v=2";
 import { openLooks } from "./looks.js?v=2";
@@ -5,9 +7,9 @@ import { gradeMonitor } from "./cut-monitor.js?v=4";
 import { compareDivider } from "./compare-divider.js";
 import { liveFeed } from "./cut-live.js";
 import { playbackSurface } from "./cut-playback.js";
-import { cutTools } from "./cut-tools.js?v=6";
+import { cutTools } from "./cut-tools.js?v=7";
 import { dragBounds } from "./cut-bounds.js";
-import { sourcePlacement } from "./cut-place.js?v=7";
+import { sourcePlacement } from "./cut-place.js?v=9";
 import { speedPanel } from "./cut-speed.js?v=2";
 import { speedPoints } from "./cut-retime.js";
 import { view, choice } from "./cut-view.js";
@@ -63,8 +65,11 @@ export function effectDesk(api,commit,pause,redraw,jump,skim) {
   const panel=$("fx-controls"), globalPanel=$("global-controls"), mode=$("fx-mode");
   const bin=document.querySelector(".cut-bin"), tabs=document.querySelectorAll(".effect-tabs button");
   const side=bin.closest(".cut-side"), inspector=panel.closest(".cut-panel");
+  const compact=matchMedia("(max-width:940px)"), sideButton=$("cut-side-toggle");
+  const sideOpen=()=>sideButton.getAttribute("aria-expanded")==="true";
   function emptyPanels(leftEmpty,rightEmpty) {
-    side.classList.toggle("cut-empty",leftEmpty);
+    // Clearing the timeline selection shouldn't hide the library the user just opened.
+    side.classList.toggle("cut-empty",leftEmpty&&!sideOpen());
     inspector.classList.toggle("cut-empty",rightEmpty);
   }
   const status=$("fx-status"), overlay=$("fx-frame"), wipe=$("fx-wipe");
@@ -122,20 +127,55 @@ export function effectDesk(api,commit,pause,redraw,jump,skim) {
     }catch(e){message(e.message);}
   }
   function syncPlan(){
-    plan.hidden=!linked||playing()||!normal();
+    const hidden=!linked||playing()||!normal();
+    if(plan.hidden!==hidden){
+      plan.hidden=hidden;
+      updateBack();
+    }
     if(!plan.hidden)plan.contentWindow.postMessage({type:"grade-position",time},location.origin);
     return !plan.hidden;
   }
   addEventListener("message",e=>{
     if(e.origin!==location.origin||e.source!==plan.contentWindow||!linked)return;
     if(e.data?.type==="grade-ready")syncPlan();
-    if(e.data?.type==="grade-close"){linked=false;schedule();}
     if(e.data?.type==="grade-seek"&&!plan.hidden&&Number.isFinite(e.data.time)&&e.data.time!==time)
       jump(e.data.time);
   });
   const initialTab=kinds.includes(view.tab)?view.tab:monitor.enabled?"grade":"shot";
   let left=globalTabs.includes(initialTab)?initialTab:"media", focused=initialTab;
   tab=globalTabs.includes(initialTab)?"shot":initialTab;
+  function closeSide(){
+    showSide(false);
+    sideButton.focus({preventScroll:true});
+  }
+  function updateBack(){
+    if(!plan.hidden)workspaceBack("片段调色",()=>{linked=false;schedule();});
+    else if(sideOpen())workspaceBack("剪辑",closeSide);
+    else workspaceBack();
+  }
+  function showSide(open){
+    open=compact.matches&&open;
+    if(compact.matches)focused=open&&tab!=="grade"?left:tab;
+    sideButton.setAttribute("aria-expanded",String(open));
+    updateBack();
+    if(open&&window.scrollY)window.scrollTo(0,0);
+  }
+  sideButton.onclick=()=>{
+    showSide(!sideOpen());
+    if(sideOpen()&&p&&side.classList.contains("cut-empty")){
+      side.classList.remove("cut-empty");
+      draw();
+    }
+  };
+  compact.addEventListener("change",()=>showSide(side.contains(document.activeElement)));
+  showSide(globalTabs.includes(initialTab));
+  window.addEventListener("keydown",event=>{
+    if(event.key!=="Escape"||!sideOpen()||event.isComposing||event.defaultPrevented||
+        document.body.classList.contains("reviewing")||document.querySelector("dialog[open],:popover-open"))return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    closeSide();
+  },true);
   if(monitor.enabled!==(tab==="grade"))monitor.toggle(tab==="grade");
   const currentFx=()=>tab==="grade"||left==="media"?null:
     list().find(x=>x.id===selected && x.kind===left) || fxAt(left);
@@ -318,7 +358,7 @@ export function effectDesk(api,commit,pause,redraw,jump,skim) {
     feed.stop();hide();paintCache();schedule();
   });
   function button(title,action,disabled=false) {
-    const b=el("button",title); b.onclick=action; b.disabled=disabled; return b;
+    const b=el("button",title); b.onclick=action; b.disabled=disabled; return styleAction(b,title);
   }
   const expanded=new Set();
   function controls(panel) {
@@ -609,6 +649,7 @@ export function effectDesk(api,commit,pause,redraw,jump,skim) {
       left=kind;selected=id;
       if(tab==="grade")tab="shot";
     } else tab=kind;
+    if(compact.matches)showSide(global);
     const grading=tab==="grade";
     if(grading!==monitor.enabled) {
       pause();linked=false;resetDraft();
@@ -814,6 +855,7 @@ export function effectDesk(api,commit,pause,redraw,jump,skim) {
   timeline.addEventListener("pointerup",finish);
   timeline.addEventListener("pointercancel",finish);
   timeline.addEventListener("click",e=>{
+    if(sideOpen()&&e.target.closest(".picture .cut-block,.sound .cut-block,.music .cut-block"))showSide(false);
     if(e.target.closest(".sound .cut-block,.music .cut-block"))choose("sound");
     else if(e.target.closest(".picture .cut-block")) {
       // Stills and solid cards can be inspected even without an editable timeline key.

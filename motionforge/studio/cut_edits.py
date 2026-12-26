@@ -5,8 +5,11 @@ from uuid import uuid4
 from motionforge.schema import Project
 from .cut_retime import crop_speed, mean, number, read_speed, snap, speed, timed
 from .state import apply_patch
+from . import motion_edits, story
 
 COMMANDS = {
+    **story.COMMANDS,
+    **motion_edits.COMMANDS,
     "set": "target values", "copyGrade": "target from", "split": "target at id", "left": "target at", "right": "target at",
     "delete": "target", "trim": "target start end", "move": "target start", "shift": "target delta",
     "roll": "target at", "reorder": "target to", "pack": "",
@@ -153,6 +156,8 @@ def shift_keys(value, delta):
         for v in value:
             shift_keys(v, delta)
     if isinstance(value, dict):
+        if value.get("recipe") and "k" in value and motion_edits.shift_recipe(value, delta):
+            return
         for k, v in value.items():
             if k == "k" and isinstance(v, list):
                 for key in v:
@@ -393,12 +398,32 @@ def change(doc, e):
     return doc
 
 
-def compile_edits(original, edits, *, bin_assets=None):
+def compile_edits(original, edits, *, bin_assets=None, root=None):
     if not isinstance(edits, list) or not 1 <= len(edits) <= 128:
         raise ValueError("需要 1–128 个剪辑操作")
     doc = deepcopy(original)
+    sample_budget = 100000
     for n, edit in enumerate(edits):
         try:
+            if edit.get("op") in story.COMMANDS:
+                story.apply(doc, edit)
+                continue
+            if edit.get("op") in motion_edits.COMMANDS:
+                if edit.keys()-{"op", *COMMANDS[edit["op"]].split()} or not edit.get("target"):
+                    raise ValueError(f"需要明确目标，允许字段 {COMMANDS[edit['op']]}")
+                ref = edit.get("reference")
+                snapshot = None
+                if ref is not None:
+                    if not isinstance(ref, dict) or not isinstance(ref.get("target"), str):
+                        raise ValueError("reference 需要单个图层稳定 ID 和 path")
+                    if ref["target"].startswith("audio:"):
+                        from .rhythm import analyze
+                        snapshot = analyze(doc, root, ref, snapshot=True)
+                    else:
+                        snapshot = motion_edits.snapshot(select(doc, ref["target"])[0], ref)
+                sample_budget = motion_edits.apply_motion(
+                    select(doc, edit["target"]), edit, doc["meta"]["fps"], sample_budget, snapshot)
+                continue
             if bin_assets and edit.get("op") in ("replace", "append", "insert"):
                 key = edit.get("asset")
                 if key in bin_assets and key not in doc.get("assets", {}):

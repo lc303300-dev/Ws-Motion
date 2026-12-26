@@ -1,17 +1,15 @@
 import { shotAxis } from "./grade-axis.js";
+import { editorContext } from "./workspace-back.js";
 const $ = id => document.getElementById(id);
 let axis;
 const query = new URLSearchParams(location.search), project = query.get("project");
 const qs = new URLSearchParams({project});
+const origin = editorContext(query);
 const embedded=parent!==window && query.has("embedded");
 let receiving=false;
 if(embedded){
   document.body.classList.add("embedded");
-  $("back").textContent="‹ 返回片段调色";
-  $("back").onclick=e=>{
-    e.preventDefault();
-    parent.postMessage({type:"grade-close"},location.origin);
-  };
+  $("back").hidden=true;
   addEventListener("message",e=>{
     if(e.origin!==location.origin||e.source!==parent||!data||e.data?.type!=="grade-position")return;
     const t=e.data.time;
@@ -21,7 +19,12 @@ if(embedded){
     try{selectShot(i,t,180);}finally{receiving=false;}
   });
 }
-const editor = (id, t) => "/?" + new URLSearchParams({project:id, t, view:"view-cut"});
+function editor(id,t){
+  const target = id===project ? new URLSearchParams(origin) : new URLSearchParams({project:id});
+  target.set("t",t);
+  if(!target.has("view"))target.set("view","view-cut");
+  return "/?"+target;
+}
 const names = {detail:"材质细节", light:"局部明暗", color:"色彩变化", skin:"皮肤纹理保护", skinTone:"皮肤明暗保护", highlights:"高光保护", shadows:"暗部保护"};
 const descriptions = {
   detail:"保留神经渲染带来的细微纹理变化", light:"保留神经渲染带来的大范围明暗变化",
@@ -85,7 +88,10 @@ function requestPreview(delay=120) {
   axis?.sync($("shots").selectedIndex,Math.round(t*25));
   $("tc").textContent=tc(Math.round(t*25));
   $("back").href=editor(project,t);
-  if(!embedded)history.replaceState(null,"","/grade?"+qs+"&t="+t);
+  if(!embedded){
+    origin.set("t",t);
+    history.replaceState(null,"","/grade?"+origin);
+  }
   else if(!receiving)parent.postMessage({type:"grade-seek",time:t},location.origin);
   $("loading").hidden=false;
   $("loading").textContent="正在取帧";

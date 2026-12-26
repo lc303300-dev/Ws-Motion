@@ -5,10 +5,11 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>设置 · MotionForge</title>
   <link rel="stylesheet" href="/static/style.css?v=2">
-  <link rel="stylesheet" href="/static/settings.css?v=6">
-  <link rel="stylesheet" href="/static/navigation.css?v=1">
-  <script type="module" src="/static/js/navigation.js?v=1"></script>
-  <script type="module" src="/static/js/settings.js?v=11"></script>
+  <link rel="stylesheet" href="/static/settings.css?v=10">
+  <link rel="stylesheet" href="/static/navigation.css?v=5">
+  <link rel="stylesheet" href="/static/actions.css?v=1">
+  <script type="module" src="/static/js/navigation.js?v=5"></script>
+  <script type="module" src="/static/js/settings.js?v=15"></script>
 </head>
 <body>
   <header class="toolbar">
@@ -21,7 +22,7 @@
     <section class="settings-panel" aria-labelledby="apps-heading">
       <div class="settings-heading">
         <h2 id="apps-heading">本机应用</h2>
-        <button id="check-apps" type="button">重新检测</button>
+        <button id="check-apps" type="button" data-icon="sync">重新检测</button>
       </div>
       <p class="minor">开启后允许 Agent 调用。关闭后阻止新调用，已运行的应用和任务会保留。</p>
       <div class="provider-row" id="blender" role="group">
@@ -35,7 +36,7 @@
         <div><strong>Ableton Live 12 Suite</strong><span class="minor"></span></div>
         <button class="app-switch" type="button" role="switch" aria-label="允许 Agent 调用 Ableton Live 12 Suite" aria-checked="false" disabled></button>
         <b>等待检测</b>
-        <button id="start-live" type="button" hidden>后台启动</button>
+        <button id="start-live" type="button" hidden data-icon="play">后台启动</button>
         <a class="app-download" hidden href="https://pan.baidu.com/s/1-abIuQcVyNK50aPneHpTMA?pwd=6666"
            target="_blank" rel="noopener noreferrer" title="百度网盘 · 提取码 6666">下载</a>
       </div>
@@ -43,8 +44,8 @@
         <div><strong>WsMJ · Midjourney</strong><span class="minor"></span></div>
         <button class="app-switch" type="button" role="switch" aria-label="允许 Agent 调用 WsMJ · Midjourney" aria-checked="false" disabled></button>
         <b>等待检测</b>
-        <button id="start-wsmj" type="button" hidden>后台启动</button>
-        <button id="enable-wsmj" type="button" hidden>更新</button>
+        <button id="start-wsmj" type="button" hidden data-icon="play">后台启动</button>
+        <button id="enable-wsmj" type="button" hidden data-icon="sync">更新</button>
       </div>
     </section>
     <fieldset id="settings-controls" class="settings-controls" disabled>
@@ -52,8 +53,8 @@
         <div class="settings-heading">
           <h2 id="pool-heading">AI 服务</h2>
           <div class="settings-actions">
-            <button id="refresh" type="button">刷新检测</button>
-            <button id="add" class="primary" type="button">添加 API</button>
+            <button id="refresh" type="button" data-icon="sync">刷新检测</button>
+            <button id="add" class="primary" type="button" data-icon="plus">添加 API</button>
           </div>
         </div>
         <p class="minor">开启后允许 Agent 调用。新配置默认关闭，可先测试连接。多个 Atlas 音频配置同时开启时优先使用最近开启的一项。</p>
@@ -62,6 +63,40 @@
     </fieldset>
     <p id="settings-status" class="settings-status" role="status" aria-live="polite">正在读取 AI 服务…</p>
   </main>
+
+  <dialog id="dreamina-dialog" aria-labelledby="dreamina-title">
+    <div class="settings-heading">
+      <h2 id="dreamina-title">指定即梦账号</h2>
+      <button id="dreamina-close" type="button" data-icon="close" data-icon-only aria-label="关闭" title="关闭"></button>
+    </div>
+    <p class="minor">Agent 仅使用指定账号。切换后原批次暂停，已提交的任务继续运行。</p>
+    <fieldset id="dreamina-controls">
+      <div class="dreamina-columns minor" aria-hidden="true">
+        <span>即梦账号</span><span>登录与画布浏览器</span><span>Agent</span>
+      </div>
+      <div id="dreamina-accounts"></div>
+      <div id="dreamina-login">
+        <label for="dreamina-browser">添加账号</label>
+        <select id="dreamina-browser">
+          <option value="default">系统默认浏览器</option>
+          <option value="chrome">Google Chrome</option>
+        </select>
+        <button type="button" class="primary" id="dreamina-authorize" data-icon="plus">用浏览器授权</button>
+        <span class="minor">在浏览器中核对并授权即梦账号，再回到这里确认。已有登录会保留。</span>
+        <details id="dreamina-existing">
+          <summary>使用已有 CLI 登录</summary>
+          <form id="dreamina-import" class="settings-actions">
+            <input id="dreamina-profile" required maxlength="64" autocomplete="off" spellcheck="false"
+                   aria-label="即梦 CLI 登录配置名" aria-describedby="dreamina-hint" placeholder="default">
+            <button type="submit">读取或登录</button>
+          </form>
+          <span class="minor" id="dreamina-hint">default 是 CLI 的配置名，与默认浏览器的网页账号无关。</span>
+        </details>
+      </div>
+    </fieldset>
+    <p id="dreamina-status" role="status" aria-live="polite" hidden></p>
+    <div id="dreamina-preview"></div>
+  </dialog>
 
   <dialog id="provider-dialog" aria-labelledby="provider-title">
     <form id="provider-form" autocomplete="off">
@@ -91,19 +126,19 @@
             <strong>可用模型</strong>
             <span id="editor-models-summary" class="minor">未限定模型</span>
           </div>
-          <button id="open-models" type="button">选择模型</button>
+          <button id="open-models" type="button" data-icon="grid">选择模型</button>
         </div>
         <p id="editor-models-hint" class="minor" hidden>保存配置后可在编辑中拉取模型列表。</p>
       </div>
       <p id="atlas-help" class="minor">
-        配音和配乐推荐使用 Atlas Cloud。请在控制台创建模型 API Key。
+        独立音频默认由 Agent 使用 Sound 制作。选用 Atlas Cloud 时请在控制台创建 API Key。
         <a href="https://www.atlascloud.ai/zh" target="_blank" rel="noopener noreferrer">中文官网</a>
         <a href="https://www.atlascloud.ai/console/api-keys" target="_blank" rel="noopener noreferrer">获取 API Key</a>
       </p>
       <p id="form-error" class="settings-status" role="alert" hidden></p>
       <div class="settings-actions dialog-actions">
-        <button id="cancel" type="button">取消</button>
-        <button id="save" class="primary" type="submit">保存</button>
+        <button id="cancel" type="button" data-icon="close">取消</button>
+        <button id="save" class="primary" type="submit" data-icon="save">保存</button>
       </div>
     </form>
   </dialog>
@@ -115,7 +150,7 @@
           <h2 id="models-title">选择可用模型</h2>
           <p id="models-subtitle" class="minor"></p>
         </div>
-        <button id="models-refresh" type="button">刷新列表</button>
+        <button id="models-refresh" type="button" data-icon="sync">刷新列表</button>
       </div>
       <div class="models-toolbar">
         <input id="models-search" type="search" placeholder="搜索模型名称、ID 或标签…" aria-label="搜索模型">
@@ -126,9 +161,9 @@
       <div id="models-list" class="models-list"></div>
       <p id="models-status" class="settings-status" role="status" aria-live="polite" hidden></p>
       <div class="settings-actions dialog-actions">
-        <button id="models-clear" type="button">清空已选</button>
-        <button id="models-cancel" type="button">取消</button>
-        <button id="models-save" class="primary" type="button">确定</button>
+        <button id="models-clear" type="button" data-icon="clear">清空已选</button>
+        <button id="models-cancel" type="button" data-icon="close">取消</button>
+        <button id="models-save" class="primary" type="button" data-icon="check">确定</button>
       </div>
     </div>
   </dialog>
@@ -138,8 +173,8 @@
       <h2 id="remove-title">删除 API 配置</h2>
       <p id="remove-description"></p>
       <div class="settings-actions dialog-actions">
-        <button value="cancel" autofocus>取消</button>
-        <button class="danger-button" value="delete">删除</button>
+        <button value="cancel" autofocus data-icon="close">取消</button>
+        <button class="danger-button" value="delete" data-icon="trash">删除</button>
       </div>
     </form>
   </dialog>

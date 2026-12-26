@@ -1,5 +1,6 @@
 import {readFileSync} from 'node:fs'
 import {join} from 'node:path'
+import {CANDIDATES_PER_TASK} from './queue.mjs'
 const {project,version,shots}=JSON.parse(readFileSync(process.argv[2],'utf8'))
 const jobs=shots.map(({id})=>{
   const file=join('logs',[project,version,id].join('-')+'.jsonl')
@@ -7,7 +8,7 @@ const jobs=shots.map(({id})=>{
   const start=events.find(e=>e.status==='submitting')
   const ack=events.find(e=>e.status==='accepted')
   const done=events.find(e=>e.status==='completed')
-  const saved=events.find(e=>e.status==='download'&&e.saved===4)
+  const saved=events.find(e=>e.status==='download'&&e.saved===CANDIDATES_PER_TASK)
   if(!start||!ack||!done||!saved)throw Error('Incomplete record: '+id)
   const transfer=events.find(e=>e.status==='downloading')
   return {id,start:Date.parse(start.at),ack:Date.parse(ack.at),done:Date.parse(done.at),

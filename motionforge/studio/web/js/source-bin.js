@@ -1,9 +1,14 @@
 import { projectId } from "./ws.js?v=9";
-import { binFolders } from "./bin-folders.js?v=2";
+import { binFolders } from "./bin-folders.js?v=4";
 import { confirmDelete } from "./confirm.js";
 
 const $ = id => document.getElementById(id);
 const fixed = t => t.toFixed(3);
+const mediaTypes = {
+  video: ["视频", "M5 5h9a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2ZM16 10l5-3v10l-5-3"],
+  image: ["图片", "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM3 17l5-5 4 4 4-5 5 6M15 7.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0"],
+  audio: ["音频", "M3 10v4m4.5-8v12M12 3v18m4.5-13v8M21 10v4"]
+};
 function url(row, args = {}) {
   const params = new URLSearchParams({stamp:row.stamp, ...args});
   if (projectId !== null) params.set("project",projectId);
@@ -166,11 +171,14 @@ export function sourceBin(api, pause) {
           badge.textContent = "使用中";
           art.append(badge);
         }
-        if (row.duration) {
-          const stamp = document.createElement("small");
+        const [type, path] = mediaTypes[row.kind];
+        const stamp = document.createElement("small");
+        stamp.className = "bin-type";
+        stamp.title = type;
+        if (row.duration)
           stamp.textContent = Math.floor(row.duration/60) + ":" + String(Math.floor(row.duration%60)).padStart(2,"0");
-          art.append(stamp);
-        }
+        stamp.insertAdjacentHTML("beforeend", `<svg viewBox="0 0 24 24" role="img" aria-label="${type}"><path d="${path}"/></svg>`);
+        art.append(stamp);
         const name = document.createElement("span"), folder = document.createElement("small");
         name.textContent = row.name;
         folder.textContent = row.relative.split("/").slice(0,-1).join("/") || "素材";

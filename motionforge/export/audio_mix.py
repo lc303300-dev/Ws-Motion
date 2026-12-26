@@ -30,8 +30,10 @@ def audio_args(audio: Audio, assets, root: Path, duration: float, extension: str
         outputs.append(f"[{label}]")
     if not outputs:
         return [], ["-an"]
+    # Delayed/resampled inputs can carry discontinuous PTS after amix. All
+    # timeline offsets are already represented by samples of leading silence.
     filters.append("".join(outputs) + f"amix=inputs={len(outputs)}:normalize=0:dropout_transition=0,"
-                   f"apad=whole_dur={duration:.9f},atrim=duration={duration:.9f}[audio]")
+                   f"apad=whole_dur={duration:.9f},asetpts=N/SR/TB,atrim=duration={duration:.9f}[audio]")
     codec = {".mp4": ["-c:a", "aac", "-b:a", "256k"], ".mov": ["-c:a", "pcm_s24le"],
              ".webm": ["-c:a", "libopus", "-b:a", "192k"]}[extension]
     return inputs, ["-filter_complex", ";".join(filters), "-map", "[audio]", *codec]

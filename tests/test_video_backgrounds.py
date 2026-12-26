@@ -8,6 +8,10 @@ from unittest.mock import Mock, patch
 from motionforge.importers import video_backgrounds as bg
 
 
+def command_args(args=(), *, expected=None):
+    return ["dreamina-canvas", "--non-interactive", "--profile", "work", *args], "work-key"
+
+
 class VideoPromptTests(unittest.TestCase):
     def test_pending_generation_never_changes_project(self):
         for status in ("needs-credit", "fallback", "generated", None):
@@ -132,7 +136,7 @@ class VideoPromptTests(unittest.TestCase):
         cli.assert_called_once()
 
     @patch.object(bg, "run_json", return_value={"confirmationRequired": False, "totalMaxCredits": 101})
-    @patch("motionforge.studio.api_settings.APISettings.dreamina_command", return_value="dreamina-canvas")
+    @patch.object(bg.APISettings, "dreamina_command", side_effect=command_args)
     def test_quote_and_resume(self, command, cli):
         folder = self.root / "gfx" / "p01"
         folder.mkdir(parents=True)
@@ -144,6 +148,8 @@ class VideoPromptTests(unittest.TestCase):
 
         first = generate()
         self.assertEqual(first["status"], "needs-credit")
+        self.assertEqual(bg.read_json(self.root / "video-backgrounds" / "canvas.json")["accountKey"], "work-key")
+        self.assertTrue(all(call.kwargs["expected"] == "work-key" for call in command.call_args_list[1:]))
         args, = [call.args[0] for call in cli.call_args_list if "--prompt" in call.args[0]]
         self.assertTrue(args[args.index("--prompt") + 1].endswith("海浪拍岸。\n备注：仅生成音效，不生成音乐"))
         cli.reset_mock()
@@ -216,7 +222,7 @@ class VideoPromptTests(unittest.TestCase):
         self.assertEqual(output["shots"]["p01"]["applied"], "unchanged")
         self.assertEqual(output["shots"]["p02"]["applied"], "video")
 
-    @patch("motionforge.studio.api_settings.APISettings.dreamina_command", return_value="dreamina-canvas")
+    @patch.object(bg.APISettings, "dreamina_command", side_effect=command_args)
     def test_node_run_error_is_persisted_for_retry(self, command):
         folder = self.root / "gfx" / "p01"
         folder.mkdir(parents=True)
@@ -236,10 +242,18 @@ class VideoPromptTests(unittest.TestCase):
         })
 
         def fake_run(args, deadline):
-            if args[2:4] == ["node", "run"]:
+            if args[4:6] == ["node", "run"]:
                 raise bg.BackgroundError("auth_unavailable")
             raise AssertionError(f"unexpected call: {args}")
 
+        command.side_effect = bg.SettingsError("已切换账号")
+        with patch.object(bg, "run_json") as blocked:
+            stopped = bg.generate(self.plan, folder.parent, self.root, "test", 5, 30, 60)["shots"]["p01"]
+        self.assertEqual(stopped["reason"], "已切换账号")
+        blocked.assert_not_called()
+        self.assertTrue(bg.read_json(state_path)["creditPending"])
+        self.assertNotIn("submissionStarted", bg.read_json(state_path))
+        command.side_effect = command_args
         with patch.object(bg, "run_json", side_effect=fake_run):
             first = bg.generate(self.plan, folder.parent, self.root, "test", 5, 30, 60)["shots"]["p01"]
         self.assertEqual(first["status"], "fallback")
@@ -252,7 +266,7 @@ class VideoPromptTests(unittest.TestCase):
         self.assertEqual(second["reason"], "auth_unavailable")
 
     @patch.object(bg, "run_json", return_value={"confirmationRequired": False, "totalMaxCredits": 20})
-    @patch("motionforge.studio.api_settings.APISettings.dreamina_command", return_value="dreamina-canvas")
+    @patch.object(bg.APISettings, "dreamina_command", side_effect=command_args)
     def test_batch_fallback_annotates_blocked_needs_credit(self, command, cli):
         p01 = self.root / "gfx" / "p01"
         p01.mkdir(parents=True)
@@ -271,7 +285,7 @@ class VideoPromptTests(unittest.TestCase):
         self.assertEqual(result["p02"]["status"], "fallback")
 
     @patch.object(bg, "run_json", return_value={"confirmationRequired": False, "totalMaxCredits": 101})
-    @patch("motionforge.studio.api_settings.APISettings.dreamina_command", return_value="dreamina-canvas")
+    @patch.object(bg.APISettings, "dreamina_command", side_effect=command_args)
     def test_m2v_generation_mode_and_validation(self, command, cli):
         path = self.root / "intake.json"
         self.plan["shots"]["p01"]["generationMode"] = "invalid_mode"

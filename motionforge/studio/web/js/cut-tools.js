@@ -150,14 +150,27 @@ export function cutTools({commit,pause,jump,preview,message,active,playing,onSel
     selected.clear();
     paint(true);
   }
+  // Native scrollbar events target the scrolling element, just like blank space.
+  function onScrollbar(e){
+    const el=e.target;
+    if(el.scrollHeight<=el.clientHeight&&el.scrollWidth<=el.clientWidth)return false;
+    const rect=el.getBoundingClientRect();
+    const x=e.clientX-rect.left-el.clientLeft,y=e.clientY-rect.top-el.clientTop;
+    return (el.scrollHeight>el.clientHeight && (x<0||x>=el.clientWidth)) ||
+      (el.scrollWidth>el.clientWidth && (y<0||y>=el.clientHeight));
+  }
   document.addEventListener("pointerdown",e=>{
     if(!project||e.button!==0||e.shiftKey||e.ctrlKey||e.metaKey||document.body.classList.contains("reviewing"))return;
     if(e.target.matches(".stage-area,#stage,#preview,#fx-live,#fx-frame,#grade-screen,#grade-screen img,"+
-       ".sequence,.timeline-head,#sequence-zoom,.cut-scroll,#cut-library,.cut-panel,.cut-side,.cut-bin,.cut-row .timeline-label"))
+       ".sequence,.timeline-head,#sequence-zoom,.cut-scroll,#cut-library,.cut-panel,.cut-side,.cut-bin,.cut-row .timeline-label")&&!onScrollbar(e))
       clearSelection();
   });
   timeline.addEventListener("pointerdown",e=>{
     if(e.button!==0||!project)return;
+    if(e.target===timeline&&onScrollbar(e)){
+      e.stopImmediatePropagation();
+      return;
+    }
     stopHover();
     swallow=false;
     if(e.target.closest(".ruler,.timeline-label"))return;

@@ -278,7 +278,8 @@ class ColorPipeline(unittest.TestCase):
         data = np.zeros((3,7,4),dtype=np.uint8)
         data[:,:5] = [32,64,128,255]
         info = skia.ImageInfo.Make(5,3,skia.kBGRA_8888_ColorType,skia.kOpaque_AlphaType)
-        image = skia.Image.MakeRasterData(info,skia.Data.MakeWithCopy(data.tobytes()),28)
+        # MakeRasterData borrows the buffer. Keep the padded array alive through grading.
+        image = skia.Image.MakeRasterData(info, data, data.strides[0])
         cube = cut_color.build(None,(0,)*7,None,0)
         result = cut_color.grade_image(image,cube).toarray(colorType=skia.kBGRA_8888_ColorType)
         np.testing.assert_allclose(result,data[:,:5],atol=1)

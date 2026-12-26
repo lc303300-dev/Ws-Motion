@@ -16,7 +16,6 @@ button,select{cursor:pointer}
 button{flex-shrink:0}
 button{white-space:nowrap}
 button:hover:not(:disabled),select:hover{background:#35414d}
-button:disabled{opacity:.43;cursor:default}
 .accent{background:var(--mint);border-color:transparent;color:#0c2824;font-weight:650}
 .accent:hover:not(:disabled){background:#a0f6dc}
 #cancel,[data-error=true]{color:#ffaaa1}

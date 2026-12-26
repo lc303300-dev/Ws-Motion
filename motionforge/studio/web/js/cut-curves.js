@@ -6,7 +6,7 @@ export function curveEditor(grade,state,preview,commit,cancel) {
   const box=document.createElement("details");
   box.className="cut-curves";
   box.innerHTML=`<summary>曲线</summary>
-    <div class="curve-tools"><button type="button">重置通道</button></div>
+    <div class="curve-tools"><button type="button" data-icon="reset">重置通道</button></div>
     <canvas width="600" height="316" aria-label="调色曲线"></canvas>
     <div class="curve-info"><span>点击加点 · 右键删除</span><output></output></div>`;
   box.open=state.open;

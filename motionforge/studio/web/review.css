@@ -1,6 +1,5 @@
 body:not(.reviewing) .review-only,
 .reviewing :is(.toolbar, .inspector, .sequence, #gizmo, .snap-switch) { display: none; }
-#review-link { color: var(--accent); border-color: #416862; }
 .review-header, .review-filters, .review-stamp, .review-actions {
   display: flex; align-items: center; gap: 10px;
 }
@@ -88,10 +87,7 @@ body:not(.reviewing) .review-only,
 #review-fallback textarea {
   resize: none; width: 100%; padding: 10px; margin: 7px 0 10px; display: block; background: var(--well); line-height: 1.6;
 }
-#review-paste { margin-left: auto; background: #07c160; color: #fff; border-color: transparent; font-weight: 600; }
-#review-paste:enabled:hover { background: #06ad56; }
-#review-paste:enabled:active { background: #05994c; }
-#review-paste:disabled { background: #303640; color: #929ca9; opacity: 1; border-color: #414955; }
+#review-paste { margin-left: auto; font-weight: 600; }
 #wechat-notice {
   position: fixed; top: 16px; left: 50%; transform: translateX(-50%); z-index: 1000;
   width: max-content; max-width: 92vw; padding: 9px 16px; border-radius: 8px;
@@ -175,8 +171,9 @@ body:not(.reviewing) .review-only,
 #review-chat [role=status] { margin: 0; padding: 9px 16px; color: #adadad; font-size: 12px; }
 #review-chat footer { justify-content: flex-end; }
 #chat-close { margin-right: auto; }
-#chat-confirm { background: #07c160; color: #082816; border-color: transparent; }
-#chat-confirm:enabled:hover { background: #28d67b; }
+#chat-confirm,#review-paste { background: #07c160; color: #082816; border-color: transparent; }
+:is(#chat-confirm,#review-paste):enabled:hover { background: #28d67b; }
+:is(#chat-confirm,#review-paste):enabled:active { background: #10ad5d; }
 .wx-thread { --avatar: 38px; --gap: 11px; --size: 15px; padding-bottom: 14px; }
 .wx-time { text-align: center; color: #969696; font-size: 12px; padding-top: 16px; }
 .wx-line, .wx-message { display: flex; gap: var(--gap); align-items: flex-start; }

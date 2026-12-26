@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -105,9 +106,18 @@ def writer_lock(path):
 
 
 def read_sheet(path, key):
-    if not path.exists():
-        return Sheet(projectId=key)
-    sheet = Sheet.model_validate_json(path.read_bytes(), strict=True)
+    # Windows may transiently deny reads while another worker replaces the sheet.
+    for delay in (.01, .025, .05, .1, None):
+        try:
+            data = path.read_bytes()
+            break
+        except FileNotFoundError:
+            return Sheet(projectId=key)
+        except PermissionError:
+            if os.name != "nt" or delay is None:
+                raise
+            time.sleep(delay)
+    sheet = Sheet.model_validate_json(data, strict=True)
     if sheet.projectId != key:
         raise HTTPException(409, "审阅文件与当前版本不匹配，请核对文件。")
     return sheet

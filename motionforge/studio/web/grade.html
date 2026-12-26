@@ -5,8 +5,9 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Agent 调色台 · MotionForge</title>
 <link rel="stylesheet" href="/static/grade.css?v=5">
-  <link rel="stylesheet" href="/static/navigation.css?v=1">
-  <script type="module" src="/static/js/navigation.js?v=1"></script>
+  <link rel="stylesheet" href="/static/navigation.css?v=5">
+  <link rel="stylesheet" href="/static/actions.css?v=1">
+  <script type="module" src="/static/js/navigation.js?v=5"></script>
 </head>
 <body>
 <header>
@@ -15,24 +16,24 @@
   <span class="truncate" id="title"></span>
   <span class="grow"></span>
   <small id="state" role="status">载入中</small>
-  <button id="save" disabled>保存配方</button>
-  <button id="render" class="primary" disabled>生成新版本</button>
+  <button id="save" disabled data-icon="save">保存配方</button>
+  <button id="render" class="primary" disabled data-icon="spark">生成新版本</button>
 </header>
 <p id="error" role="alert" hidden></p>
 <main hidden>
   <section id="desk">
     <nav>
       <div class="modes">
-        <button data-view="wipe">划像</button>
-        <button data-view="grade">分区调色</button>
-        <button data-view="neural">神经渲染</button>
-        <button data-view="final" aria-pressed="true">精修</button>
-        <button data-view="skin">皮肤遮罩</button>
+        <button data-view="wipe" data-icon="compare">划像</button>
+        <button data-view="grade" data-icon="palette">分区调色</button>
+        <button data-view="neural" data-icon="spark">神经渲染</button>
+        <button data-view="final" aria-pressed="true" data-icon="tune">精修</button>
+        <button data-view="skin" data-icon="tune">皮肤遮罩</button>
       </div>
       <span class="grow"></span>
-      <button id="axis-toggle" aria-expanded="true" aria-controls="axis" title="显示或收起镜头预览轴">镜头轴</button>
-      <button id="fit" title="点击切换画面放大">适应</button>
-      <button id="resetSplit" title="划像中线居中">居中</button>
+      <button id="axis-toggle" aria-expanded="true" aria-controls="axis" title="显示或收起镜头预览轴" data-icon="list">镜头轴</button>
+      <button id="fit" title="点击切换画面放大" data-icon="fit">适应</button>
+      <button id="resetSplit" title="划像中线居中" data-icon="target">居中</button>
     </nav>
     <div id="viewer">
       <div id="screen" data-view="final">
@@ -47,9 +48,9 @@
       <span id="loading">正在取帧</span>
     </div>
     <div class="transport">
-      <button id="prev" title="上一镜">‹</button>
+      <button id="prev" title="上一镜" data-icon="left" data-icon-only aria-label="上一镜">‹</button>
       <select id="shots" aria-label="选择镜头"></select>
-      <button id="next" title="下一镜">›</button>
+      <button id="next" title="下一镜" data-icon="right" data-icon-only aria-label="下一镜">›</button>
       <output id="tc"></output>
       <input id="time" type="range" step="1" aria-label="镜头内逐帧定位">
       <output id="source"></output>
@@ -57,7 +58,7 @@
     <section id="axis" aria-label="镜头预览轴">
       <div id="strip" role="group" aria-label="镜头缩略图" tabindex="0"></div>
       <div id="overview">
-        <button id="locate" title="将当前镜头滚动到中央">定位当前</button>
+        <button id="locate" title="将当前镜头滚动到中央" data-icon="target">定位当前</button>
         <div id="ruler">
           <div id="cuts"></div>
           <div id="needle"></div>
@@ -81,11 +82,11 @@
     <div class="line"><b>神经渲染基准</b><span id="profile"></span></div>
     <div class="note" id="params"></div>
     <hr>
-    <div class="line"><b>精修配方</b><button id="auto">恢复建议值</button></div>
+    <div class="line"><b>精修配方</b><button id="auto" data-icon="reset">恢复建议值</button></div>
     <div class="note" id="group"></div>
     <div id="sliders"></div>
     <div id="advice"></div>
-    <div class="line"><button id="revert">还原已保存</button><button id="copy">同步到同场景</button></div>
+    <div class="line"><button id="revert" data-icon="reset">还原已保存</button><button id="copy" data-icon="sync">同步到同场景</button></div>
     <hr>
     <div class="line"><b>场景参考</b><select id="references" aria-label="参考片时间"></select></div>
     <button id="openRef" title="放大参考帧"><img id="ref" alt="参考片画面"></button>
@@ -96,8 +97,8 @@
   <h2>生成精修版本</h2>
   <p>将已保存配方应用到全片。保留当前基准和各条音轨。</p>
   <input id="name" placeholder="新版本名称" required maxlength="48">
-  <div class="line"><button id="cancel" type="button">取消</button><button class="primary">开始渲染</button></div>
+  <div class="line"><button id="cancel" type="button" data-icon="close">取消</button><button class="primary" data-icon="spark">开始渲染</button></div>
 </form></dialog>
-<dialog id="reference"><img alt="放大参考帧"><button id="close">关闭</button></dialog>
+<dialog id="reference"><img alt="放大参考帧"><button id="close" data-icon="close" data-icon-only aria-label="关闭" title="关闭">关闭</button></dialog>
 <script type="module" src="/static/js/grade.js?v=5"></script>
 </body></html>

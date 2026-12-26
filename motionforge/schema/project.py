@@ -10,6 +10,8 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validat
 from motionforge.core.defaults import DEFAULT_FPS
 from motionforge.schema.scene3d import Scene3D, SceneID
 from motionforge.schema.finish_mix import Mix
+from motionforge.schema.story import Shot, validate_story
+from motionforge.schema.drama import Episode, validate_drama
 
 
 def validate_ease(value: str) -> str:
@@ -65,12 +67,45 @@ class Key(Model, Generic[T]):
     ease: Ease = "linear"
 
 
+class MotionReference(Model):
+    target: str
+    path: str
+    samples: list[Key[float]] = Field(min_length=1, max_length=20002)
+    loop: Literal["repeat", "pingpong"] | None = None
+
+
+class MotionDynamics(Model):
+    frequency: float = Field(default=3, ge=.01, le=120)
+    damping: float = Field(default=.8, ge=0, le=10)
+    initial: float | None = None
+    velocity: float = 0
+
+
+class MotionRecipe(Model):
+    """Authoring metadata only. Playback always uses the compiled keys."""
+    expression: str = Field(min_length=1, max_length=512)
+    params: dict[str, float]
+    start: Time
+    end: Positive
+    index: int = Field(ge=0)
+    count: int = Field(gt=0)
+    source: float | list[Key[float]]
+    sourceLoop: Literal["repeat", "pingpong"] | None = None
+    sourceOffset: float = 0
+    reference: MotionReference | None = None
+    dynamics: MotionDynamics | None = None
+    signature: str
+
+
 class Keys(Model, Generic[T]):
     k: list[Key[T]] = Field(min_length=1)
     loop: Literal["repeat", "pingpong"] | None = None
+    recipe: MotionRecipe | None = None
 
     @model_validator(mode="after")
     def ordered(self):
+        if self.recipe and not isinstance(self.k[0].v, (int, float)):
+            raise ValueError("motion recipes require scalar keyframes")
         if any(b.t <= a.t for a, b in zip(self.k, self.k[1:])):
             raise ValueError("keyframe times must be strictly increasing")
         if isinstance(self.k[0].v, tuple) and any(len(key.v) != len(self.k[0].v) for key in self.k):
@@ -450,6 +485,9 @@ def check_cycles(graph: dict[str, tuple[str, ...]], label: str):
 
 
 class Project(Model):
+    story: list[Shot] = Field(default_factory=list)
+    drama: list[Episode] = Field(default_factory=list)
+    storyFollowTimeline: bool = False
     schemaVersion: Literal["1.0"]
     meta: Meta
     scenes3d: dict[SceneID, Scene3D] = Field(default_factory=dict)
@@ -462,6 +500,8 @@ class Project(Model):
 
     @model_validator(mode="after")
     def references(self):
+        validate_story(self.story, self.assets)
+        validate_drama(self.drama, self.assets)
         if len({a.id for a in self.adjustments}) != len(self.adjustments):
             raise ValueError("效果条 ID 重复")
         ends = {}

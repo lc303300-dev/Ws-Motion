@@ -879,6 +879,7 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
             watcher.cancel()
             proxy_task.cancel()
             await asyncio.gather(watcher, proxy_task, return_exceptions=True)
+            await asyncio.to_thread(app.state.image_batches.close)
             for item in open_projects():
                 item.close_bake()
             from . import cut_live
@@ -1073,6 +1074,9 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                     inspection = verify(pending, project, progress=lambda n, total: report("verifying", n, total))
                     if key is not None and inspection["pass"] and key != movie_key(project, item.root, bitrate, check_cancel):
                         key = None
+                    from .story_trace import capture
+                    inspection["storyOrigin"] = capture(project, job["projectId"], job["revision"],
+                                                        job["sourceFingerprint"], pending, inspection, check_cancel)
                     begin_publish()
                     if name:
                         path = next_output(folder, name, "." + kind)
@@ -1116,8 +1120,8 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
         return response
 
     @app.get("/")
-    def index():
-        return FileResponse(WEB / "index.html")
+    def index(mode: str = "", review: str = ""):
+        return FileResponse(WEB / ("story.html" if mode == "story" and review != "1" else "index.html"))
 
     @app.get("/projects")
     def projects_page():
@@ -1133,7 +1137,7 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
 
     @app.get("/api/settings")
     def read_api_settings():
-        return api_settings.read()
+        return api_settings.read(studio=True)
 
     @app.post("/api/settings/apps/{name}/{action}")
     def control_local_app(name: str, action: str, request: Request):
@@ -1162,6 +1166,10 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
             data = await request.json()
         except ValueError:
             raise HTTPException(400, "无效的 API 设置请求。") from None
+        if isinstance(data, dict) and str(data.get("action", "")).strip().startswith("dreamina_"):
+            if (request.headers.get("X-Studio-Action") != "dreamina-account"
+                    or request.headers.get("Origin") != str(request.base_url).rstrip("/")):
+                raise HTTPException(403, "请从本机设置页管理即梦账号。")
         try:
             return await run_in_threadpool(api_settings.execute, data, studio=True)
         except SettingsError as error:
@@ -1418,7 +1426,11 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
 
     @app.get("/api/review")
     def get_review(project: str):
-        return review.review(workspace(project).store, tasks, project)
+        result = review.review(workspace(project).store, tasks, project)
+        progress = app.state.image_batches.progress(project)
+        if progress:
+            result["imageProgress"] = progress
+        return result
 
     @app.post("/api/review")
     def change_review(body: review.Change, project: str):
@@ -1430,6 +1442,9 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                 or request.headers.get("origin") != str(request.base_url).rstrip("/")
                 or request.headers.get("sec-fetch-site") != "same-origin"):
             raise HTTPException(403, "请在本机 Studio 页面操作。")
+
+    from . import story_api
+    story_api.install(app, workspace, tasks, initial_id, local_review, lambda: bridge, lambda: library)
 
     @app.get("/api/motion/message")
     def motion_destination(project: str):
@@ -1624,8 +1639,13 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
 
     @app.post("/api/assets/import")
     async def import_asset(request: Request, filename: str, revision: int,
-                           project: str | None = None, start: float | None = None):
+                           project: str | None = None, start: float | None = None,
+                           compact: bool = False, fingerprint: str = ""):
         item = workspace(project)
+        if compact:
+            local_review(request)
+            if start is not None:
+                raise HTTPException(422, "资料导入不能改变剪辑。")
         if request.headers.get("content-type") != "application/octet-stream":
             raise HTTPException(415, "请选择本地媒体文件上传。")
         try:
@@ -1656,8 +1676,15 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                 operations = [{"op": "add", "path": target, "value": value}]
                 if start is not None:
                     operations.append(place_import(item.store.document, asset_id, asset, name, start))
+                if compact:
+                    item.store._check(revision)
+                    if not fingerprint or item.store.digest()!=fingerprint:
+                        raise Conflict("工程版本变化")
                 item.store.edit(operations, revision)
                 committed = True
+                if compact:
+                    return dict(importedAssetId=asset_id,revision=item.store.revision,
+                                fingerprint=item.store.digest(),kind=kind,label=name)
             result = {**state(item, project), "importedAssetId": asset_id}
             if start is not None:
                 result["importedClip"] = {"id": asset_id, "audio": kind == "audio"}
@@ -1712,7 +1739,9 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
         item.store.reload()
         if item.store.external_error:
             raise HTTPException(409, "工程文件异常，请刷新后再导出。")
-        document, revision = item.store.snapshot()
+        with item.store.lock:
+            document, revision = item.store.snapshot()
+            source_fingerprint = item.store.digest()
         if body.revision is not None and body.revision != revision:
             raise HTTPException(409, "Refresh before exporting an older project revision.")
         kind = "aep" if body.format == "ae" else body.format
@@ -1756,6 +1785,7 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
             if project in library.trashed:
                 raise HTTPException(410, "此版本已删除。")
             jobs[job_id] = {"status": "queued", "format": kind, "revision": revision, "jobId": job_id,
+                            "sourceFingerprint": source_fingerprint,
                             "progress": 0, "projectId": initial_id if project is None else project}
             finished = [key for key, value in jobs.items() if value["status"] in EXPORT_FINISHED]
             for key in finished[:-40]:

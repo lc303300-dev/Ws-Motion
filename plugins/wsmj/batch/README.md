@@ -1,6 +1,8 @@
 # WsMJ 批次
 
-复制[最小模板](brief.example.json)到 briefs。每镜只需 id 和完整 prompt，其他备注不自动拼入正文。默认 V9 Fast，参数按需写在正文末尾。只按用户要求的组数生成。
+复制[最小模板](brief.example.json)到 briefs。每镜只需 id 和完整 prompt，其他备注不自动拼入正文。默认 V9 Fast，参数按需写在正文末尾。
+
+一条提示词对应一个 MJ 任务，默认返回 4 张候选。两套设定用同一批的 2 个任务，预计 8 张。单批最多 10 个任务，预计 40 张。不要为了填满批次增加变体。超过 10 个任务时，按授权总数预先拆分为独立版本，末批按余数提交。预检和提交均在联网前拒绝超限，新限制不影响旧计划收图和审阅。
 
 ## 按镜头选择参考
 
@@ -27,12 +29,14 @@ $plan = 'prompts/NewCampaign/v01.json'
 .\bun.exe batch/prepare.mjs $brief
 .\bun.exe batch/prepare.mjs $brief --upload
 .\bun.exe batch/prepare.mjs $brief --archive
-.\bun.exe batch/run.mjs $plan --submit=1 --slots=5
+.\bun.exe batch/run.mjs $plan --submit=1
 ```
 
 先离线预检，--upload 只上传缺少回执且获准使用的素材，归档前复核回执。--submit=N 必须匹配组数，--collect 只收图。
 
-同一隔离桌面的 Chrome 可承载多项服务器任务，无须打开前台窗口。最多 5 个任务在途，可用 --slots=1 到 --slots=5 调整。每组确认完成后立即进入下载队列，同时继续提交和跟踪其他镜头。默认两路下载，各自只能调用 whoami 和 download_job，共用原有 Chrome 标签页。仅批处理关闭自动刷新，防止页面重载中断下载。需要单路下载时可在 --slots=5 后追加 --downloads=1。queue.jsonl 记录账户运行数、等待数、本批在途数与采样耗时，含其他任务时不能直接当成批内并发。
+仅用于审阅的清单可设 `reviewOnly: true`，用 `shared.initialFilter: "pending"` 默认只看未选。每个任务的 `reviewIndices` 可指定要展示的原始序号，从 0 开始。同一镜头的多个纯文字任务可填写相同的 `reviewGroup`、标题及构图说明，组名应独立于任务编号。勾选任一张即视为这个镜头已选，文件、选片键和回执仍按原任务编号保存。
+
+同一隔离桌面的 Chrome 可承载多项服务器任务，无须打开前台窗口。默认最多 10 个任务在途，可用 --slots=1 到 --slots=10 调低，实际运行和等待由 MJ 决定。每组确认完成后立即进入下载队列，同时继续提交和跟踪其他镜头。默认两路下载，各自只能调用 whoami 和 download_job，共用原有 Chrome 标签页。仅批处理关闭自动刷新，防止页面重载中断下载。需要单路下载时可在 --slots=10 后追加 --downloads=1。queue.jsonl 记录账户运行数、等待数、本批在途数与采样耗时，含其他任务时不能直接当成批内并发。
 
 状态不明、失败或拦截按项目约定处理。遇到不明确的 Fast 拒绝，先查历史和额度，不凭错误码或空 ID 重试。已完成任务不重复提交。下载异常修复后收集到独立子目录。
 

@@ -4,6 +4,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import av
+import skia
 from PIL import Image
 from pydantic import ValidationError
 
@@ -39,6 +41,19 @@ class AnimationTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory(dir=cache)
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+
+    def test_motion_recipe_and_retimed_render_match_readback(self):
+        from motionforge.studio.cut_edits import compile_edits
+        doc = project(solid(width=8)).model_dump(mode="json", by_alias=True, exclude_none=True)
+        edit = dict(op="animate", target="layer:s", path="transform.x",
+                    expression="distance*smooth(u)", params={"distance":32}, end=1)
+        doc = compile_edits(doc, [edit])[0]
+        doc = compile_edits(doc, [dict(op="animate", target="layer:s", path="transform.x", end=2)])[0]
+        p = Project.model_validate_json(json.dumps(doc))
+        with Renderer(p, self.root) as renderer:
+            for t, x in ((0,0), (.5,5), (1,16), (1.5,27)):
+                rgba = renderer.rgba(t, alpha=True)
+                self.assertEqual(Image.frombytes("RGBA", (64,64), bytes(rgba)).getbbox(), (x,0,x+8,64))
 
     def test_windows_are_checks_only(self):
         p = project(solid(fill="#000000", effects=[dict(type="tint", color="#FFFFFF", opacity=curve(0, 1, .5))]))
@@ -100,16 +115,23 @@ class AnimationTests(unittest.TestCase):
         c = Compiler(p, self.root, self.root)
         comp = c.project.compositions["main"]
         rec = c.layer(comp.layers[0], comp, "main", [])
-        self.assertEqual(rec["pngs"], 8)
+        self.assertTrue(rec["premulAlpha"])
+        self.assertEqual(rec["vdur"], 2)
+        self.assertEqual(rec["timeRemap"]["k"], [[0, [0]], [4, [1]]])
+        with av.open(str(self.root / rec["src"])) as video:
+            baked = [f.to_ndarray(format="rgba").tobytes() for f in video.decode(video=0)]
+        self.assertEqual(len(baked), 5)
+        info = skia.ImageInfo.Make(64, 64, skia.kRGBA_8888_ColorType, skia.kPremul_AlphaType)
         with Renderer(p, self.root) as r:
             frames = []
-            for n in (0, 2, 4, 7):
-                data = bytes(r.rgba(n / 4, alpha=True))
-                with Image.open(self.root / rec["dir"] / f"f_{n:05d}.png") as im:
-                    self.assertEqual(im.convert("RGBA").tobytes(), data)
-                frames.append(data)
-            self.assertEqual(len(set(frames)), 3)
-            self.assertEqual(frames[-1], frames[-2])
+            for n in range(8):
+                surface, _ = r.render(n / 4, alpha=True)
+                data = bytearray(64*64*4)
+                self.assertTrue(surface.readPixels(info, data, 64*4))
+                self.assertEqual(baked[min(n, 4)], bytes(data))
+                frames.append(bytes(data))
+            self.assertEqual(len(set(frames)), 5)
+            self.assertEqual(frames[-1], frames[4])
 
     def test_color_gradient_and_cache(self):
         layer = solid(fill=curve("#000000", "#FFFFFF80"))
@@ -151,8 +173,9 @@ class AnimationTests(unittest.TestCase):
         self.assertIsNone(compiler.layer(comp.layers[0], comp, "main", nodes))
         rec = compiler.layer(comp.layers[1], comp, "main", nodes)
         self.assertFalse(rec.get("parent"))
-        with Image.open(self.root / rec["dir"] / "f_00002.png") as im:
-            self.assertEqual(im.getbbox(), (10, 0, 20, 64))
+        with av.open(str(self.root / rec["src"])) as video:
+            frames = [f.to_ndarray(format="rgba") for f in video.decode(video=0)]
+        self.assertEqual(Image.fromarray(frames[2]).getbbox(), (10, 0, 20, 64))
 
     def test_loop_never_uses_static_tail(self):
         fill = dict(**curve("#000000", "#FFFFFF"), loop="pingpong")

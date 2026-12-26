@@ -1,13 +1,13 @@
 # MotionForge
 
 - 微信改稿含截图及混合审阅，只读核对，按 1、2、3… 简列镜头和改法，询问并等用户明确确认再改，聊天回复无效。
-- **主 Agent，轻用户**。全插件由 Agent 执行、回读、验证。按任务、频率和负担自主取舍 UI，交付简述理由。
+- 主 Agent，轻用户。执行、回读、验证各插件，按任务、频率和负担取舍 UI，交付简述理由。
 - MJ 默认用户选片，试跑追加改稿均只交审阅链接，缺项简报。仅核任务、文件、链接。禁看候选及缩略图、拼图、截图，禁贴图点评推荐，除非用户明确要求。优先于技能和批次文档。
-- MJ 必读 AGENT-WORKFLOWS.md 速度规则。默认 Fast，余额耗尽未创建或两次复核无任务自动转 Relax 一次。用户指定优先。
+- MJ 必读 AGENT-WORKFLOWS.md 速度规则。默认 Fast，余额耗尽未创建或两次复核无任务自动转 Relax 一次。用户优先。
 - 增改动作按 knowledge/guides/shot-plan.md 跑 shot-plan。效果优先，禁为省积分硬凑，超额先问。
-- 视频默认同步音效免问，无音乐，用户优先。
+- 视频默认同步音效免问、无音乐。独立音频默认用 Sound。用户优先。
 - 只打开 Studio 用一次 wsmotion_studio_start，apiReady 真即回 URL。无 MCP 用 `.venv\Scripts\python.exe -m motionforge studio --detach`。禁预查、读文档工程、开浏览器。只查状态用 wsmotion_studio_status。重启清空撤销历史。
-- 跨模块用 wsmotion_workspace，优先 MCP/CLI，禁整读大型 spec.json。仅用户要求或接口无法核验时最小 UI 检查。
-- 开发必读 architecture_blueprint.md 第0节及 AGENT-WORKFLOWS.md 技术基线、编码红线、Agent 优先。禁 Node/npm。仅写本仓库。禁 PowerShell 管道改中文。
-- 制片改剪生成前必读 AGENT-WORKFLOWS.md 核心硬约束和相关章节。新片问答获答才开工，续作先 handoff，选镜先 intake。剪辑先 inspect summary:true，按稳定 ID 试算再提交。仅明确要求时导出。
-- 调用前查 API 池，仅用开启可用项。Blender、Ableton Live、WsMJ 须设置已开启，禁自行授权或绕行。即梦整批超100积分或报价不明暂停。安装更新迁移后按 WINDOWS-DEPLOYMENT.md 查神经增强。
+- 跨模块用 wsmotion_workspace，首选 MCP/CLI，禁整读大 spec.json。仅用户要求或接口无法核验时最小 UI 检查。
+- 开发必读 architecture_blueprint.md 第0节和 AGENT-WORKFLOWS.md 技术基线、编码红线、Agent 优先。仅写本仓库，禁 Node/npm 和 PowerShell 管道改中文。
+- 制片改剪生成前读 AGENT-WORKFLOWS.md 核心硬约束及相关章节。新片问答获答才开工，续作先 handoff，选镜先 intake。剪辑先 inspect summary:true，按稳定 ID 试算再提交。仅明确要求时导出。
+- 先查API池，限启用可用项。Blender、Ableton Live、WsMJ须设置开启，禁自授绕行。即梦限motionforge dreamina，整批超100积分或价不明停。安装更新迁移按WINDOWS-DEPLOYMENT.md查神经增强。
