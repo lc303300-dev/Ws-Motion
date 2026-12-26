@@ -1,4 +1,4 @@
-"""Task-local source root. No browser-supplied filesystem paths or clip-derived entries."""
+"""Source roots and version-local video references. Paths never come from the browser."""
 
 import hashlib
 import io
@@ -19,15 +19,54 @@ _audio = FORMATS["audio"]
 _decoders = BoundedSemaphore(2)
 
 
-def files(spec):
+def catalog(spec, project=None):
     from .source_bin import imported, read
     local = imported(spec, read(spec))
     try:
-        return {**original_files(spec), **local}
+        entries = {**original_files(spec), **local}
     except FileNotFoundError:
-        if not local:
+        if not local and project is None:
             raise
-        return local
+        entries = local
+    used = {}
+    if project is None:
+        return entries, used
+    # Prefer the original camera source or existing import, including removed
+    # entries. A version may reference the same source through several clips.
+    paths = {path: key for key, (path, _, kind) in entries.items() if kind == "video"}
+    seen = set()
+    root = spec.parent.resolve()
+
+    def visit(cid):
+        if cid in seen:
+            return
+        seen.add(cid)
+        for layer in project.compositions[cid].layers:
+            if layer.type == "precomp":
+                yield from visit(layer.compId)
+            elif layer.type == "video":
+                yield layer.assetId
+
+    for asset_id in dict.fromkeys(visit("main")):
+        asset = project.assets[asset_id]
+        key = asset.sourceKey
+        if key not in entries:
+            # Keep offline entries visible without granting access outside the project.
+            path = (root / asset.src).resolve()
+            if not path.is_relative_to(root) or path.suffix.lower() not in _video:
+                continue
+            key = paths.get(path)
+            if key is None:
+                relative = path.relative_to(root).as_posix()
+                key = hashlib.sha256(("project/"+relative).encode("utf-8")).hexdigest()[:24]
+                paths[path] = key
+                entries[key] = (path, relative, "video")
+        used.setdefault(key, []).append(asset_id)
+    return entries, used
+
+
+def files(spec, project=None):
+    return catalog(spec, project)[0]
 
 
 def original_files(spec):
@@ -63,10 +102,16 @@ def metadata(path, kind, stamp):
         return dict(duration=duration, fps=fps)
 
 
-def inventory(spec):
+def inventory(spec, project=None):
     rows = []
-    for key, (path, rel, kind) in files(spec).items():
+    entries, used = catalog(spec, project)
+    for key, (path, rel, kind) in entries.items():
         row = dict(id=key, name=path.name, relative=rel, kind=kind)
+        if key in used:
+            row["assetIds"] = used[key]
+            asset = project.assets[used[key][0]]
+            if not asset.sourceKey or key != asset.sourceKey:
+                row["src"] = asset.src
         try:
             stamp = path.stat().st_mtime_ns
             row.update(metadata(path, kind, stamp), stamp=str(stamp))

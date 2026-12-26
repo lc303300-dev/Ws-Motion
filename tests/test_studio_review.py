@@ -11,7 +11,7 @@ from PIL import Image
 from pydantic import ValidationError
 
 from motionforge.io import atomic_json
-from motionforge.studio import review, server
+from motionforge.studio import review, review_rounds, review_thread, server
 from motionforge.studio.review_images import plain_feedback, wechat_format, wechat_messages
 from motionforge.versions import create_version
 
@@ -46,6 +46,89 @@ class ReviewTests(unittest.TestCase):
     def send(self, sheet, *args, **kwargs):
         return self.routes["change_review"](self.change(sheet, *args, **kwargs), sheet["projectId"])
 
+    def test_queue_bridge_fallback_and_lost_receipt(self):
+        import subprocess
+        from motionforge.studio.codex_queue import CodexQueue
+        bridge = CodexQueue()
+        thread = "12345678-1234-1234-1234-123456789abc"
+        with patch.object(bridge, "_connect", return_value=True) as connect, \
+                patch.object(bridge, "_request") as request, \
+                patch.object(review_thread.subprocess, "run", return_value=Mock(returncode=0)) as run, \
+                patch.dict("os.environ", CODEX_APP_RUNTIME_CLI_PATH="codex.exe"):
+            request.return_value = {"result": {"queuedSubmission": {"id": "ok"}}}
+            review_thread.queue_message(thread, "测试", bridge)
+            self.assertEqual(request.call_args.args[0], "thread/queue/add")
+            self.assertEqual(request.call_args.args[1]["threadId"], thread)
+            request.side_effect = BrokenPipeError()
+            with self.assertRaises(subprocess.TimeoutExpired):
+                review_thread.queue_message(thread, "不重发", bridge)
+            run.assert_not_called()
+            connect.return_value = False
+            review_thread.queue_message(thread, "回退", bridge)
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0][-1], "回退")
+
+    def test_motion_message(self):
+        request = Mock(base_url="http://127.0.0.1:8775/", headers={
+            "origin": "http://127.0.0.1:8775", "sec-fetch-site": "same-origin"})
+        request.client.host = request.url.hostname = "127.0.0.1"
+        submit = self.routes["motion_message"]
+        thread = "12345678-1234-1234-1234-123456789abc"
+        with patch.dict("os.environ", CODEX_THREAD_ID=thread), patch.object(review_thread, "queue_message") as queue:
+            review_thread.bind(self.tasks, "demo")
+            body = server.MotionMessage(**self.routes["motion_destination"]("demo"),
+                                        fingerprint=self.routes["get_project"]("demo")["fingerprint"],
+                                        seconds=1.5, kind="canvas", text="  消息  ")
+            for change, status in [({"text": " \n "}, 422), ({"destination": "other"}, 409),
+                                   ({"fingerprint": "stale"}, 409), ({"kind": "layer", "clipId": "gone"}, 409)]:
+                with self.assertRaises(HTTPException) as error:
+                    submit(request, "demo", body.model_copy(update=change))
+                self.assertEqual(error.exception.status_code, status)
+            queue.assert_not_called()
+            result = submit(request, "demo", body)
+            self.assertTrue(result["queued"])
+            token = result["receipt"]
+            history = self.get()
+            self.assertEqual(history["notes"], [])
+            self.assertEqual(len(history["rounds"]), 1)
+            first = history["rounds"][0]
+            self.assertEqual(first["id"], token)
+            self.assertEqual(first["motion"]["kind"], "canvas")
+            self.assertEqual(first["notes"][0]["text"], "消息")
+            self.assertEqual(first["notes"][0]["frame"], 75)
+            check = self.routes["motion_receipt"]
+            self.assertFalse(check(token, "demo")["received"])
+            queue.assert_called_once()
+            self.assertEqual(queue.call_args.args[0], thread)
+            self.assertIn("read ZGVtbw " + token, queue.call_args.args[1])
+            with patch.dict("os.environ", CODEX_THREAD_ID="42345678-1234-1234-1234-123456789abc"):
+                with self.assertRaises(ValueError):
+                    review_thread.receipt(self.tasks, "demo", token)
+            self.assertFalse(check(token, "demo")["received"])
+            data = review_thread.receipt(self.tasks, "demo", token)
+            self.assertEqual(data["frame"], 75)
+            self.assertEqual(data["text"], "消息")
+            self.assertTrue(check(token, "demo")["received"])
+            self.assertTrue(self.get()["rounds"][0]["acknowledged"])
+            review_thread.receipt(self.tasks, "demo", token, "已核对")
+            recorded = self.get()
+            self.assertEqual(recorded["rounds"][0]["reply"], "已核对")
+            self.assertEqual(recorded["rounds"][0]["state"], "received")
+            other = submit(request, "demo", body)
+            self.assertFalse(check(other["receipt"], "demo")["received"])
+            self.assertEqual(len(self.get()["rounds"]), 2)
+            cut = server.CutContext(selected=["layer:A", "audio:B"], source="候选素材 A")
+            sent = submit(request, "demo", body.model_copy(update={"cut": cut, "text": "这里慢一点"}))
+            self.assertIn("【WsMotion 剪辑】", queue.call_args.args[1])
+            context = review_thread.receipt(self.tasks, "demo", sent["receipt"])
+            self.assertEqual(context["cut"], cut.model_dump())
+            self.assertEqual(context["text"], "这里慢一点")
+            self.assertEqual(self.get()["rounds"][-1]["motion"]["cut"], cut.model_dump())
+            queue.side_effect = RuntimeError("offline")
+            with self.assertRaises(HTTPException):
+                submit(request, "demo", body)
+            self.assertEqual(self.get()["rounds"][-1]["state"], "failed")
+
     def test_frames_restart_plain_text_and_history(self):
         project = self.routes["get_project"]
         original = self.spec.read_bytes()
@@ -70,6 +153,124 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(self.spec.read_bytes(), original)
         self.assertEqual(before, project("demo"))
         self.assertEqual(json.loads(self.path.read_text(encoding="utf-8"))["notes"], sheet["notes"])
+
+    def queue_round(self, sheet, ids, site="same-origin"):
+        req = Mock()
+        req.client.host = req.url.hostname = "127.0.0.1"
+        req.base_url = "http://127.0.0.1:8765/"
+        req.headers = {"origin": req.base_url[:-1], "sec-fetch-site": site}
+        payload = review_rounds.Submission(revision=sheet["revision"], fingerprint=sheet["fingerprint"],
+                                          ids=ids, destination=sheet.get("destination", ""))
+        jobs = Mock()
+        self.routes["send_review"](req, "demo", payload, jobs)
+        return jobs.add_task.call_args.args
+
+    def test_direct_thread_queue_and_receipt(self):
+        import uuid
+        import os
+        thread = str(uuid.uuid4())
+        old = self.send(self.get(), frame=0, text="私有测试意见")
+        with patch.dict(os.environ, CODEX_THREAD_ID=thread, CODEX_APP_RUNTIME_CLI_PATH=str(self.spec)):
+            review_thread.bind(self.tasks, "demo")
+            with self.assertRaises(HTTPException):
+                self.queue_round(old, ["review01"])
+            sheet = self.get()
+            self.assertTrue(sheet["destination"])
+            deliver, *args = self.queue_round(sheet, ["review01"])
+            with patch.object(review_thread.subprocess, "run", return_value=Mock(returncode=0)) as run:
+                deliver(*args)
+            cmd = run.call_args.args[0]
+            self.assertEqual(cmd[1:4], ["queue", "--thread", thread])
+            self.assertNotIn("私有测试意见", cmd[-1])
+            queued = self.get()
+            item = queued["rounds"][0]
+            self.assertEqual(item["state"], "queued")
+            with self.assertRaises(HTTPException):
+                self.queue_round(queued, ["review01"])
+            with patch.dict(os.environ, CODEX_THREAD_ID=str(uuid.uuid4())), self.assertRaises(ValueError):
+                review_thread.receipt(self.tasks, "demo", item["id"], "其他对话")
+            self.assertFalse(item["acknowledged"])
+            data = review_thread.receipt(self.tasks, "demo", item["id"])
+            read = self.get()
+            self.assertTrue(read["rounds"][0]["acknowledged"])
+            self.assertEqual(read["rounds"][0]["state"], "queued")
+            review_thread.receipt(self.tasks, "demo", item["id"])
+            self.assertEqual(self.get()["revision"], read["revision"])
+            self.assertEqual(data["notes"][0]["text"], "私有测试意见")
+            review_thread.receipt(self.tasks, "demo", item["id"], "清单")
+            self.assertEqual(self.get()["rounds"][0]["state"], "received")
+            with self.assertRaises(ValueError):
+                review_thread.receipt(self.tasks, "demo", item["id"], "覆盖")
+            review_thread.bind(self.tasks, "demo", clear=True)
+            self.assertFalse(self.get()["destination"])
+
+    def test_round_snapshot_and_mixed_feedback(self):
+        before = self.spec.read_bytes()
+        sheet = self.send(self.get(), frame=4, text="字幕")
+        doc = self.path.parent / "original.txt"
+        doc.write_text("测试文档", encoding="utf-8")
+        token = server.review_images.issue_ticket(doc, doc.stat())
+        sheet = self.send(sheet, "import", "chat0001", text="微信\n[文档 1]", documents=[token], messageCount=2)
+        doc.unlink()
+        ids = ["review01", "chat0001"]
+        for bad in [[], ["missing"], ids + ids]:
+            with self.assertRaises((HTTPException, ValidationError)):
+                self.queue_round(sheet, bad)
+        with self.assertRaises(HTTPException):
+            self.queue_round(sheet, ids, "cross-site")
+        deliver, *args = self.queue_round(sheet, ids)
+        self.assertEqual(self.get()["rounds"][0]["state"], "sending")
+        with self.assertRaises(HTTPException):
+            self.queue_round(self.get(), ids)
+        with patch.object(review_rounds, "analyze", return_value="1. 修改字幕，待确认。"):
+            deliver(*args)
+        received = self.open()["get_review"]("demo")
+        first = received["rounds"][0]
+        self.assertEqual(first["state"], "received")
+        self.assertEqual(first["notes"][1]["messageCount"], 2)
+        with self.assertRaises(HTTPException):
+            self.queue_round(received, ids)
+        edited = self.send(received, "edit", text="新意见")
+        after = self.send(edited, "delete", "chat0001")
+        self.assertEqual(after["rounds"][0], first)
+        name = first["notes"][1]["documents"][0]
+        self.assertIn("测试文档", str(self.routes["review_media"]("demo", name)))
+        self.assertEqual(before, self.spec.read_bytes())
+
+    def test_failed_round_retry_and_readonly_process(self):
+        sheet = self.send(self.get(), frame=20, text="保留原文")
+        deliver, *args = self.queue_round(sheet, ["review01"])
+        with patch.object(review_rounds, "analyze", side_effect=OSError):
+            deliver(*args)
+        failed = self.get()
+        self.assertEqual(failed["rounds"][0]["state"], "failed")
+        self.assertEqual(sheet["notes"], failed["notes"])
+        deliver, *args = self.queue_round(failed, ["review01"])
+
+        def result(cmd, **kwargs):
+            self.assertEqual(cmd[cmd.index("--sandbox") + 1], "read-only")
+            self.assertEqual(cmd[cmd.index("-c") + 1], "mcp_servers={}")
+            self.assertIn("保留原文", kwargs["input"])
+            self.assertNotIn("保留原文", cmd)
+            Path(cmd[cmd.index("-o") + 1]).write_text("待确认", encoding="utf-8")
+            return Mock(returncode=0)
+
+        with patch.dict("os.environ", CODEX_APP_RUNTIME_CLI_PATH=str(self.spec)), \
+                patch.object(review_rounds.subprocess, "run", side_effect=result):
+            deliver(*args)
+        self.assertEqual(self.get()["rounds"][1]["reply"], "待确认")
+
+    def test_review_launch_failure_does_not_echo_feedback(self):
+        sheet = self.send(self.get(), frame=0, text="测试隐私文字")
+        deliver, *args = self.queue_round(sheet, ["review01"])
+        result = Mock(returncode=1, stderr="Error loading config.toml: invalid transport\nuser\n测试隐私文字")
+        with patch.dict("os.environ", CODEX_APP_RUNTIME_CLI_PATH=str(self.spec)), \
+                patch.object(review_rounds.subprocess, "run", return_value=result):
+            deliver(*args)
+        receipt = self.get()["rounds"][0]
+        self.assertEqual(receipt["state"], "failed")
+        self.assertIn("启动配置", receipt["reply"])
+        self.assertNotIn("隐私", receipt["reply"])
 
     def test_version_and_legacy_isolation(self):
         atomic_json(self.tasks / "old/project/spec.json", self.doc)

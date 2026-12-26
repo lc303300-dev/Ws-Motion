@@ -149,8 +149,13 @@ def film(project, action):
     code, sheet = _http_json("http://127.0.0.1:8765/api/review?project=" + quote(key, safe=""))
     if code != 200:
         raise RuntimeError("无法读取成片意见")
-    return dict(project=key, url=studio["url"] + ("&" if "?" in studio["url"] else "?") + "review=1",
-                notes=sheet["notes"] if action == "results" else len(sheet["notes"]))
+    result = dict(project=key, url=studio["url"] + ("&" if "?" in studio["url"] else "?") + "review=1",
+                  notes=sheet["notes"] if action == "results" else len(sheet["notes"]))
+    if sheet.get("rounds"):
+        result["rounds"] = ([dict(id=r["id"], createdAt=r["createdAt"], state=r["state"],
+                                  reply=r["reply"], noteIds=[n["id"] for n in r["notes"]])
+                             for r in sheet["rounds"]] if action == "results" else len(sheet["rounds"]))
+    return result
 
 
 def execute(action, board=None, template=None, title=None, source=None, items=None,

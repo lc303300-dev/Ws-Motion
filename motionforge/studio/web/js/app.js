@@ -1,16 +1,17 @@
 import { ViewportSocket, api, projectId } from "./ws.js?v=10";
-import { reviewMode } from "./review.js?v=9";
+import { reviewMode } from "./review.js?v=34";
 import { Gizmo, inverseVector } from "./gizmo.js?v=2";
 import { alignDelta, canMove, canvasBox, references } from "./alignment.js";
-import { Timeline } from "./timeline.js?v=25";
+import { Timeline } from "./timeline.js?v=38";
 import { motionNeural } from "./motion-neural.js?v=2";
-import { cutDesk, cutting } from "./cut.js?v=13";
+import { clipNeighbors, cutDesk, cutting } from "./cut.js?v=26";
 import { editedValue, inspector, transformAt, transformPatch } from "./inspector.js?v=6";
 import { RAMPlayer } from "./ram_player.js?v=6";
-import { GPUPlayer, precisionReason } from "./gpu_player.js?v=18";
+import { GPUPlayer, precisionReason } from "./gpu_player.js?v=19";
 import { audition } from "./cut-tracks.js";
 import { view as cutView, choice } from "./cut-view.js";
-import { SourceInspector } from "./media.js?v=5";
+import { SourceInspector } from "./media.js?v=6";
+import { motionComposer } from "./motion-message.js?v=9";
 import { confirmDelete } from "./confirm.js";
 import { versionTime } from "./version-time.js";
 
@@ -428,17 +429,11 @@ $("alignment").onclick = event => {
   shiftBox(box, ...alignDelta(box, target, command));
   $("gizmo").focus({ preventScroll: true });
 };
-$("agent-context").onclick = async () => {
+function motionContext() {
   const { clip, audio } = selectedClip();
-  if (!clip) return;
-  const context = [project.projectId || projectId, timecode(time), clip && (audio ? "音轨" : "图层"),
+  return [project.projectId || projectId, timecode(time), clip && (audio ? "音轨" : "图层"),
     clip?.group, clip?.name || clip?.comment, clip?.id, clip?.assetId ?? clip?.sourceInk?.assetId].filter(Boolean).join(" · ");
-  try {
-    await navigator.clipboard.writeText(context);
-    $("agent-context").textContent = "已复制，可粘贴到对话";
-    setTimeout(() => { $("agent-context").textContent = "复制给 Agent"; }, 2000);
-  } catch { window.prompt("复制选中项信息", context); }
-};
+}
 
 const gizmo = new Gizmo($("gizmo"), {
   pick: (id, event) => {
@@ -559,7 +554,7 @@ function select(id, keepTimeline = false, keepGizmo = false) {
   }
   selectedAudio = null;
   selected = id;
-  $("alignment").closest(".inspector").scrollTop = 0;
+  $("inspector-scroll").scrollTop = 0;
   canvas.dataset.selected = selected || "";
   if (!keepTimeline) timeline.reveal(selected);
   else timeline.setSelection(selected);
@@ -580,7 +575,7 @@ stage.parentElement.addEventListener("pointerdown", event => {
 function selectAudio(id) {
   selected = null;
   selectedAudio = id;
-  $("alignment").closest(".inspector").scrollTop = 0;
+  $("inspector-scroll").scrollTop = 0;
   canvas.dataset.selected = "";
   timeline.setSelection(null, id);
   gizmo.update(probe, null, main().width, main().height);
@@ -596,10 +591,16 @@ function selectedClip() {
   return { audio, list, index, clip: list[index], path };
 }
 
+const composer = motionComposer(api, desk?.copyContext ?? motionContext, () => {
+  if (desk) return { fingerprint: project.fingerprint, seconds: time, ...desk.messageTarget() };
+  const { clip, audio } = selectedClip();
+  return { fingerprint: project.fingerprint, seconds: time, clipId: clip?.id ?? null,
+    kind: !clip ? "canvas" : audio ? "audio" : "layer" };
+});
+
 const clipActions = $("clip-actions");
 const clipToggle = clipActions.querySelector('[data-action="toggle"]');
 function updateClipActions({ clip, audio }) {
-  $("agent-context").hidden = !clip;
   clipActions.hidden = !clip;
   if (!clip) return;
   const off = clip.enabled === false;
@@ -719,6 +720,7 @@ function hydrate(data, message) {
     timeline.setCachedFrames([]);
   }
   project = data;
+  composer.connect(data.projectId);
   for (const id of ["motion-mode","cut-mode"]) {
     $(id).disabled = false;
     $(id).setAttribute("aria-pressed", String((id === "cut-mode") === cutting));
@@ -732,11 +734,8 @@ function hydrate(data, message) {
   previewEngine.value = reason || engine === "skia" ? "skia" : "gpu";
   if (!isGpu()) gpu.pauseAllVideos();
   socket ??= connectViewport();
-  $("grade-link").style.display = cutting || data.gradeProject ? "" : "none";
-  if(!cutting)$("grade-link").title = "打开调色配方";
-  $("grade-link").onclick = async e => {
-    e.preventDefault();
-    if(cutting)return desk.toggleGrade();
+  $("grade-link").hidden = cutting || !data.gradeProject;
+  $("grade-link").onclick = $("grade-link").hidden ? null : async () => {
     await prepareNavigation();
     location.assign("/grade?" + new URLSearchParams({project: data.gradeProject, t: time.toFixed(2)}));
   };
@@ -756,7 +755,6 @@ function hydrate(data, message) {
   $("versions-link").disabled = data.projectId === ".";
   $("current-version").textContent = data.versionName;
   $("versions-link").title = "当前版本 · " + data.versionName + " · 打开版本管理";
-  $("agent-context").disabled = false;
   $("version-create").disabled = !!data.externalError || data.projectId === ".";
   if (resume && resume.projectId === project.projectId) {
     selected = resume.selected;
@@ -772,9 +770,8 @@ function hydrate(data, message) {
   if (selected && !selectedLayer()) selected = null;
   if (selectedAudio !== null && !selectedClip().clip) selectedAudio = null;
   canvas.dataset.selected = selected || "";
-  $("project-name").textContent = project.projectTitle || project.spec.meta.title || "MotionForge";
-  $("project-name").title = $("project-name").textContent;
-  document.title = $("project-name").textContent + " · " + data.versionName;
+  const projectTitle = project.projectTitle || project.spec.meta.title || "MotionForge";
+  document.title = projectTitle + " · " + data.versionName;
   $("duration").textContent = `/ ${timecode(project.spec.meta.duration)}`;
   $("frame-rate").textContent = `${project.spec.meta.fps} fps`;
   $("undo").disabled = !data.canUndo;
@@ -912,6 +909,7 @@ function editorState() {
 }
 
 const review = reviewMode({
+  clipNeighbors,
   api, timecode, frameAt, totalFrames, editorState, prepareNavigation,
   project: () => project, time: () => time, playing: () => !!(ram.session || gpu.session),
   displayed: () => canvas.dataset.revision === String(project.revision) ? Number(canvas.dataset.frame) : NaN,

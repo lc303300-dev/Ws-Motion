@@ -1,5 +1,5 @@
 import { projectId } from "./ws.js?v=9";
-import { binFolders } from "./bin-folders.js";
+import { binFolders } from "./bin-folders.js?v=2";
 import { confirmDelete } from "./confirm.js";
 
 const $ = id => document.getElementById(id);
@@ -10,10 +10,17 @@ function url(row, args = {}) {
   return "/api/sources/" + row.id + "?" + params;
 }
 
-// Bin membership and source marks are independent of the composition and its playhead.
+// Source marks stay independent of the composition and its playhead.
 export function sourceBin(api, pause) {
   const library = $("cut-library"), dialog = $("source-preview"), video = $("source-video");
   const image = $("source-frame"), slider = $("source-position"), use = $("source-use");
+  const playback = $("source-play"), intervalLabel = $("source-range");
+  function setPlaying(playing) {
+    const label = playing ? "暂停" : "播放";
+    playback.title = label+" (空格)";
+    playback.setAttribute("aria-label",label);
+    playback.querySelector("path").setAttribute("d",playing ? "M6 5h4v14H6zM14 5h4v14h-4z" : "M7 4.5 19 12 7 19.5Z");
+  }
   const marks = new Map(), chip = $("source-selection");
   let source, mark, base = 0, timer, request = 0, selection = "";
   const rate = () => source.fps || 100;
@@ -22,7 +29,8 @@ export function sourceBin(api, pause) {
   function display() {
     slider.value = mark.frame;
     $("source-clock").textContent = fixed(seconds()) + " / " + fixed(source.duration) + " s";
-    $("source-range").textContent = "源片区间  " + range() + "　·　" + (source.fps ? source.fps.toFixed(2) + " fps" : "音频");
+    intervalLabel.hidden = mark.start===0 && mark.end===Number(slider.max)+1;
+    if (!intervalLabel.hidden) intervalLabel.textContent = "选段 " + range();
   }
   function stop() {
     request++;
@@ -33,7 +41,7 @@ export function sourceBin(api, pause) {
     video.load();
     video.hidden = true;
     image.hidden = source?.kind === "audio";
-    $("source-play").textContent = "播放";
+    setPlaying(false);
   }
   function seek(frame,delay = 0) {
     stop();
@@ -53,7 +61,7 @@ export function sourceBin(api, pause) {
     if (audio) video.currentTime = seconds();
     video.hidden = false;
     image.hidden = true;
-    $("source-play").textContent = "暂停";
+    setPlaying(true);
     video.ontimeupdate = () => {
       mark.frame = Math.min(Number(slider.max),Math.floor((base+video.currentTime)*rate()));
       display();
@@ -67,7 +75,8 @@ export function sourceBin(api, pause) {
     catch {
       if (token !== request) return;
       seek(mark.frame);
-      $("source-range").textContent = "播放失败，可拖动查看原帧";
+      intervalLabel.hidden = false;
+      intervalLabel.textContent = "播放失败，可拖动查看原帧";
     }
   }
   function open(row) {
@@ -76,13 +85,18 @@ export function sourceBin(api, pause) {
     const total = Math.max(1,Math.ceil((row.duration || 0)*rate()-1e-6));
     if (!marks.has(row.id)) marks.set(row.id,{frame:0,start:0,end:total});
     mark = marks.get(row.id);
-    $("source-name").textContent = row.relative;
+    $("source-name").textContent = row.name;
+    $("source-name").title = row.relative;
+    $("source-rate").textContent = row.fps ? Number(row.fps.toFixed(2))+" fps" : "";
     slider.max = total-1;
     slider.step = 1;
     stop();
     image.removeAttribute("src");
     const still = row.kind === "image";
-    for (const el of [slider,...dialog.querySelectorAll("footer > :not(#source-use)"),$("source-range")]) el.hidden = still;
+    for (const el of [slider,$("source-clock"),dialog.querySelector(".source-transport"),$("source-reset")]) el.hidden = still;
+    intervalLabel.hidden = true;
+    use.title = still ? "图片交给 Agent" : "选段交给 Agent";
+    use.setAttribute("aria-label",use.title);
     if (still) image.src = url(row);
     else seek(mark.frame);
     dialog.showModal();
@@ -92,21 +106,24 @@ export function sourceBin(api, pause) {
   slider.oninput = () => seek(Number(slider.value),80);
   $("source-minus").onclick = () => seek(mark.frame-1);
   $("source-plus").onclick = () => seek(mark.frame+1);
-  $("source-play").onclick = play;
-  $("source-in").onclick = () => {
-    mark.start = mark.frame;
-    if (mark.end <= mark.start) mark.end = Number(slider.max)+1;
-    display();
-  };
-  $("source-out").onclick = () => {
-    mark.end = mark.frame+1;
-    if (mark.start >= mark.end) mark.start = 0;
-    display();
-  };
-  $("source-reset").onclick = () => { mark.start = 0; mark.end = Number(slider.max)+1; display(); };
+  playback.onclick = play;
+  $("source-reset").onclick = () => { mark.start = 0; mark.end = Number(slider.max)+1; seek(0); };
   dialog.onkeydown = e => {
     if (source.kind === "image") return;
-    const id = {KeyI:"in",KeyO:"out",ArrowLeft:"minus",ArrowRight:"plus",Space:"play"}[e.code];
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.code==="KeyI" || e.code==="KeyO") {
+      e.preventDefault();
+      if (e.code==="KeyI") {
+        mark.start = mark.frame;
+        if (mark.end <= mark.start) mark.end = Number(slider.max)+1;
+      } else {
+        mark.end = mark.frame+1;
+        if (mark.start >= mark.end) mark.start = 0;
+      }
+      display();
+      return;
+    }
+    const id = {ArrowLeft:"minus",ArrowRight:"plus",Space:"play"}[e.code];
     if (id) { e.preventDefault(); $("source-"+id).click(); }
   };
   use.onclick = () => {
@@ -143,6 +160,12 @@ export function sourceBin(api, pause) {
           img.src = url(row,{thumb:true});
           art.append(img);
         }
+        if (row.assetIds?.length) {
+          const badge = document.createElement("span");
+          badge.className = "bin-in-use";
+          badge.textContent = "使用中";
+          art.append(badge);
+        }
         if (row.duration) {
           const stamp = document.createElement("small");
           stamp.textContent = Math.floor(row.duration/60) + ":" + String(Math.floor(row.duration%60)).padStart(2,"0");
@@ -171,5 +194,5 @@ export function sourceBin(api, pause) {
         library.append(tile);
       }
   });
-  return {selection: () => selection,file:folders.file};
+  return {selection: () => selection,file:folders.file,sync:folders.sync};
 }

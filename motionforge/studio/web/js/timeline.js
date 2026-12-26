@@ -1,5 +1,5 @@
 import { releaseStrip, stripArt } from "./strip.js?v=3";
-import { cutting, cutRows } from "./cut.js?v=13";
+import { cutting, cutRows } from "./cut.js?v=26";
 
 const $ = id => document.getElementById(id);
 const typeLabels = { video: "视频", image: "图片", text: "文字", shape: "形状", precomp: "合成", solid: "色块", null: "控制" };

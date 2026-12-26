@@ -48,6 +48,59 @@ class EditorialTests(unittest.TestCase):
         source_bin.organize(self.spec, dict(op="restore", key=key))
         self.assertEqual(len(source_bin.inventory(self.spec)["items"]), 2)
 
+    def test_bin_includes_referenced_videos_without_copying_or_reviving_removed_files(self):
+        from motionforge.studio import source_bin
+        from motionforge.studio.server import create_app
+        from tests.test_export_perf import _write_mp4
+        movie = self.spec.parent / "shot.mp4"
+        _write_mp4(movie)
+        self.doc["assets"] = {key: dict(type="video", src=movie.name) for key in ("a", "b")}
+        self.doc["compositions"]["main"]["layers"] = [
+            dict(id=str(i), type="video", assetId=key) for i,key in enumerate(("a","a","b"))]
+        atomic_json(self.spec, self.doc)
+        before = self.spec.read_bytes()
+        app = create_app(self.spec, tasks=self.task)
+        api = {r.path:r.endpoint for r in app.routes if "GET" in getattr(r,"methods",())}
+        data = api["/api/source-bin"]()
+        self.assertEqual(data, source_bin.inventory(self.spec))
+        row, = data["items"]
+        self.assertEqual(row["assetIds"], ["a","b"])
+        self.assertEqual(row["src"], movie.name)
+        self.assertEqual(row["duration"], .4)
+        self.assertFalse(source_bin.manifest(self.spec).exists())
+        key = row["id"]
+        frame = api["/api/sources/{key}"]
+        self.assertTrue(frame(key, thumb=True).body.startswith(b"\xff\xd8"))
+        self.assertEqual(Path(frame(key, raw=True).path), movie)
+        source_bin.organize(self.spec, dict(op="remove",key=key))
+        self.assertEqual(api["/api/source-bin"]()["removed"], [row])
+        self.assertEqual(api["/api/source-bin"]()["items"], [])
+        source_bin.organize(self.spec, dict(op="restore",key=key))
+        self.assertEqual(api["/api/source-bin"]()["items"], [row])
+        self.assertEqual(self.spec.read_bytes(),before)
+        self.assertFalse((self.spec.parent/"assets/bin").exists())
+
+    def test_bin_prefers_registered_source_and_marks_missing_video_offline(self):
+        from motionforge.studio import source_bin
+        from tests.test_export_perf import _write_mp4
+        root = self.task / "originals"
+        root.mkdir()
+        _write_mp4(root / "original.mp4")
+        config = self.task / "02-work/source-library.json"
+        config.parent.mkdir()
+        atomic_json(config, {"root":str(root)})
+        key, = source_library.original_files(self.spec)
+        self.doc["assets"] = dict(v=dict(type="video",src="proxy.mp4",sourceKey=key),
+                                  gone=dict(type="video",src="missing.mp4"))
+        self.doc["compositions"]["main"]["layers"] = [
+            dict(id="shot", type="video", assetId="v"),dict(id="lost",type="video",assetId="gone")]
+        atomic_json(self.spec, self.doc)
+        source, lost = source_bin.inventory(self.spec)["items"]
+        self.assertEqual(source["id"],key)
+        self.assertEqual(source["assetIds"],["v"])
+        self.assertNotIn("src",source)
+        self.assertTrue(lost["unavailable"])
+
     def test_source_bin_import_organize_and_reopen(self):
         import asyncio
         from fastapi import HTTPException, Request

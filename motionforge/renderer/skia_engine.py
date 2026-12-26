@@ -60,8 +60,7 @@ class Renderer:
         self.enhanced = {}
         self._enhanced_still = (None, None)
         self.monitor_stills = {}
-        self.still_lut = cut_color.still_lane(project) and any(
-            a.kind == "lut" and a.enabled and a.amount for a in project.adjustments)
+        self._refresh_lut_targets()
         self.source_video_sizes = {}
         self.images = OrderedDict()
         self.image_bytes = 0
@@ -93,6 +92,11 @@ class Renderer:
             clip.close()
         self.videos.clear()
 
+    def _refresh_lut_targets(self):
+        has_lut = any(a.kind == "lut" and a.enabled and a.amount for a in self.project.adjustments)
+        self.still_lut = has_lut and cut_color.still_lane(self.project)
+        self.lut_cards = cut_color.solid_cards(self.project) if has_lut else set()
+
     def replace_project(self, project):
         if self.project is project:
             return
@@ -115,6 +119,7 @@ class Renderer:
             self.buffers.clear()
         fonts_changed = self.project.fonts != project.fonts
         self.project = project
+        self._refresh_lut_targets()
         if fonts_changed:
             self.registry = FontRegistry(project, self.root)
             self.shaper = TextShaper(self.registry)
@@ -170,7 +175,7 @@ class Renderer:
         skip = 0
         clear = skia.ColorTRANSPARENT if alpha else color(self.project.meta.backgroundColor[:7])
         dynamic_stills = self.still_lut or self.enhanced or self.monitor_stills
-        if not self.playback and not alpha and not dynamic_stills and 0 <= t < comp.duration:
+        if not self.playback and not alpha and not dynamic_stills and not self.lut_cards and 0 <= t < comp.duration:
             key = composition, width, height
             prefix, plated, prefix_boxes = self.static_prefix.get(key, (None, None, None))
             if prefix is None:
@@ -313,7 +318,7 @@ class Renderer:
 
     def _still_tail(self):
         """Verification windows must never change the rendered frames."""
-        if self.preview:
+        if self.preview or self.still_lut or self.lut_cards:
             return None
         comp = self.project.compositions["main"]
         time = 0.0
@@ -568,10 +573,7 @@ class Renderer:
                         operation = skia.ClipOp.kDifference if mask.inverted else skia.ClipOp.kIntersect
                         target.clipPath(skia_path(mask.path), operation, True)
                     if layer.type == "solid":
-                        solid_paint = skia.Paint(Color=color(layer.fill or "#FFFFFF"))
-                        if state.opacity < 0.999999:
-                            solid_paint.setAlphaf(solid_paint.getAlphaf() * state.opacity)
-                        target.drawRect(skia.Rect.MakeWH(bounds[2], bounds[3]), solid_paint)
+                        content(target, state.opacity)
                     else:
                         media_paint = skia.Paint(Alphaf=state.opacity) if state.opacity < 0.999999 else None
                         content(target, media_paint)
@@ -696,8 +698,12 @@ class Renderer:
         kind = layer.type
         if kind == "solid":
             width, height = layer.width or comp.width, layer.height or comp.height
-            paint = skia.Paint(Color=color(layer.fill or "#FFFFFF"))
-            return (0, 0, width, height), lambda canvas: canvas.drawRect(skia.Rect.MakeWH(width, height), paint)
+            fill = layer.fill or "#FFFFFF"
+            if layer.id in self.lut_cards and layer_path == ("main", layer.id):
+                fill = cut_color.grade_fill(fill, cut_color.card_recipe(self.project, self.root, t))
+            def draw_solid(canvas, opacity=1.0):
+                canvas.drawRect(skia.Rect.MakeWH(width, height), skia.Paint(Color=color(fill, opacity)))
+            return (0, 0, width, height), draw_solid
         if kind in {"image", "video"}:
             fit = layer.fit or ("cover" if kind == "video" else "native")
             if kind == "image":

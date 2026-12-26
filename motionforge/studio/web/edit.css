@@ -1,5 +1,4 @@
 /* Studio editing surfaces. Keep the original compact palette and native controls. */
-.toolbar .project-name { min-width: 0; }
 .toolbar .save-status { max-width: 15vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #versions-link {
   display: inline-flex; align-items: center; gap: 9px; flex: none; max-width: clamp(155px, 22vw, 320px);
@@ -72,16 +71,13 @@
 .gizmo.picking polygon:hover { stroke: #ffc579; }
 .gizmo line.snap-guide { stroke: #ff81ba; stroke-width: 1.4; }
 .gizmo rect.diagonal { cursor: nesw-resize; }
-.inspector { scrollbar-width: thin; }
+#inspector-scroll { min-height:0; overflow:auto; scrollbar-width:none; overscroll-behavior:contain; }
 .inspector-content { padding: 11px 14px; }
 .inspector-content input[type=color] { height: 30px; padding: 1px 3px; cursor: pointer; }
 .studio-tips { color: #d3dce4; line-height: 1.8; margin: 3px 0; }
 .studio-tips span { display: block; font-size: 12px; color: #a1b1c2; margin-top: 6px; }
 .inspector-header { position: sticky; top: 0; z-index: 2; flex: none; display: grid;
   background: var(--panel); padding-bottom: 6px; }
-#agent-context { margin: 12px 12px 0; font-size: 13px; font-weight: 600;
-  background: #433565; border-color: #75619f; color: #eee5ff; }
-#agent-context:hover:not(:disabled) { background: #594686; border-color: #b5a0ed; }
 #alignment { padding: 10px 13px; border-bottom: 1px solid var(--border); font-size: 12px; }
 .align-target label, #motion-scope { white-space: nowrap; color: #b0bdc9; }
 #alignment select, #alignment button { padding: 4px 6px; }

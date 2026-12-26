@@ -1,6 +1,6 @@
 ---
 name: wsmotion-studio
-description: MotionForge 制片、逐镜制作决策、剪辑、素材索引、即梦逐镜提示词与验收。单纯启动或查状态直接用 MCP。
+description: MotionForge 制片、短剧模式、逐镜制作决策、剪辑、素材索引、即梦提示词与验收。单纯启动或查状态直接用 MCP。
 ---
 
 只打开 Studio 用一次 `wsmotion_studio_start`，apiReady 为真即返回 url。无需预查、读工程或开浏览器。

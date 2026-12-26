@@ -5,7 +5,7 @@ guide.setAttribute("aria-labelledby","ai-title");
 guide.style.cssText = "width:590px;max-width:94vw;max-height:85vh;overflow:auto;line-height:1.65";
 guide.innerHTML = `
   <form method="dialog" style="float:right"><button autofocus>关闭</button></form>
-  <h2 class="confirm-title" id="ai-title">AI 神经增强</h2>
+  <h2 class="confirm-title" id="ai-title">DLSS</h2>
   <p role="status" style="color:var(--accent)"></p>
   <details id="ai-install">
     <summary>安装或修复增强组件</summary>
@@ -28,7 +28,7 @@ guide.innerHTML = `
   </details>
   <p id="ai-restart">命令成功后重启 Studio，再点「重新检查」。暂时跳过仍可普通剪辑。</p>
   <strong>如何看效果</strong>
-  <p>打开原片版本 → Agent 剪辑 → AI 增强 → + AI 神经增强。先用 B 均衡、单遍，拖动紫色效果条调整范围，用「精校当前帧」检查细节。三维烘焙已增强的画面请避免重复处理。</p>
+  <p>打开原片版本 → 剪辑 → DLSS → 添加。先用 B 均衡、单遍，拖动紫色效果条调整范围，用「精校当前帧」检查细节。三维烘焙已增强的画面请避免重复处理。</p>
   <button id="ai-check">重新检查</button>
   <a style="margin-left:1em" href="https://github.com/lc303300-dev/Ws-Motion/blob/main/WINDOWS-DEPLOYMENT.md" target="_blank" rel="noopener">完整部署与排错</a>`;
 document.body.append(guide);
@@ -56,7 +56,7 @@ async function refresh() {
     if (!result.ok) throw Error();
     const {state, missing} = await result.json();
     const ok = state === "verified";
-    trigger.textContent = ok ? "AI 环境" : state === "verify" ? "AI 待验收" : "配置 AI 增强";
+    trigger.textContent = ok ? "AI 环境" : state === "verify" ? "AI 待验收" : "配置 DLSS";
     trigger.style.color = ok ? "" : "var(--accent)";
     guide.querySelector("#ai-install").open = state === "missing";
     guide.querySelector("#ai-verify").open = state === "verify";

@@ -164,6 +164,39 @@ class ColorPipeline(unittest.TestCase):
         self.doc["adjustments"][-1].update(start=2.08,end=3)
         Project.model_validate(self.doc)
 
+    def test_clip_curves(self):
+        for points in ([], [[0,0],[0,1],[1,1]], [[0,0],[.9,1]], [[0,0],[1,2]]):
+            with self.assertRaises(ValidationError):
+                ClipGrade(curves={"g":points})
+        self.assertFalse(cut_color.curve_key(ClipGrade(curves={"rgb":[[0,0],[1,1]]})))
+        p = Project.model_validate(self.doc)
+        layer = p.compositions["main"].layers[0]
+        layer.grade = ClipGrade(curves={"r":[[0,0],[.75,.25],[1,1]],"rgb":[[0,0],[.5,.75],[1,1]]})
+        table = cut_color.recipe(p,self.root,layer,0)[0]
+        middle = len(table)//2
+        self.assertEqual(table[middle-1:middle+2], bytes([64,191,191]))
+        layer.grade.enabled = False
+        self.assertIsNone(cut_color.recipe(p,self.root,layer,0))
+
+    def test_curve_in_jianying_lut(self):
+        from motionforge.export.native_grade import attach_grades
+        (self.root/"test.cube").write_text("LUT_3D_SIZE 2\n"+"1 0 0\n"*8,encoding="utf-8")
+        self.doc["adjustments"] = [dict(self.lut,start=0,end=5,amount=.25)]
+        p = Project.model_validate(self.doc)
+        shots = p.compositions["main"].layers[:2]
+        for layer, y in zip(shots, [.25,.75]):
+            layer.grade = ClipGrade(inputLut="test.cube",inputAmount=.5,curves={"rgb":[[0,0],[.5,y],[1,1]]})
+        segments = [dict(material_id="a",extra_material_refs=[]) for _ in shots]
+        data = dict(tracks=[dict(segments=segments)],materials=dict(videos=[dict(id="a",path="proxy.mp4")]))
+        attach_grades(data,shots,p,self.root,self.root)
+        for seg,layer in zip(segments,shots):
+            fx = {e["type"]:e for e in data["materials"]["effects"] if e["id"] in seg["extra_material_refs"]}
+            self.assertEqual(len(fx),8)
+            self.assertEqual(fx["lut"]["value"],1)
+            cube = cut_color.read_cube(*cut_color.cube_path(self.root,fx["lut"]["name"]))
+            expected = cut_color.recipe(p,self.root,layer,layer.start)[0]
+            np.testing.assert_allclose(cube.ravel()*255,np.frombuffer(expected,dtype=np.uint8),atol=.51)
+
     def test_clip_input_lut_bypass_and_amount(self):
         (self.root/"test.cube").write_text("LUT_3D_SIZE 2\n"+"1 0 0\n"*8,encoding="utf-8")
         p = Project.model_validate(self.doc)
@@ -195,6 +228,60 @@ class ColorPipeline(unittest.TestCase):
         np.testing.assert_allclose(pixel(), [160,32,32,160],atol=2)
         p.adjustments[1].enabled = False
         np.testing.assert_allclose(pixel(), [64,64,64,160],atol=2)
+
+    def test_full_frame_card_follows_timed_lut_but_overlays_do_not(self):
+        from motionforge.renderer.skia_engine import Renderer
+        (self.root/"test.cube").write_text("LUT_3D_SIZE 2\n"+"1 0 0\n"*8, encoding="utf-8")
+        main = self.doc["compositions"]["main"]
+        main["layers"][0]["out"] = .5
+        main["layers"][1]["in"] = 3.5
+        card = dict(id="rest", type="solid", fill="#00ff00", width=main["width"],
+                    height=main["height"], out=3.5, **{"in": .5})
+        main["layers"] = [dict(card, id="back", **{"in": 0}), *main["layers"][:2],
+                          card, main["layers"][2]]
+        project = Project.model_validate(self.doc)
+        self.assertEqual(cut_color.solid_cards(project), {"rest"})
+        for edge in [None, 480]:
+            renderer = Renderer(project, self.root, playback_edge=edge)
+            try:
+                for t, expected in [(.96, [0,255,0]), (1, [255,0,0]), (3, [0,255,0])]:
+                    surface, _ = renderer.render(t, scale=.2)
+                    pixels = surface.makeImageSnapshot().toarray(colorType=skia.kRGBA_8888_ColorType)
+                    h,w = pixels.shape[:2]
+                    np.testing.assert_array_equal(pixels[h//2,w//2,:3], expected)
+                    np.testing.assert_array_equal(pixels[2,2,:3], [255,255,255])
+            finally:
+                renderer.close()
+
+    def test_card_lut_changes_in_live_renderer_and_static_tail(self):
+        from motionforge.renderer.skia_engine import Renderer
+        (self.root/"test.cube").write_text("LUT_3D_SIZE 2\n"+"1 0 0\n"*8,encoding="utf-8")
+        self.doc["assets"] = {}
+        self.doc["compositions"]["main"]["layers"] = [dict(id="paper",type="solid",fill="#0000ff")]
+        self.doc["adjustments"] = []
+        r = Renderer(Project.model_validate(self.doc), self.root)
+        def rgb(t):
+            return list(r.rgba(t, scale=.1)[:3])
+        try:
+            self.assertEqual(rgb(1), [0,0,255])
+            for amount, enabled, expected in [(.5,True,[128,0,128]), (1,True,[255,0,0]),
+                                              (0,True,[0,0,255]), (1,False,[0,0,255])]:
+                self.doc["adjustments"] = [dict(self.lut, amount=amount, enabled=enabled)]
+                r.replace_project(Project.model_validate(self.doc))
+                self.assertEqual(rgb(.96), [0,0,255])
+                self.assertEqual(rgb(1), expected)
+                self.assertEqual(rgb(3), [0,0,255])
+        finally:
+            r.close()
+
+    def test_lut_reads_padded_video_rows(self):
+        data = np.zeros((3,7,4),dtype=np.uint8)
+        data[:,:5] = [32,64,128,255]
+        info = skia.ImageInfo.Make(5,3,skia.kBGRA_8888_ColorType,skia.kOpaque_AlphaType)
+        image = skia.Image.MakeRasterData(info,skia.Data.MakeWithCopy(data.tobytes()),28)
+        cube = cut_color.build(None,(0,)*7,None,0)
+        result = cut_color.grade_image(image,cube).toarray(colorType=skia.kBGRA_8888_ColorType)
+        np.testing.assert_allclose(result,data[:,:5],atol=1)
 
     def test_nonstandard_cube_and_missing_original_rejected(self):
         path = self.root/"bad.cube"

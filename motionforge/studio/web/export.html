@@ -61,7 +61,7 @@
           </select>
           <p class="minor" data-export-for="mov" hidden>ProRes 4444 · 保留 Alpha 通道。需要排除底图时，请让 Agent 设置透明导出范围。</p>
           <div id="neural-options" hidden>
-            <label>AI 神经增强<input id="export-neural" type="checkbox" aria-describedby="neural-hint"></label>
+            <label>DLSS<input id="export-neural" type="checkbox" aria-describedby="neural-hint"></label>
             <p class="minor" id="neural-hint"></p>
           </div>
           <button type="submit" class="primary" id="export" disabled>开始导出</button>
@@ -107,7 +107,7 @@
         </button>
         <div id="bundle-format-menu" class="bundle-select-menu" role="listbox" aria-labelledby="bundle-format-label" hidden></div>
       </div>
-      <p id="native-block" class="minor" hidden>神经增强已开启。请先回到时间线关闭所有神经增强图层，再导出剪映或 Pr 工程。</p>
+      <p id="native-block" class="minor" hidden>DLSS 已开启。请先回到时间线关闭所有 DLSS 图层，再导出剪映或 Pr 工程。</p>
       <label for="bundle-mode" data-bundle-for="bundle">打包方式</label>
       <select id="bundle-mode" data-bundle-for="bundle">
         <option value="bundle_full">全量工程包（含相机原片）</option>
@@ -144,6 +144,6 @@
       </div>
     </form>
   </dialog>
-  <script type="module" src="/static/js/export.js?v=14"></script>
+  <script type="module" src="/static/js/export.js?v=15"></script>
 </body>
 </html>

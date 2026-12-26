@@ -11,6 +11,7 @@ from starlette.concurrency import run_in_threadpool
 from PIL import Image
 
 from motionforge.io import atomic_json
+from motionforge.schema import load_project
 from . import source_library as library
 
 _lock = RLock()
@@ -71,10 +72,15 @@ def imported(spec, data):
             for key, name in data["imports"].items()}
 
 
-def inventory(spec):
+def _project(spec, project):
+    return load_project(spec) if project is None and spec.is_file() else project
+
+
+def inventory(spec, project=None):
+    project = _project(spec, project)
     with _lock:
         data = read(spec)
-        rows = library.inventory(spec)
+        rows = library.inventory(spec, project)
     for row in rows:
         key = row["id"]
         row["folder"] = data["locations"].get(key, "")
@@ -85,7 +91,7 @@ def inventory(spec):
                 removed=[r for r in rows if r["id"] in removed])
 
 
-def organize(spec, command):
+def organize(spec, command, project=None):
     with _lock:
         data = read(spec)
         folders = set(data["folders"])
@@ -97,7 +103,7 @@ def organize(spec, command):
         removed = set(data.get("removed", []))
         if op in ("move", "remove", "restore"):
             key = command.get("key")
-            if not isinstance(key, str) or key not in library.files(spec):
+            if not isinstance(key, str) or key not in library.files(spec, _project(spec, project)):
                 raise ValueError("素材不存在")
             if op == "remove":
                 removed.add(key)
@@ -174,14 +180,16 @@ def install(app, workspace):
     @app.get("/api/source-bin")
     def get_bin(project: str | None = None):
         try:
-            return inventory(workspace(project).store.path)
+            store = workspace(project).store
+            return inventory(store.path, store.snapshot()[0])
         except (OSError, ValueError) as exc:
             raise HTTPException(422, "素材库不可用，请检查素材目录") from exc
 
     @app.post("/api/source-bin")
     def change_bin(command: dict, project: str | None = None):
         try:
-            return organize(workspace(project).store.path, command)
+            store = workspace(project).store
+            return organize(store.path, command, store.snapshot()[0])
         except (ValueError, OSError) as exc:
             raise HTTPException(422, str(exc)) from exc
 

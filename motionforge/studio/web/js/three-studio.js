@@ -253,7 +253,7 @@ async function checkDLSS5() {
 function refresh() {
   menu();
   $("dlss5").checked=!$("dlss5").disabled && scene.dlss5!==false;
-  for (const k of ["name","start","duration"]) $(k).value=scene[k];
+  for (const k of ["name","duration"]) $(k).value=scene[k];
   objects(); controls(); fit(); schedule();
 }
 async function select(key) {
@@ -344,9 +344,9 @@ function bind() {
     $("scenes").value=id;
     action(async()=>{ if (dirty) await save(); await select(key); });
   };
-  for (const k of ["name","start","duration"]) $(k).onchange=()=>{
+  for (const k of ["name","duration"]) $(k).onchange=()=>{
     const text=$(k).value.trim();
-    if (!text || (k!=="name" && (!Number.isFinite(+text)||+text<0||(k==="duration" && +text===0)))) {
+    if (!text || (k==="duration" && (!Number.isFinite(+text)||+text<=0))) {
       $(k).value=scene[k];return;
     }
     scene[k]=k==="name"?text:Number(text);

@@ -20,9 +20,6 @@ export function gradeMonitor(jump,message,remember) {
   function toggle(value) {
     enabled=value;
     document.body.classList.toggle("grading",enabled);
-    $("grade-link").setAttribute("aria-pressed",String(enabled));
-    $("grade-link").title=enabled?"退出调色台":"打开调色台";
-    $("grade-link").setAttribute("aria-controls","grade-tools");
     const loc=new URL(location.href);
     if(enabled)loc.searchParams.set("grade","1");
     else loc.searchParams.delete("grade");

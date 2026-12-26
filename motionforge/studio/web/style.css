@@ -61,7 +61,6 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, input:focus-
 .brand { font-size: 15px; font-weight: 650; display: flex; align-items: center; gap: 9px; letter-spacing: .1px; }
 .brandmark { width: 16px; height: 16px; background: var(--accent); clip-path: polygon(0 8%, 39% 8%, 55% 40%, 76% 8%, 100% 8%, 100% 92%, 76% 92%, 76% 45%, 52% 78%, 23% 45%, 23% 92%, 0 92%); }
 .toolbar-divider { width: 1px; background: var(--border); height: 24px; margin-inline: 4px; }
-.project-name { max-width: 37vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .save-status { color: #a4b7b7; font-size: 11px; white-space: nowrap; }
 .save-status[data-error="true"] { color: var(--danger); }
 .workspace {
@@ -71,9 +70,42 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, input:focus-
   height: calc(100dvh - 55px);
 }
 .stage-area.drop-target { outline: 2px solid var(--accent); outline-offset: -2px; background: #233637; }
-.source-properties { flex: none; display: grid; gap: 7px; padding: 12px 14px; border-top: 1px solid var(--border); }
-.source-properties h2 { margin: 0; font-size: 12px; }
-#media-source { color: var(--muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#motion-message { flex:none; margin-top:auto; padding:9px 12px; border-top:1px solid var(--border); }
+.motion-compose {
+  position:relative; height:42px; overflow:hidden; cursor:text;
+  background:#151b23; border:1px solid #414b58; border-radius:11px;
+  transition:height 230ms cubic-bezier(.32,0,.3,1.06), border-color 160ms;
+}
+.motion-compose:focus-within {
+  height:clamp(86px, calc(var(--lines,44px) + 52px), var(--limit,260px));
+  border-color:#9f87d5;
+  transition:height 310ms cubic-bezier(.22,1.38,.36,1), border-color 160ms;
+}
+@media (prefers-reduced-motion:reduce) {
+  .motion-compose,.motion-compose:focus-within { transition:none }
+}
+.motion-compose textarea,.motion-measure {
+  position:absolute; top:9px; left:11px; width:calc(100% - 22px);
+  padding:0; border:0; font-size:14px; line-height:22px; white-space:pre-wrap; overflow-wrap:anywhere;
+}
+.motion-measure { visibility:hidden; pointer-events:none }
+.motion-compose textarea {
+  width:calc(100% - 85px); height:22px; background:transparent; outline:none;
+  resize:none; overflow:hidden; scrollbar-width:none; overscroll-behavior:contain;
+}
+.motion-compose:focus-within textarea { width:calc(100% - 22px); height:max(22px,100% - 50px); overflow-y:auto }
+.motion-compose textarea::placeholder { color:#919eae; }
+#agent-context { right:40px }
+.motion-compose button { position:absolute; right:5px; bottom:5px; display:grid; place-items:center; width:30px; height:30px; padding:0;
+  border:1px solid #394453; border-radius:8px; color:#e4e7e9; background:#252e3b; }
+.motion-compose button:enabled:hover { background:#394459; border-color:#9f87d5; }
+.motion-compose button svg { position:absolute; inset:0; margin:auto; display:block; width:16px; height:16px;
+  stroke:currentColor; fill:none; stroke-linecap:round; stroke-linejoin:round; stroke-width:1.5; pointer-events:none }
+#motion-receipt { position:absolute; bottom:9px; left:11px; right:75px; line-height:22px; color:var(--accent);
+  font-size:12px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; pointer-events:none; }
+.motion-compose:not(:focus-within) #motion-text:not(:placeholder-shown) + #motion-receipt { visibility:hidden }
+.motion-compose:not(:focus-within):has(#motion-receipt:not([hidden])) #motion-text::placeholder { color:transparent }
+#motion-receipt.error { color:#ffc183; }
 #media-import { padding: 4px 6px; }
 .edit-danger { color: var(--danger); }
 #rename-value { width: 100%; padding: 7px 9px; margin-bottom: 12px; }
@@ -174,7 +206,6 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, input:focus-
 }
 @media (max-width: 690px) {
   .toolbar { height: auto; min-height: 55px; flex-wrap: wrap; padding-block: 8px; }
-  .project-name { max-width: 65vw; }
   .toolbar .spacer { flex-basis: 100%; height: 0; }
   .workspace {
     height: auto; grid-template-columns: minmax(0, 1fr);

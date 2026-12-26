@@ -38,7 +38,7 @@ for _action in LIST_ACTIONS:
 
 VIEW = {
     "at": "seconds", "zoom": "1–64", "quality": "eighth|quarter|half|sharp",
-    "engine": "gpu|skia", "ai": "smart|exact|manual|off", "tab": "shot|grade|lut|neural|speed",
+    "engine": "gpu|skia", "ai": "smart|exact|manual|off", "tab": "shot|grade|media|lut|neural|speed|sound",
     "tool": "select|blade|before|after", "grade": "boolean", "wipe": "0–100",
     "left": "raw|base|ai", "right": "out|base|ai|skin",
     "magnet": "boolean", "snap": "boolean", "skim": "boolean",

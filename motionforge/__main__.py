@@ -1668,6 +1668,13 @@ def parser():
     image.add_argument("--timeout", type=int, default=120, help="Request timeout in seconds")
     image.set_defaults(handler=image_command)
 
+    from motionforge.drama import check_command
+    drama = commands.add_parser("drama-check", help="离线核对短剧执行脚本与逐镜提示词")
+    drama.add_argument("script", type=Path)
+    drama.add_argument("--prompts", type=Path)
+    drama.add_argument("--target-seconds", type=float)
+    drama.set_defaults(handler=check_command)
+
     guides = commands.add_parser("dreamina-guides", help="只读即梦提示词总则和适用分册，仅供 Agent 阅读")
     guides.add_argument("sections", nargs="+", choices=("ad", "drama", "pickup"),
                         help="广告实景 ad、人物戏 drama、补拍 pickup，可组合")

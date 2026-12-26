@@ -1,11 +1,12 @@
 import { stripArt } from "./strip.js?v=3";
 import { valueAt } from "./timeline_eval.js?v=2";
+import { solidCards } from "./solid-cards.js";
 
 export const cutting = new URLSearchParams(location.search).get("mode") === "cut";
 document.body.classList.toggle("cutting", cutting);
 // Motion uses the same timeline module but needs no bin or live enhancement pipeline.
 const [binModule, effects] = cutting ? await Promise.all([
-  import("./source-bin.js?v=6"), import("./cut-effects.js?v=15")
+  import("./source-bin.js?v=9"), import("./cut-effects.js?v=23")
 ]) : [];
 const $ = id => document.getElementById(id);
 const sec = t => t.toFixed(2);
@@ -34,6 +35,9 @@ function index(spec) {
   // A caption shade or title plate must never fill an empty section of the video lane.
   const plates = video.length||Object.values(spec.assets||{}).some(a=>a.sourceKey)?
     [...video.filter(x=>x.layer.enabled!==false),...video.filter(x=>x.layer.enabled===false)]:images;
+  // Full-length backgrounds underneath footage must not hide real gaps.
+  const cards = solidCards(spec);
+  plates.push(...layers.filter(x=>cards.has(x.layer.id)));
   const cuts = [...new Set([0, duration, ...plates.flatMap(x => [x.start, x.end])])].sort((a,b) => a-b);
   const shots = [];
   for (const [i,start] of cuts.slice(0,-1).entries()) {
@@ -55,6 +59,18 @@ function index(spec) {
   return data;
 }
 
+export function clipNeighbors(spec, seconds) {
+  const {shots, clips} = index(spec);
+  const current = shots.find(x => active(x, seconds)) ?? shots.at(-1);
+  const prev = clips.findLast(x => x.start < current.start);
+  const next = clips.find(x => x.start > current.start);
+  return {
+    current,
+    prev: prev ? atFrame(prev.start, spec.meta.fps) : null,
+    next: next ? atFrame(next.start, spec.meta.fps) : null,
+  };
+}
+
 export function cutRows(timeline, fragment) {
   const {clips, audio, captions} = index(timeline.project);
   const fps = timeline.project.meta.fps;
@@ -74,11 +90,13 @@ export function cutRows(timeline, fragment) {
       shot.style.left = timeline.percent(start) + "%";
       shot.style.width = timeline.percent(end-start) + "%";
       if (layer.enabled === false) shot.classList.add("muted");
-      if (cls === "picture" || cls === "sound" || cls === "music")
+      if (layer.type==="solid") {
+        shot.classList.add("solid-card");
+        if(typeof layer.fill==="string")shot.style.backgroundColor=layer.fill;
+      } else if (cls === "picture" || cls === "sound" || cls === "music")
         stripArt(shot,timeline.assets[layer.assetId],layer,end-start,start);
       const speed=layer.timeRemap?"曲线 · ":(layer.playbackRate??1)!==1?Number(layer.playbackRate.toFixed(2))+"× · ":"";
       shot.append(node("span","cut-text",speed+label(x)));
-      if(cls==="picture")timeline.audioShots.push({shot,start,end});
       track.append(shot);
     }
     fragment.append(row);
@@ -106,14 +124,18 @@ export function cutRows(timeline, fragment) {
 export function cutDesk(api, jump, commit, pause, redraw, skim) {
   let project, data, fps, t = 0, current, evidence, matches = [], lastKey;
   const detail = $("cut-detail"), bin = binModule.sourceBin(api, pause);
-  function updateCopy() {
-    $("cut-copy").hidden = !$("cut-selection").textContent && $("source-selection").hidden &&
-      !$("cut-note").value.trim();
+  document.querySelector(".cut-panel > footer").append($("motion-message"));
+  const selection = () => ({
+    source: bin.selection(),
+    selected: [...new Set([...document.querySelectorAll(".cut-selected[data-entry]")].map(b => b.dataset.entry))]
+  });
+  function messageTarget() {
+    const cut = selection();
+    const key = cut.selected.length === 1 ? cut.selected[0] : "";
+    const audio = key.startsWith("audio:");
+    const clipId = audio || key.startsWith("layer:") ? key.slice(6) : null;
+    return {cut, clipId, kind: !clipId ? "canvas" : audio ? "audio" : "layer"};
   }
-  const watch = new MutationObserver(updateCopy);
-  watch.observe($("cut-selection"), {childList:true});
-  watch.observe($("source-selection"), {attributes:true,attributeFilter:["hidden"]});
-  $("cut-note").addEventListener("input", updateCopy);
   const fx = effects.effectDesk(api,commit,pause,redraw,jump,skim);
   const tc = s => {
     const n = Math.round(s * fps), rate = Math.round(fps);
@@ -121,6 +143,7 @@ export function cutDesk(api, jump, commit, pause, redraw, skim) {
   };
   const go = s => jump(atFrame(s,fps));
   const source = x => {
+    if(x.layer.type==="solid")return null;
     const keys=x.layer.timeRemap?.k;
     if(keys?.length)return {file:bin.file(project.spec.assets[x.layer.assetId]?.sourceKey||x.layer.assetId)||x.layer.assetId,
       sourceIn:keys[0].v,sourceOut:keys.at(-1).v,speed:"曲线"};
@@ -132,6 +155,7 @@ export function cutDesk(api, jump, commit, pause, redraw, skim) {
     return evidence.sources[x.layer.id];
   };
   const camera = x => {
+    if(x.layer.type==="solid")return "纯色画面";
     const row = source(x);
     return row ? row.file + " · " + sec(row.sourceIn) + " – " + sec(row.sourceOut) + " s · " + (x.layer.timeRemap?"曲线变速":row.speed+"×") : "原片时间未知";
   };
@@ -154,10 +178,9 @@ export function cutDesk(api, jump, commit, pause, redraw, skim) {
   $("cut-search").oninput = search;
   $("cut-search").onkeydown = e => { if (e.key === "Enter") $("cut-find").click(); };
   $("cut-find").onclick = () => go(matches.find(s => s > t) ?? matches[0]);
-  const prev=()=>data.clips.findLast(x=>x.start<current.start);
-  const next=()=>data.clips.find(x=>x.start>current.start);
-  $("cut-prev").onclick = () => go(prev().start);
-  $("cut-next").onclick = () => go(next().start);
+  let neighbors;
+  $("cut-prev").onclick = () => jump(neighbors.prev);
+  $("cut-next").onclick = () => jump(neighbors.next);
   function populate() {
     const script = $("cut-script"), list = script.querySelector("div");
     list.replaceChildren();
@@ -173,8 +196,8 @@ export function cutDesk(api, jump, commit, pause, redraw, skim) {
   }
   function describe() {
     const i = data.clips.indexOf(current);
-    $("cut-prev").disabled = !prev();
-    $("cut-next").disabled = !next();
+    $("cut-prev").disabled = neighbors.prev == null;
+    $("cut-next").disabled = neighbors.next == null;
     $("cut-index").textContent = (i<0?"—":i+1) + " / " + data.clips.length;
     detail.replaceChildren();
     const section = (title,text) => {
@@ -189,37 +212,23 @@ export function cutDesk(api, jump, commit, pause, redraw, skim) {
       detail.append(node("h4","","当前字幕"),b);
     }
     if (cues().length) section("本镜脚本",cues().map(c => c.phrase).join(" · "));
-    for (const x of data.audio.filter(x => active(x,t))) {
-      const line = node("label","gain");
-      const input = node("input","");
-      input.type = "number";
-      input.min = -60; input.max = 12; input.step = "any";
-      input.value = x.layer.gainDb ?? 0;
-      input.title = "整条音频增益（dB）";
-      input.onchange = () => {
-        if (!input.value || !input.checkValidity()) { input.value = x.layer.gainDb ?? 0; return; }
-        commit([{op:"add",path:"/audio/tracks/"+x.i+"/gainDb",value:Number(input.value)}],project.revision);
-      };
-      line.append(node("span","",(x.layer.enabled === false ? "已停用 · " : "") + label(x)),input," dB");
-      detail.append(line);
-    }
   }
   function position(seconds,scrubbing=false) {
     if (!data) return;
     t = seconds;
-    current = data.shots.find(x => active(x,t)) ?? data.shots.at(-1);
+    neighbors = clipNeighbors(project.spec, t);
+    current = neighbors.current;
     fx.update(project,current,t,data.shots,scrubbing);
-    const key = [current.start,...data.captions.filter(x => active(x,t)).map(x => x.layer.id),
-      ...data.audio.filter(x => active(x,t)).map(x => x.layer.id)].join("|");
+    const key = [current.start,...data.captions.filter(x => active(x,t)).map(x => x.layer.id)].join("|");
     if (lastKey !== key) { lastKey = key; describe(); }
   }
-  $("cut-copy").onclick = async () => {
+  function copyContext() {
     const url = new URL(location.href);
     url.searchParams.set("project",project.projectId);
     url.searchParams.set("t",sec(t));
     const items = entries => relevant(entries).map(x => x.layer.id + " " + label(x) + " (" + span(x) + ")").join("；") || "无";
-    const selected = [...document.querySelectorAll(".cut-selected[data-entry]")].map(b => b.dataset.entry);
-    const text = [project.projectTitle + " · " + project.projectId + " · " + project.versionName, $("cut-scope").value, $("cut-note").value.trim(), bin.selection(),
+    const { selected, source } = selection();
+    return [project.projectTitle + " · " + project.projectId + " · " + project.versionName, source,
       selected.length ? "选中片段 " + selected.join("、") : "",
       "播放头 " + current.layer.id + " " + label(current) + " · " + span(current) + " · " + tc(t) + " F" + Math.round(t*fps) + " @" + fps,
       camera(current) + " " + sourceTime(current),
@@ -227,18 +236,13 @@ export function cutDesk(api, jump, commit, pause, redraw, skim) {
       ...relevant(evidence.clips).map(x => "对白 " + x.id + " " + sec(x.at) + "–" + sec(x.to) + " s"),
       "字幕 " + items(data.captions), "声音 " + items(data.audio),
       "图文 " + items(data.graphics), ...evidence.warnings,url.href].filter(Boolean).join("\n");
-    try {
-      await navigator.clipboard.writeText(text);
-      $("cut-copy").textContent = "已复制";
-      setTimeout(() => $("cut-copy").textContent = "复制给 Agent",1600);
-    } catch { window.prompt("复制镜头信息",text); }
-  };
+  }
   async function load(p,seconds) {
     project = p;
+    bin.sync(p.spec);
     fps = p.spec.meta.fps;
     data = index(p.spec);
     evidence = {sources:{},clips:[],cues:[],warnings:[]};
-    $("cut-copy").disabled = true;
     $("cut-warning").textContent = "正在核对镜头表…";
     lastKey = null;
     position(seconds);
@@ -252,11 +256,10 @@ export function cutDesk(api, jump, commit, pause, redraw, skim) {
       evidence.warnings.push("核对信息不可用，请刷新。");
     }
     $("cut-warning").textContent = evidence.warnings.join(" ");
-    $("cut-copy").disabled = false;
     populate();
     search();
     describe();
     position(t);
   }
-  return {position,load,agent:fx.agent,hidePreview:fx.hide,toggleGrade:fx.toggleGrade};
+  return {position,load,copyContext,messageTarget,agent:fx.agent,hidePreview:fx.hide};
 }

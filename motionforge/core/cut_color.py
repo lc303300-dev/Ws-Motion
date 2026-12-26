@@ -65,11 +65,35 @@ def lookup(table, rgb):
     return out
 
 
+def curve_key(grade):
+    return tuple((c, tuple(grade.curves[c])) for c in ("rgb", "r", "g", "b")
+                 if any(x != y for x, y in grade.curves.get(c, ())))
+
+
+def apply_curves(rgb, curves):
+    """Master then channels. Match the monotone Hermite handles in cut-curves.js."""
+    for channel, points in curves:
+        x, y = np.asarray(points).T
+        slopes = np.diff(y) / np.diff(x)
+        tangents = np.array([slopes[0], *(
+            2*a*b/(a+b) if a*b > 0 else 0 for a, b in zip(slopes, slopes[1:])
+        ), slopes[-1]])
+        values = rgb if channel == "rgb" else rgb[:, "rgb".index(channel)]
+        u = values.clip(0, 1)
+        i = np.searchsorted(x, u, side="right").clip(1, len(x)-1) - 1
+        h = x[i+1] - x[i]
+        t = (u-x[i])/h
+        values[:] = (y[i] + (y[i+1]-y[i])*t*t*(3-2*t)
+                     + h*t*(1-t)*((1-t)*tangents[i]-t*tangents[i+1]))
+    return rgb
+
+
 @lru_cache(maxsize=64)
-def build(input_key, values, look_key, amount, input_amount=1):
+def build(input_key, values, look_key, amount, input_amount=1, curves=()):
     rgb = np.indices((SIZE,)*3, dtype=np.float32)[::-1].reshape(3, -1).T / (SIZE-1)
     if input_key:
         rgb = rgb*(1-input_amount) + lookup(read_cube(*input_key), rgb)*input_amount
+    apply_curves(rgb, curves)
     exp, contrast, saturation, temp, tint, high, low = values
     rgb *= 2 ** exp
     rgb += np.array([temp*.0015+tint*.0005, -tint*.001, -temp*.0015+tint*.0005])
@@ -94,6 +118,41 @@ def still_lane(project):
                 or any(a.sourceKey for a in project.assets.values()))
 
 
+def solid_cards(project):
+    """Full-frame solid shots only. Never grade an overlay or a video backdrop."""
+    main = project.compositions["main"]
+    types = ("image",) if still_lane(project) else ("video", "precomp")
+    plates = [l for l in main.layers if l.type in types and (l.enabled or l.type == "video")]
+    ids = set()
+    for layer in main.layers:
+        if layer.type != "solid" or not layer.enabled:
+            continue
+        tr = layer.transform
+        if (layer.parent or layer.baseMatrix or layer.masks or layer.effects or layer.blend != "normal"
+                or tr.rotation or tr.skew or tr.opacity != 100 or tr.scale != (100, 100)
+                or tr.anchor != (tr.x, tr.y) or (layer.width or main.width) != main.width
+                or (layer.height or main.height) != main.height):
+            continue
+        if not any(l.start < (layer.out or main.duration) and layer.start < (l.out or main.duration)
+                   for l in plates):
+            ids.add(layer.id)
+    return ids
+
+
+def card_recipe(project, root, t):
+    look = effect(project, "lut", t)
+    if look:
+        return build(None, (0,)*7, cube_path(root, look.lut), look.amount)
+
+
+def grade_fill(fill, cube):
+    if cube is None:
+        return fill
+    rgb = tuple(bytes.fromhex(fill[1:7]))
+    pixel = Image.new("RGB", (1, 1), rgb).filter(cube[1])
+    return "#" + pixel.tobytes().hex() + fill[7:]
+
+
 def recipe(project, root, layer, t, override=None):
     src = project.assets[layer.assetId].inputLut
     look = effect(project, "lut", t)
@@ -109,7 +168,8 @@ def recipe(project, root, layer, t, override=None):
     g = grade or ClipGrade()
     return build(cube_path(root, src) if src else None,
                  (g.exposure,g.contrast,g.saturation,g.temperature,g.tint,g.highlights,g.shadows),
-                 cube_path(root, look.lut) if look else None, look.amount if look else 0, g.inputAmount)
+                 cube_path(root, look.lut) if look else None, look.amount if look else 0, g.inputAmount,
+                 curve_key(g))
 
 
 _grade_lock = Lock()
@@ -128,8 +188,8 @@ def grade_image(image, cube):
     if image.isOpaque():
         pm = skia.Pixmap()
         if image.peekPixels(pm) and pm.colorType() == skia.kBGRA_8888_ColorType:
-            stride = pm.rowBytes() // 4
-            src = np.frombuffer(pm, dtype=np.uint8).reshape(image.height(), stride, 4)[:, :image.width(), :]
+            # Decoded video rows may have alignment padding.
+            src = np.asarray(pm)
         else:
             src = image.toarray(colorType=skia.kBGRA_8888_ColorType, alphaType=skia.kOpaque_AlphaType)
         rgb = cv2.cvtColor(src, cv2.COLOR_BGRA2RGB)

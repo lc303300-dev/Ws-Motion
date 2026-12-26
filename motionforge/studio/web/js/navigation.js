@@ -11,7 +11,8 @@ function href(path) {
 }
 
 function buildNavigation() {
-  const anchor = header.querySelector("#back, #studio-back, #library-link");
+  const anchor = header.querySelector("#back, #studio-back");
+  const workspace = header.querySelector(".workspace-left");
   const trigger = document.createElement("button");
   trigger.type = "button";
   trigger.id = "studio-menu-button";
@@ -27,7 +28,7 @@ function buildNavigation() {
   menu.setAttribute("role","navigation");
   menu.setAttribute("aria-label","工作区导航");
   document.body.append(menu);
-  (header.querySelector(".workspace-left") || header).prepend(trigger);
+  (workspace || header).prepend(trigger);
   if (anchor) {
     trigger.after(anchor);
     anchor.className = "studio-return";
@@ -54,7 +55,8 @@ function buildNavigation() {
     menu.append(line);
     return item;
   }
-  if (page !== "/") row("nav-library","项目库","home","/projects");
+  if (workspace) row("library-link","返回项目库","home","/projects");
+  else if (page !== "/") row("nav-library","项目库","home","/projects");
   if (page !== "/" && page !== "/projects" && context.has("project")) {
     row("nav-editor",context.get("mode")==="cut" ? "剪辑" : "Motion","edit","/");
   }
@@ -62,7 +64,7 @@ function buildNavigation() {
   row("reference-link","动态参考","reference","/references");
   row("ai-setup","AI 环境","ai");
   row("settings-link","设置","settings","/settings");
-  import("./neural-setup.js");
+  import("./neural-setup.js?v=2");
 
   function place() {
     const box = trigger.getBoundingClientRect();

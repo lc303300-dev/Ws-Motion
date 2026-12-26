@@ -2,7 +2,8 @@ export const projectId = new URLSearchParams(location.search).get("project");
 const projectQuery = projectId === null ? "" : `?${new URLSearchParams({ project: projectId })}`;
 
 export class ViewportSocket {
-  constructor({ frame, reload, done, status, proxyReady }) {
+  constructor({ frame, reload, done, status, proxyReady, project = projectId }) {
+    this.query = project == null ? "" : "?" + new URLSearchParams({ project });
     this.handlers = { frame, reload, done, status, proxyReady };
     this.id = 0;
     this.pending = null;
@@ -12,15 +13,22 @@ export class ViewportSocket {
     this.connect();
   }
 
+  close() {
+    this.closed = true;
+    this.socket.close();
+  }
+
   connect() {
+    if (this.closed) return;
     const protocol = location.protocol === "https:" ? "wss" : "ws";
-    this.socket = new WebSocket(`${protocol}://${location.host}/ws/viewport${projectQuery}`);
+    this.socket = new WebSocket(`${protocol}://${location.host}/ws/viewport${this.query}`);
     this.socket.binaryType = "arraybuffer";
     this.socket.addEventListener("open", () => {
       for (const payload of this.queue) this.socket.send(payload);
       this.queue = [];
     });
     this.socket.addEventListener("close", () => {
+      if (this.closed) return;
       this.pending = null;
       this.activeSeek = null;
       this.nextSeek = null;
@@ -28,6 +36,7 @@ export class ViewportSocket {
       setTimeout(() => this.connect(), 450);
     });
     this.socket.addEventListener("message", ({ data }) => {
+      if (this.closed) return;
       if (typeof data === "string") {
         const message = JSON.parse(data);
         if (message.type === "frame") this.pending = message;

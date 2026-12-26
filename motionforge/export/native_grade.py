@@ -23,7 +23,7 @@ SLIDERS = {
 
 def check_editable(project):
     if any(f.kind == "neural" and f.enabled for f in project.adjustments):
-        raise ValueError("请先在时间线上关闭神经增强，再导出剪映或 Pr 工程")
+        raise ValueError("请先在时间线上关闭 DLSS，再导出剪映或 Pr 工程")
     for layer in project.compositions["main"].layers:
         if not layer.enabled or layer.type != "video":
             continue
@@ -136,17 +136,20 @@ def attach_grades(data, shots, project, root, package):
                     raise ValueError(f"{layer.id} 请先在全局 LUT 边界分割片段")
                 look = f
         file = cube[0] if cube else None
-        if look:
-            # Jianying has a single LUT slot. Compose the two LUTs, but leave
-            # the seven basic controls independently editable.
-            key = (cube if grade.enabled else None, amount, look.lut, look.amount)
+        curves = cut_color.curve_key(grade) if grade.enabled else ()
+        if look or curves:
+            # One LUT slot per segment. Keep the seven basic controls editable.
+            key = (cube if grade.enabled else None, amount, curves,
+                   (look.lut, look.amount) if look else None)
             if key not in combined:
                 size = cut_color.SIZE
                 rgb = np.indices((size,)*3,dtype=np.float32)[::-1].reshape(3,-1).T/(size-1)
                 if key[0]:
                     rgb = rgb*(1-amount)+cut_color.lookup(cut_color.read_cube(*cube),rgb)*amount
-                style = cut_color.read_cube(*cut_color.cube_path(root,look.lut))
-                rgb = rgb*(1-look.amount)+cut_color.lookup(style,rgb)*look.amount
+                cut_color.apply_curves(rgb, curves)
+                if look:
+                    style = cut_color.read_cube(*cut_color.cube_path(root,look.lut))
+                    rgb = rgb*(1-look.amount)+cut_color.lookup(style,rgb)*look.amount
                 dest = package/f"look-{len(combined)}.cube"
                 np.savetxt(dest, rgb, fmt="%.8f", header=f"LUT_3D_SIZE {size}", comments="", encoding="utf-8")
                 combined[key] = dest

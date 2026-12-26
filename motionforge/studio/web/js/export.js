@@ -165,7 +165,7 @@ function neuralHint() {
   neural.disabled = !layers.length;
   if (neural.disabled) {
     $("neural-hint").textContent = project.spec.adjustments?.some(f => f.kind === "neural")
-      ? "项目中的增强混合为 0%，请在剪辑区调整" : "当前项目未添加 AI 神经增强";
+      ? "项目中的 DLSS 混合为 0%，请在剪辑区调整" : "当前项目未添加 DLSS";
     return;
   }
   const layer = layers.length === 1 ? layers[0] : null;

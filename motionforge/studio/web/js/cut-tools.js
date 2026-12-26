@@ -7,8 +7,6 @@ const icons={
   blade:"M4 6h16l2 3-2 3 2 3-2 3H4l-2-3 2-3-2-3z M8 9v6m8-6v6m-6-3h4",
   before:"M20 5 8 12l12 7z M4 4v16",
   after:"M4 5l12 7-12 7z M20 4v16",
-  undo:"M9 5 4 10l5 5M5 10h10a5 5 0 0 1 0 10h-4",
-  redo:"M15 5l5 5-5 5m4-5H9a5 5 0 0 0 0 10h4",
   split:"M8 4h2v16H8m8-16h-2v16h2M3 6h2m14 0h2M3 18h2m14 0h2",
   left:"M4 5h1m-1 5h1m-1 5h1m-1 4h1M9 4v16M20 5h-7v14h7",
   right:"M20 5h-1m1 5h-1m1 5h-1m1 4h-1M15 4v16M4 5h7v14H4",
@@ -31,7 +29,7 @@ function button(id,name,title,click){
   return b;
 }
 
-export function cutTools({commit,pause,jump,preview,message,active,playing}){
+export function cutTools({commit,pause,jump,preview,message,active,playing,onSelection}){
   const timeline=$("timeline"),menu=$("cut-menu"),picker=$("cut-tool");
   const magnet=$("cut-magnet"),snap=$("cut-snap"),skim=$("cut-skim");
   const on=b=>b.getAttribute("aria-pressed")==="true";
@@ -73,13 +71,8 @@ export function cutTools({commit,pause,jump,preview,message,active,playing}){
     b.onclick=()=>{b.setAttribute("aria-pressed",String(!on(b)));stopHover();};
   }
   button("cut-fit","fit","适应全片",()=>$("zoom-fit").click());
-  for(const key of ["undo","redo"]){
-    const src=$(key),b=button("cut-"+key,key,src.title,()=>src.click());
-    const sync=()=>{b.disabled=src.disabled;};
-    new MutationObserver(sync).observe(src,{attributes:true,attributeFilter:["disabled"]});sync();
-  }
   const blocks=()=>timeline.querySelectorAll("[data-entry]");
-  function paint(){
+  function paint(cleared=false){
     for(const b of blocks()){
       const yes=selected.has(b.dataset.entry);
       b.classList.toggle("cut-selected",yes);
@@ -87,6 +80,7 @@ export function cutTools({commit,pause,jump,preview,message,active,playing}){
     }
     $("cut-delete").disabled=!selected.size;
     $("cut-selection").textContent=selected.size?"选中 "+selected.size:"";
+    onSelection?.(selected,cleared);
   }
   function act(action,keys=selected,t=time){
     if(!project||pending)return;
@@ -96,7 +90,7 @@ export function cutTools({commit,pause,jump,preview,message,active,playing}){
       stopHover();pause();
       pending=true;
       commit(edit.ops,project.revision).then(()=>{
-        selected=edit.after;paint();
+        selected=edit.after;paint(!selected.size);
       }).finally(()=>pending=false);
     }catch(e){message(e.message);}
   }
@@ -152,6 +146,16 @@ export function cutTools({commit,pause,jump,preview,message,active,playing}){
     if(on(skim)&&t!==hover){hover=t;preview(t);}
   });
   timeline.addEventListener("pointerleave",stopHover);
+  function clearSelection(){
+    selected.clear();
+    paint(true);
+  }
+  document.addEventListener("pointerdown",e=>{
+    if(!project||e.button!==0||e.shiftKey||e.ctrlKey||e.metaKey||document.body.classList.contains("reviewing"))return;
+    if(e.target.matches(".stage-area,#stage,#preview,#fx-live,#fx-frame,#grade-screen,#grade-screen img,"+
+       ".sequence,.timeline-head,#sequence-zoom,.cut-scroll,#cut-library,.cut-panel,.cut-side,.cut-bin,.cut-row .timeline-label"))
+      clearSelection();
+  });
   timeline.addEventListener("pointerdown",e=>{
     if(e.button!==0||!project)return;
     stopHover();
@@ -161,7 +165,7 @@ export function cutTools({commit,pause,jump,preview,message,active,playing}){
     const row=rows.get(key), t=at(e.clientX);
     if(mode==="select"&&!e.shiftKey&&!e.ctrlKey&&!e.metaKey){
       selected=new Set(key?[key]:[]);
-      paint();return;
+      paint(!key&&!e.target.closest(".cut-block"));return;
     }
     if(!e.target.closest(".timeline-track"))return;
     swallow=true;
@@ -178,7 +182,7 @@ export function cutTools({commit,pause,jump,preview,message,active,playing}){
     }else if(key){
       if(selected.has(key))selected.delete(key);else selected.add(key);
     }
-    paint();
+    paint(!selected.size);
   },true);
   timeline.addEventListener("click",e=>{
     if(swallow){swallow=false;e.preventDefault();e.stopImmediatePropagation();}
@@ -195,7 +199,7 @@ export function cutTools({commit,pause,jump,preview,message,active,playing}){
     }
     else if(key==="KeyV"||key==="KeyC"||key==="KeyA")
       setMode(key==="KeyV"?"select":key==="KeyC"?"blade":e.shiftKey?"before":"after");
-    else if(key==="Escape"){stopHover();setMode("select");selected.clear();paint();}
+    else if(key==="Escape"){stopHover();setMode("select");clearSelection();}
     else if(key==="Delete"||key==="Backspace"){if(!e.repeat)act("delete");}
     else if(key==="KeyQ"||key==="KeyW"){if(!e.repeat)act(key==="KeyQ"?"left":"right");}
     else if(key==="KeyM"){if(!e.repeat)mark();}
@@ -242,7 +246,7 @@ export function cutTools({commit,pause,jump,preview,message,active,playing}){
     selectKeys(keys){
       if(keys.some(k=>!rows.has(k)))throw Error("unknown timeline key");
       selected=new Set(keys);
-      paint();
+      paint(!selected.size);
     }
   };
 }

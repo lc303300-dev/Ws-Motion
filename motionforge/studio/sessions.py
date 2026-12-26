@@ -44,7 +44,7 @@ class Command(BaseModel):
         if not {
             "seek": type(v) is int and v >= 0,
             "select": isinstance(v, list) and len(v) <= 1024,
-            "panel": v in ("shot", "grade", "lut", "neural", "speed"),
+            "panel": v in ("shot", "grade", "media", "lut", "neural", "speed", "sound"),
             "zoom": isinstance(v, (int, float)) and 1 <= v <= 64,
             "play": v is None, "pause": v is None, "refresh": v is None
         }[self.op]:

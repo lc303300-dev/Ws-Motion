@@ -34,7 +34,7 @@ export function binFolders(api, library, url, draw) {
   const panel = library.closest(".cut-bin"), path = $("bin-path"), message = $("bin-message");
   const dialog = $("bin-dialog"), name = $("bin-name"), stop = $("bin-stop");
   let folders = [], rows = [], removed = [], folder = "", busy = false, request, cancelled = false, highlight;
-  let trash = false;
+  let trash = false, refreshId=0, videoSignature;
   function info(text, error=false) {
     message.classList.toggle("error",error);
     message.textContent = text;
@@ -99,17 +99,19 @@ export function binFolders(api, library, url, draw) {
     }
   }
   async function refresh(next=folder, showRemoved=trash) {
+    const id=++refreshId;
     $("source-refresh").disabled = true;
     try {
       const data = await api("source-bin");
+      if(id!==refreshId)return;
       ({folders, items: rows, removed=[]} = data);
       originals.clear();
       for (const row of [...rows,...removed]) if (row.src && row.kind==="video" && !row.unavailable) {
         originals.set(row.id,{id:row.id,type:"video",src:row.src,fps:row.fps,duration:row.duration,url:url(row,{raw:true})});
       }
       render(folders.includes(next) ? next : "",showRemoved);
-    } catch (e) { info(e.message,true); }
-    finally { $("source-refresh").disabled = false; }
+    } catch (e) { if(id===refreshId)info(e.message,true); }
+    finally { if(id===refreshId)$("source-refresh").disabled = false; }
   }
   async function change(command) {
     if (busy) return false;
@@ -225,7 +227,22 @@ export function binFolders(api, library, url, draw) {
       void change({op:"move",key:dt.getData(binType),folder:target});
     }
   });
-  void refresh();
-  return {file:id=>[...rows,...removed].find(row=>row.id===id)?.name,
+  function sync(spec) {
+    const ids=new Set(), seen=new Set();
+    function visit(cid) {
+      if(seen.has(cid))return;
+      seen.add(cid);
+      for(const layer of spec.compositions[cid].layers) {
+        if(layer.type==="video")ids.add(layer.assetId);
+        if(layer.type==="precomp")visit(layer.compId);
+      }
+    }
+    visit("main");
+    const signature=JSON.stringify([...ids].map(id=>[id,spec.assets[id].src,spec.assets[id].sourceKey]));
+    if(signature===videoSignature)return;
+    videoSignature=signature;
+    void refresh();
+  }
+  return {sync,file:id=>[...rows,...removed].find(row=>row.id===id||row.assetIds?.includes(id))?.name,
     membership:(key,restore)=>change({op:restore?"restore":"remove",key})};
 }

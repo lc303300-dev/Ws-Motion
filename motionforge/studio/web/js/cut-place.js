@@ -1,5 +1,5 @@
 import {stripArt,releaseStrip} from "./strip.js?v=3";
-import {binAsset} from "./bin-folders.js";
+import {binAsset} from "./bin-folders.js?v=2";
 import {speedPoints,average,timedLayer} from "./cut-retime.js";
 
 const $=id=>document.getElementById(id);
@@ -311,7 +311,7 @@ function replaceClip({asset,source,layer,length,save}){
 export function sourcePlacement({timeline,project,pause,commit,jump,message}){
   const append=$("place-append"),host=timeline.closest(".sequence");
   const sourceDrag=e=>e.dataTransfer.types.includes(sourceType);
-  const hit=e=>e.target.closest(".picture .cut-block,#place-append");
+  const hit=e=>e.target.closest(".picture .cut-block[data-entry],#place-append");
   $("cut-library").addEventListener("dragstart",e=>{if(sourceDrag(e))append.hidden=false;});
   function clear(){
     append.hidden=true;

@@ -94,6 +94,8 @@
 
 ## 专项流程路由
 
+- **短剧模式、诊断、台词、导演与执行脚本、短剧提示词**：优先按 [短剧制作](knowledge/guides/drama.md) 选对应章节。普通人物戏仍用 dreamina-drama。
+
 - **参考视频 + PDF 复刻**：读 `knowledge/guides/复刻指导-全模态输入规范.md`，新片仍须先过制作前问答。
 - **剪辑开工与素材索引**：按 `VIDEO-INDEX.md` 执行 `python scripts/video_index.py intake "<素材根目录>" --mode visual|dialogue|mixed`；缺索引转交 DSH 或轻量模型窗口。
 - **实拍访谈与剪映交接**：读 `knowledge/guides/interview-edit.md`；锁剪后跑 `python -m motionforge interview <spec>`（仅授权时加 `--jianying`）。

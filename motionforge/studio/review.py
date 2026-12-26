@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from motionforge.export.ffmpeg_pipe import frame_count
 from motionforge.io import atomic_json
-from motionforge.studio.review_images import attachment, save_images
+from motionforge.studio.review_images import attachment, save_images, save_media, media_path
 from motionforge.versions import regression_fixture_id, split_key, version_key, version_name
 
 
@@ -28,15 +28,23 @@ class Change(BaseModel):
     fingerprint: str
     action: Literal["add", "import", "edit", "resolve", "reopen", "delete"]
     images: list[str] = Field(default_factory=list, max_length=20)
+    videos: list[str] = Field(default_factory=list, max_length=20)
+    documents: list[str] = Field(default_factory=list, max_length=20)
+    messageCount: int = Field(default=1, ge=1, le=10000)
     id: str = Field(pattern=r"^[a-zA-Z0-9_-]{8,64}$")
     frame: int | None = Field(default=None, ge=0)
     text: str | None = Field(default=None, max_length=10000)
+    shot: str | None = Field(default=None, max_length=65536)
 
 
 class Note(BaseModel):
     id: str
+    shot: str | None = None
     frame: int | None = Field(ge=0)
     images: list[str] = Field(default_factory=list)
+    videos: list[str] = Field(default_factory=list)
+    documents: list[str] = Field(default_factory=list)
+    messageCount: int = 1
     fps: float = Field(gt=0)
     seconds: float | None = Field(ge=0)
     duration: float = Field(gt=0)
@@ -47,10 +55,23 @@ class Note(BaseModel):
     updatedAt: str
 
 
+class Round(BaseModel):
+    id: str
+    createdAt: str
+    fingerprint: str
+    notes: list[Note]
+    state: Literal["sending", "queued", "received", "failed"]
+    acknowledged: bool = False
+    motion: dict | None = None
+    thread: str = ""
+    reply: str = ""
+
+
 class Sheet(BaseModel):
     projectId: str
     revision: int = Field(default=0, ge=0)
     notes: list[Note] = Field(default_factory=list)
+    rounds: list[Round] = Field(default_factory=list)
 
 
 def review_path(spec: Path, tasks: Path, key: str):
@@ -61,7 +82,9 @@ def review_path(spec: Path, tasks: Path, key: str):
             or version_key(base, version_name(spec)) != key or spec.resolve() != spec):
         raise HTTPException(403, "仅任务库中的制作版本可以保存审阅意见，临时工程与验收样例不可写。")
     path = task / "02-work" / "review" / spec.name
-    if path.resolve() != path:
+    # On Windows a concurrent first mkdir can race non-strict resolve().
+    # Recheck the complete path before rejecting it. Never accept a link.
+    if path.resolve() != path and path.resolve() != path:
         raise HTTPException(403, "审阅文件不能使用链接路径。")
     return path
 
@@ -96,7 +119,7 @@ def apply_change(sheet, change, meta, digest):
     note = next((n for n in sheet.notes if n.id == change.id), None)
     text = (change.text or "").strip()
     imported = change.action == "import"
-    if change.images and not imported:
+    if (change.images or change.videos or change.documents or change.messageCount != 1) and not imported:
         raise HTTPException(422, "仅导入意见可附图。")
     if imported and change.frame is not None:
         raise HTTPException(422, "聊天意见不绑定帧。")
@@ -106,13 +129,14 @@ def apply_change(sheet, change, meta, digest):
         raise HTTPException(422, "请填写意见。")
     now = datetime.now(timezone.utc).isoformat()
     if change.action in ("add", "import"):
-        if note:
+        if note or any(n.id == change.id for r in sheet.rounds for n in r.notes):
             raise HTTPException(409, "该意见已存在，请核对列表。")
         if not imported and (change.frame is None or change.frame >= frame_count(meta.duration, meta.fps)):
             raise HTTPException(422, "帧号超出当前片长。")
-        sheet.notes.append(Note(id=change.id, frame=change.frame, fps=meta.fps, duration=meta.duration,
+        sheet.notes.append(Note(id=change.id, frame=change.frame, shot=None if imported else change.shot,
+                                fps=meta.fps, duration=meta.duration,
                                 seconds=None if imported else change.frame / meta.fps, fingerprint=digest, text=text,
-                                status="pending", createdAt=now, updatedAt=now))
+                                status="pending", messageCount=change.messageCount, createdAt=now, updatedAt=now))
         sheet.notes.sort(key=lambda n: n.seconds if n.seconds is not None else float("inf"))
     elif not note:
         raise HTTPException(409, "该意见已被删除，请核对列表。")
@@ -142,11 +166,19 @@ def review(store, tasks, key, change=None):
                     sheet = read_sheet(path, key)
                     removed = [attachment(path, name) for n in sheet.notes if n.id == change.id
                                and change.action == "delete" for name in n.images]
+                    removed += [media_path(path, name) for n in sheet.notes if n.id == change.id
+                                and change.action == "delete" for name in n.documents + n.videos]
+                    if any(n.id == change.id for r in sheet.rounds for n in r.notes):
+                        removed = []
                     apply_change(sheet, change, store.project.meta, digest)
                     created = []
                     try:
-                        if change.images:
-                            sheet.notes[-1].images = save_images(path, change.images, created)
+                        if change.action == "import":
+                            note = next(n for n in sheet.notes if n.id == change.id)
+                            if change.images:
+                                note.images = save_images(path, change.images, created)
+                            note.videos = save_media(path, change.videos, created, video=True)
+                            note.documents = save_media(path, change.documents, created, video=False)
                         atomic_json(path, sheet.model_dump())
                     except Exception:
                         for image in created:
@@ -154,7 +186,9 @@ def review(store, tasks, key, change=None):
                         raise
                     for image in removed:
                         image.unlink(missing_ok=True)
-            return {**sheet.model_dump(), "fingerprint": digest,
+            from motionforge.studio.review_thread import bound_thread, tag
+            return {**sheet.model_dump(), "fingerprint": digest, "destination": tag(bound_thread(tasks, key)),
+                    "shotTracking": True,
                     "path": path.relative_to(tasks.parent).as_posix()}
     except ValidationError as error:
         raise HTTPException(422, "审阅文件格式异常，已保留原文件。") from error

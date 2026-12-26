@@ -26,7 +26,7 @@ from uuid import uuid4
 import skia
 from PIL import Image
 from motionforge.studio.build_id import LOADED, studio_signature
-from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -63,7 +63,7 @@ from motionforge.studio.media_import import import_name, place_import, probe_imp
 from motionforge.studio.movie_cache import fingerprints, movie_key
 from motionforge.studio.export_destination import destination, export_name, next_output, pick_folder
 from motionforge.studio.state import Conflict, ProjectStore
-from motionforge.studio import editorial, review, review_images, source_library
+from motionforge.studio import codex_queue, editorial, review, review_images, review_rounds, review_thread, source_library
 
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -128,6 +128,21 @@ def export_job_snapshot(job, now):
 class Revision(BaseModel):
     revision: int | None = None
     fingerprint: str | None = None
+
+
+class CutContext(BaseModel):
+    source: str = Field(default="", max_length=2048)
+    selected: list[str] = Field(default_factory=list, max_length=500)
+
+
+class MotionMessage(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
+    destination: str
+    fingerprint: str
+    seconds: float = Field(ge=0, allow_inf_nan=False)
+    kind: Literal["layer", "audio", "canvas"]
+    clipId: str | None = None
+    cut: CutContext | None = None
 
 
 class SelectionContext(BaseModel):
@@ -849,8 +864,13 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                 await asyncio.gather(*tasks_to_run, return_exceptions=True)
             await asyncio.sleep(.4)
 
+    bridge = None
+
     @asynccontextmanager
     async def lifespan(_):
+        nonlocal bridge
+        bridge = codex_queue.CodexQueue()
+        warmup = asyncio.create_task(asyncio.to_thread(bridge.warm))
         watcher = asyncio.create_task(watch_project())
         proxy_task = asyncio.create_task(prepare_proxies())
         try:
@@ -863,6 +883,9 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                 item.close_bake()
             from . import cut_live
             cut_live.close()
+            await asyncio.gather(warmup, return_exceptions=True)
+            await asyncio.to_thread(bridge.close)
+            bridge = None
             worker.shutdown(wait=False, cancel_futures=True)
 
     app = FastAPI(title="MotionForge Studio Lite", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -899,6 +922,7 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
         return {"path": str(store.path), "projectId": current, "groupId": root, "projectTitle": title,
                 "versionName": name or catalog.label(base),
                 "gradeProject": grade_project(store.path, current),
+                "gradeCurves": True,
                 "precisionReason": "逐帧属性" if any(needs_precision_preview(layer)
                     for comp in project.compositions.values() for layer in comp.layers) else "",
                 "spec": doc, "revision": revision, "canUndo": can_undo, "canRedo": can_redo,
@@ -1359,7 +1383,7 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
     def get_sources(project: str | None = None):
         item = workspace(project)
         try:
-            return source_library.inventory(item.store.path)
+            return source_library.inventory(item.store.path, item.store.snapshot()[0])
         except (ValueError, OSError, TypeError, KeyError) as error:
             raise HTTPException(422, "素材目录不可用，请检查本机路径") from error
 
@@ -1368,8 +1392,10 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
                      raw: bool = False):
         item = workspace(project)
         try:
-            path, _, kind = source_library.files(item.store.path)[key]
-            if raw and kind == "video" and key in source_bin.read(item.store.path)["imports"]:
+            entries, used = source_library.catalog(item.store.path, item.store.snapshot()[0])
+            path, _, kind = entries[key]
+            if raw and kind == "video" and (key in source_bin.read(item.store.path)["imports"]
+                                            or key in used and path.is_relative_to(item.root)):
                 if needs_web_proxy(path):
                     with item.proxy_lock:
                         cache = item.root / ".cache/proxy"
@@ -1398,14 +1424,46 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
     def change_review(body: review.Change, project: str):
         return review.review(workspace(project).store, tasks, project, body)
 
-    @app.post("/api/review/wechat")
-    def paste_wechat(request: Request, project: str):
+    def local_review(request):
         if (not request.client or request.client.host not in ("127.0.0.1", "::1")
                 or request.url.hostname not in ("localhost", "127.0.0.1", "::1")
                 or request.headers.get("origin") != str(request.base_url).rstrip("/")
                 or request.headers.get("sec-fetch-site") != "same-origin"):
-            raise HTTPException(403, "请在本机 Studio 审阅页粘贴微信意见。")
+            raise HTTPException(403, "请在本机 Studio 页面操作。")
 
+    @app.get("/api/motion/message")
+    def motion_destination(project: str):
+        workspace(project)
+        return {"destination": review_thread.tag(review_thread.bound_thread(tasks, project)), "cutContext": True}
+
+    @app.get("/api/motion/receipt/{token}")
+    def motion_receipt(token: str, project: str):
+        path = review.review_path(workspace(project).store.path, tasks, project)
+        sheet = review.read_sheet(path, project)
+        item = next((r for r in sheet.rounds if r.id == token), None)
+        if not item or item.thread != review_thread.tag(review_thread.bound_thread(tasks, project)):
+            raise HTTPException(404, "回执已失效或对话已变更。")
+        return {"received": item.acknowledged, "state": item.state}
+
+    @app.post("/api/motion/message")
+    def motion_message(request: Request, project: str, body: MotionMessage):
+        local_review(request)
+        path, item = review_rounds.reserve(workspace(project).store, tasks, project, body, motion=True)
+        result = review_rounds.deliver(path, project, item, tasks, bridge)
+        if result.state == "failed":
+            raise HTTPException(503, result.reply)
+        return {"queued": True, "receipt": item.id}
+
+    @app.post("/api/review/send")
+    def send_review(request: Request, project: str, body: review_rounds.Submission, background: BackgroundTasks):
+        local_review(request)
+        path, item = review_rounds.reserve(workspace(project).store, tasks, project, body)
+        background.add_task(review_rounds.deliver, path, project, item, tasks, bridge)
+        return {"id": item.id}
+
+    @app.post("/api/review/wechat")
+    def paste_wechat(request: Request, project: str):
+        local_review(request)
         review.review_path(workspace(project).store.path, tasks, project)
         return review_images.wechat_clipboard()
 
@@ -1439,8 +1497,23 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
     def review_image(project: str, name: str):
         sheet = review.review_path(workspace(project).store.path, tasks, project)
         path = review_images.attachment(sheet, name)
-        if not path.is_file() or not any(name in n.images for n in review.read_sheet(sheet, project).notes):
+        data = review.read_sheet(sheet, project)
+        if not path.is_file() or not (any(name in n.images for n in data.notes)
+                                     or any(name in n.images for r in data.rounds for n in r.notes)):
             raise HTTPException(404, "审阅图片不存在。")
+        return FileResponse(path, headers={"X-Content-Type-Options": "nosniff"})
+
+    @app.get("/api/review/media")
+    def review_media(project: str, name: str, page: int = 1):
+        sheet = review.review_path(workspace(project).store.path, tasks, project)
+        path = review_images.media_path(sheet, name)
+        data = review.read_sheet(sheet, project)
+        notes = data.notes + [n for r in data.rounds for n in r.notes]
+        if not path.is_file() or not any(name in n.videos + n.documents for n in notes):
+            raise HTTPException(404, "附件不存在。")
+        if path.suffix in review_images.DOCUMENT_TYPES:
+            from motionforge.studio.review_documents import preview
+            return preview(path, page)
         return FileResponse(path, headers={"X-Content-Type-Options": "nosniff"})
 
     @app.get("/api/versions")
@@ -1655,7 +1728,7 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None):
             if body.fps is not None or body.resolution != "native":
                 raise HTTPException(422, "剪映和 Pr 工程跟随项目画布和帧率")
             if body.neural or any(f.kind=="neural" and f.enabled for f in document.adjustments):
-                raise HTTPException(422, "请先在时间线上关闭神经增强，再导出剪映或 Pr 工程")
+                raise HTTPException(422, "请先在时间线上关闭 DLSS，再导出剪映或 Pr 工程")
         if body.neural is not None and kind not in ("aep", "bundle_full", "bundle_light"):
             document = document.model_copy(deep=True)
             for fx in document.adjustments:

@@ -83,7 +83,7 @@ function shareCard(info) {
 
 function documentCard(doc) {
   const card = node("details", "wx-document"), summary = node("summary", "");
-  const size = doc.size >= 1048576 ? (doc.size / 1048576).toFixed(1) + " MB" : Math.ceil(doc.size / 1024) + " KB";
+  const size = !doc.size ? "已保存" : doc.size >= 1048576 ? (doc.size / 1048576).toFixed(1) + " MB" : Math.ceil(doc.size / 1024) + " KB";
   const previewable = !["doc", "xls", "ppt", "rtf"].includes(doc.type);
   summary.append(node("strong", "", doc.name), node("small", "", doc.type.toUpperCase() + " · " + size +
     (previewable ? " · 点击预览" : " · 仅传原件")));
@@ -100,7 +100,7 @@ function documentCard(doc) {
     pending = prev.disabled = next.disabled = true;
     body.textContent = "正在读取…";
     try {
-      const response = await fetch("/api/review/document/" + encodeURIComponent(doc.ticket) + "?page=" + page);
+      const response = await fetch((doc.url ? doc.url + "&" : "/api/review/document/" + encodeURIComponent(doc.ticket) + "?") + "page=" + page);
       const data = await response.json();
       if (!response.ok) throw Error(data.detail);
       current = page;
@@ -125,7 +125,7 @@ function videoPlayer(ticket) {
   const video = node("video", "wx-video");
   video.controls = video.playsInline = true;
   video.preload = "metadata";
-  video.src = "/api/review/video/" + encodeURIComponent(ticket);
+  video.src = ticket.url || "/api/review/video/" + encodeURIComponent(ticket);
   video.onerror = () => video.replaceWith(node("div", "wx-bubble", "视频无法预览，请检查文件或重新复制"));
   return video;
 }
@@ -193,8 +193,8 @@ function thread(rows, update, editing = false) {
   return group;
 }
 
-export function conversation(text, urls) {
-  return thread(messages(text, urls));
+export function conversation(text, urls, videos = [], documents = []) {
+  return thread(messages(text, urls, videos, documents));
 }
 
 function readFile(file) {
@@ -206,12 +206,12 @@ function readFile(file) {
   });
 }
 
-export function chatImport({ enabled, pause, read, copy }) {
+export function chatImport({ enabled, pause, read, save, changed, projectId }) {
   const dialog = $("review-chat"), field = dialog.querySelector("textarea");
   const status = dialog.querySelector("[role=status]");
-  const send = $("chat-copy"), close = $("chat-close");
+  const send = $("chat-confirm"), close = $("chat-close");
   const stream = $("chat-stream"), self = $("chat-self"), edit = $("chat-edit");
-  let rows = [], busy = false, editing = false;
+  let rows = [], busy = false, editing = false, owner;
 
   function selected() {
     const images = [], videos = [], documents = [], parts = [];
@@ -242,7 +242,8 @@ export function chatImport({ enabled, pause, read, copy }) {
     status.textContent = message || problem || (rows.length ?
       "已选 " + count + " 条" + (images.length ? " · " + images.length + " 张图片" : "") +
       (videos.length ? " · " + videos.length + " 个视频" : "") +
-      (documents.length ? " · " + documents.length + " 份文档" : "") + " · 不加入审阅列表" : "按 Ctrl+V 粘贴聊天记录或截图");
+      (documents.length ? " · " + documents.length + " 份文档" : "") + " · 确认后加入本轮，暂不发送" : "按 Ctrl+V 粘贴聊天记录或截图");
+    changed();
   }
 
   function preview() {
@@ -270,11 +271,14 @@ export function chatImport({ enabled, pause, read, copy }) {
 
   function open() {
     pause();
+    if (dialog.open) return;
+    owner = projectId();
     rows = [];
     editing = false;
     field.value = "";
     preview();
     dialog.showModal();
+    changed();
   }
 
   async function paste(text, files, native) {
@@ -308,53 +312,66 @@ export function chatImport({ enabled, pause, read, copy }) {
     hideNotice = setTimeout(() => { notice.hidden = true; }, 2400);
   }
   $("review-paste").onclick = async () => {
-    if (!enabled() || busy) return;
+    if (!enabled() || busy || dialog.open) return;
+    const source = projectId();
     busy = true;
+    changed();
     notice.hidden = true;
     try {
       const data = await read();
-      if (!enabled()) return;
-      if (!data || !(data.multiselect || data.images.length || data.videos?.length ||
-          data.documents?.length || isChatText(data.text))) {
+      if (!enabled() || projectId() !== source) return;
+      const hasFiles = data?.images?.length || data?.videos?.length || data?.documents?.length;
+      const text = data?.text?.trim() || "";
+      if (!hasFiles && !(text && (data?.multiselect || isChatText(text)))) {
         return notify("未检测到微信消息，请先在微信中多选复制或截图");
       }
       open();
-      rows = messages(data.text, data.images, data.videos, data.documents);
+      rows.push(...messages(text, data.images || [], data.videos, data.documents));
       preview();
     } catch (e) {
       if (enabled()) notify(e.message);
     } finally {
       busy = false;
+      changed();
     }
   };
   window.addEventListener("paste", event => {
-    if (!enabled() || busy || !event.clipboardData || document.querySelector("dialog[open]:not(#review-chat)")) return;
+    if (!enabled() || !event.clipboardData || document.querySelector("dialog[open]:not(#review-chat)")) return;
     const files = Array.from(event.clipboardData.files);
     const text = event.clipboardData.getData("text/plain");
     const wechat = isChatText(text);
     if (!files.length && !wechat) return;
     event.preventDefault();
+    event.stopPropagation();
+    if (busy) return;
     const native = wechat || files.some(f => !f.type.startsWith("image/") || /^[a-f0-9]{32}\./i.test(f.name));
     if (!dialog.open) open();
     void paste(text, files, native);
-  });
+  }, true);
   field.oninput = () => update();
   dialog.oncancel = event => { if (busy) event.preventDefault(); };
   dialog.onclose = () => {
+    if (dialog.open) return;
     rows = [];
     field.value = "";
     stream.replaceChildren();
     self.replaceChildren();
+    changed();
   };
   close.onclick = () => dialog.close();
-  send.onclick = async () => {
-    update(true, "正在复制…");
+  async function commit() {
+    if (!dialog.open || busy || send.disabled) return;
+    if (owner !== projectId() || !enabled()) return update(false, "版本已变化，请取消后重新核对。");
+    update(true, "正在保存…");
     try {
-      await copy(selected());
+      await save(selected());
       busy = false;
       dialog.close();
+      changed();
     } catch (e) {
-      update(false, e.status === 404 ? "当前 Studio 版本较旧，请在新版 Studio 中复制图文。" : e.message);
+      update(false, e.message);
     }
-  };
+  }
+  send.onclick = commit;
+  return { get open() { return dialog.open || busy; } };
 }

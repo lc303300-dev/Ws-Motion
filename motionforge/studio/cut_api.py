@@ -36,10 +36,13 @@ def install(app, workspace, qualities):
     def table(layer: str, revision: int, t: float, project: str | None = None, grade: ClipGrade | None = None):
         item, spec = snapshot(project, revision)
         video = next((l for l in spec.compositions["main"].layers if l.id == layer and l.type in ("image", "video")), None)
-        if video is None:
-            raise HTTPException(404, "镜头不可用")
         try:
-            result = cut_color.recipe(spec, item.root, video, t, grade)
+            if video is not None:
+                result = cut_color.recipe(spec, item.root, video, t, grade)
+            elif layer in cut_color.solid_cards(spec):
+                result = cut_color.card_recipe(spec, item.root, t)
+            else:
+                raise HTTPException(404, "镜头不可用")
             return Response(result[0] if result else b"", media_type="application/octet-stream")
         except (OSError, ValueError, IndexError) as error:
             raise HTTPException(422, "请核对 LUT 文件") from error

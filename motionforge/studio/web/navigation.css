@@ -22,26 +22,25 @@
 #studio-menu hr { border:0; border-top:1px solid #37434f; margin:5px 7px; }
 dialog[aria-labelledby="ai-title"] { --accent:#77e2ce; background:#202832; color:#e3ebf2; border:1px solid #42515d; border-radius:12px; }
 .toolbar:has(.workspace-switch) { gap:8px; flex-wrap:nowrap; }
-.workspace-left, .project-cluster, .workspace-switch, .workspace-actions { display:flex; align-items:center; gap:8px; min-width:0; }
+.workspace-left, .workspace-switch, .workspace-actions { display:flex; align-items:center; gap:8px; min-width:0; }
 .workspace-left { flex:1; }
-.project-cluster { flex:1; margin-left:5px; }
+.history-actions { display:flex; flex:none; gap:2px; }
+.history-actions button { display:grid; place-items:center; width:32px; height:32px; padding:0; }
+.history-actions button:enabled:hover { background:#303d49; color:#fff; }
+.history-actions svg { width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
 .workspace-switch { background:#10171e; border:1px solid #34404b; padding:3px; border-radius:9px; gap:2px; flex:none; }
 .workspace-switch :is(#cut-mode,#motion-mode) { display:flex; gap:6px; align-items:center; justify-content:center; border:0; border-radius:6px; width:92px; height:28px; padding:0; color:#a6b4c3; background:transparent; font-weight:550; }
 .workspace-switch button svg { width:16px; height:16px; stroke:currentColor; fill:none; stroke-width:1.5; stroke-linejoin:round; }
 .workspace-switch :is(#cut-mode,#motion-mode):hover { background:#27343f; color:white; }
 .workspace-switch :is(#cut-mode,#motion-mode)[aria-pressed=true] { color:#80eed6; background:#24433f; box-shadow:inset 0 0 0 1px #37635f; cursor:default; }
 .workspace-actions { flex:1; justify-content:flex-end; }
-.project-cluster #versions-link { min-width:0; max-width:190px; background:transparent; border-color:transparent; padding-inline:5px; white-space:nowrap; }
-.project-cluster #current-version { border:0; padding:0; }
-.project-cluster #versions-link::after { content:""; width:6px; height:6px; border:solid currentColor; border-width:0 1px 1px 0; transform:rotate(45deg); margin:-3px 3px 0 0; flex:none; }
-@media(min-width:1260px) {
-  .project-cluster #project-name { flex:1 1 auto; }
-  .project-cluster #versions-link { flex:0 1 auto; }
-}
+.workspace-actions #versions-link { flex:0 1 auto; min-width:0; max-width:190px; background:transparent; border-color:transparent; padding-inline:5px; white-space:nowrap; }
+.workspace-actions #current-version { border:0; padding:0; }
+.workspace-actions #versions-link::after { content:""; width:6px; height:6px; border:solid currentColor; border-width:0 1px 1px 0; transform:rotate(45deg); margin:-3px 3px 0 0; flex:none; }
 @media(max-width:1259px) {
-  .workspace-actions { flex:none; margin-left:auto; }
-  .project-cluster #save-status:not([data-error=true]) { display:none; }
-  .project-cluster #project-name { flex:1; }
+  .workspace-left { flex:1 0 auto; }
+  .workspace-actions { flex:0 1 auto; }
+  .workspace-left #save-status:not([data-error=true]) { display:none; }
 }
 @media(max-width:1080px) {
   #studio-menu-button span, .version-caption { display:none; }
@@ -49,12 +48,10 @@ dialog[aria-labelledby="ai-title"] { --accent:#77e2ce; background:#202832; color
 }
 @media(max-width:850px) {
   .toolbar:has(.workspace-switch) { padding:0 7px; gap:4px; }
-  .project-cluster #project-name,.workspace-switch button svg { display:none; }
+  .workspace-switch button svg { display:none; }
   .workspace-switch :is(#cut-mode,#motion-mode) { width:61px; }
-  .project-cluster #versions-link { flex:1; }
 }
 @media(max-width:660px) {
   .toolbar:has(.workspace-switch) { flex-wrap:wrap; padding-block:5px; }
   .workspace-actions { flex:1 0 100%; }
-  .workspace-actions #grade-link { margin-right:auto; }
 }

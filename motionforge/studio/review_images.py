@@ -109,6 +109,26 @@ def attachment(sheet, name):
     return path
 
 
+def media_path(sheet, name):
+    path = sheet.parent / (sheet.name + ".media") / name
+    if (not re.fullmatch(r"[a-f0-9]{32}\.[a-z0-9]+", name)
+            or path.suffix not in VIDEO_TYPES | DOCUMENT_TYPES or path.resolve() != path):
+        raise HTTPException(403, "无效的审阅附件。")
+    return path
+
+
+def save_media(sheet, tickets, created, *, video):
+    names = []
+    for ticket in tickets:
+        source = ticket_source(ticket, VIDEO_TYPES if video else DOCUMENT_TYPES)
+        dest = media_path(sheet, uuid4().hex + source.suffix.lower())
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        created.append(dest)
+        shutil.copyfile(source, dest)
+        names.append(dest.name)
+    return names
+
+
 def clipboard_files(tasks, images):
     """Cache only the selected image bytes, independently of any review sheet."""
     folder = tasks / "_cache" / "wechat"

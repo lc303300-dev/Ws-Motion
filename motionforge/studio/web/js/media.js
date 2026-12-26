@@ -53,12 +53,11 @@ export class SourceInspector {
     const { assets, spec } = project;
     const asset = selected == null ? null : assets[selected];
     $("media-import").disabled = this.busy;
-    $("source-properties").hidden = !asset;
+    const source = $("layer-type");
+    source.title = "";
     if (!asset) return;
     const names = referenceNames(spec, selected);
-    const source = $("media-source");
-    source.textContent = `${label(asset)} · ${names.length} 处引用`;
-    source.title = [asset.src, ...names].join("\n");
+    source.title = [`${label(asset)} · ${names.length} 处引用`, asset.src, ...names].join("\n");
   }
 
   async import(files) {

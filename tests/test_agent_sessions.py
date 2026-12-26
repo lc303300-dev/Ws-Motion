@@ -275,16 +275,20 @@ class AgentSessions(unittest.TestCase):
 
     def test_controls_and_guards(self):
         ws, sid, snap = self.tab()
-        for op, value in [("select", ["layer:one"]), ("panel", "grade"), ("zoom", 4),
+        for op, value in [("select", ["layer:one"]), ("panel", "grade"), ("panel", "media"),
+                          ("panel", "lut"), ("panel", "neural"), ("panel", "sound"), ("zoom", 4),
                           ("play", None), ("pause", None)]:
-            args = dict(sessionId=sid, seq=snap["seq"], commandId=op, op=op, value=value)
+            command_id = f"{op}-{snap['seq']}"
+            args = dict(sessionId=sid, seq=snap["seq"], commandId=command_id, op=op, value=value)
             pending = self.pool.submit(self.call, "control", **args)
             message = json.loads(ws.recv(timeout=2))
             self.assertEqual((message["op"], message["value"]), (op, value))
             with self.assertRaisesRegex(ValueError, "409"):
                 self.call("control", **args)
             snap["seq"] += 1
-            ws.send(json.dumps(dict(commandId=op, state=snap, ok=op!="play",
+            if op == "panel":
+                snap["panel"] = value
+            ws.send(json.dumps(dict(commandId=command_id, state=snap, ok=op!="play",
                                     reason="media blocked" if op=="play" else "")))
             result = pending.result(timeout=3)
             self.assertEqual(result["ok"], op!="play")

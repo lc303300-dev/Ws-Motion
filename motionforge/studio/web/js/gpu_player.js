@@ -1,6 +1,7 @@
 import { computeHitBox, easeValue, evaluateComp, valueAt } from "./timeline_eval.js?v=2";
 import { projectId } from "./ws.js";
-import { colorSource } from "./cut-color.js?v=1";
+import { colorSource, cardColor } from "./cut-color.js?v=2";
+import { solidCards } from "./solid-cards.js";
 import { fetchAudioBytes } from "./ram_player.js?v=6";
 
 const DEFAULT_QUALITIES = {
@@ -329,6 +330,7 @@ export class GPUPlayer {
     const prevAssets = this.project?.assets;
     this.time = time;
     this.project = project;
+    this.lutCards = project?.spec.adjustments?.some(a=>a.kind==="lut") ? solidCards(project.spec) : new Set();
     this.stillLane = !!project && !project.spec.compositions.main.layers.some(l=>["video","precomp"].includes(l.type))
       && !Object.values(project.spec.assets||{}).some(a=>a.sourceKey);
     this.hasFrame = false;
@@ -926,7 +928,8 @@ export class GPUPlayer {
       return {
         bounds: [0, 0, w, h],
         draw: ctx => {
-          ctx.fillStyle = fillAt(layer.fill || "#FFFFFF", t);
+          const fill=fillAt(layer.fill || "#FFFFFF", t);
+          ctx.fillStyle = compId==="main" && this.lutCards.has(layer.id) ? cardColor(this,layer,t,fill) : fill;
           ctx.fillRect(0, 0, w, h);
         },
       };
@@ -1181,6 +1184,7 @@ export class GPUPlayer {
   _isSettledEntry(entry, t) {
     const { state, pending } = entry;
     const layer = state.layer;
+    if (layer.type === "solid" && this.lutCards.has(layer.id)) return false;
     if (layer.type === "image" && (this.stillLane || layer.grade)) return false;
     if (pending || (layer.blend ?? "normal") !== "normal" || layer.masks?.length) return false;
     if (layer.type === "video" || layer.type === "precomp" || layer.type === "null") return false;

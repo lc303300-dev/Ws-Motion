@@ -302,6 +302,16 @@ class ClipGrade(Model):
     tint: float = Field(default=0, ge=-100, le=100)
     highlights: float = Field(default=0, ge=-100, le=100)
     shadows: float = Field(default=0, ge=-100, le=100)
+    curves: dict[Literal["rgb", "r", "g", "b"], list[tuple[Unit, Unit]]] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_curves(self):
+        for points in self.curves.values():
+            if not 2 <= len(points) <= 16 or points[0][0] != 0 or points[-1][0] != 1:
+                raise ValueError("曲线需要 2 至 16 个控制点，输入须覆盖 0 到 1")
+            if any(b[0] <= a[0] for a, b in zip(points, points[1:])):
+                raise ValueError("曲线输入必须严格递增")
+        return self
 
 
 class Adjustment(Model):

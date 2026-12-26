@@ -27,10 +27,7 @@
         <input id="dlss5" type="checkbox" disabled aria-describedby="dlss5-info">DLSS 5 · Style 0 单遍
       </label>
       <small id="dlss5-info" role="status">正在检测显卡兼容性…</small>
-      <div class="pair">
-        <label>入点 / 秒<input type="number" min="0" step=".01" id="start"></label>
-        <label>时长 / 秒<input type="number" step=".01" id="duration"></label>
-      </div>
+      <label>时长 / 秒<input type="number" step=".01" id="duration"></label>
       <hr>
       <div class="row"><h2>物体</h2><button id="glb">导入 GLB</button></div>
       <input id="file" type="file" accept=".glb" hidden>
@@ -58,6 +55,6 @@
     </section>
     <aside id="properties"><div id="params"></div></aside>
   </main>
-  <script type="module" src="/static/js/three-studio.js?v=4"></script>
+  <script type="module" src="/static/js/three-studio.js?v=5"></script>
 </body>
 </html>

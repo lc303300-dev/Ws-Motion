@@ -71,12 +71,12 @@ function fallback(source,w,h,data) {
   return cpu.canvas;
 }
 
-export function colorSource(player,layer,t,source,w,h) {
+function colorTable(player,layer,t) {
   const project=player.project, asset=project.spec.assets[layer.assetId];
   const fx=project.spec.adjustments?.find(x=>x.kind==="lut" && x.enabled!==false && x.start<=t && t<x.end && x.amount!==0);
-  const grade=draft?.id===layer.id ? draft.grade : layer.grade;
-  if(!fx && (grade?.enabled===false || (!asset.inputLut && !grade))) return source;
-  const key=JSON.stringify([project.projectId,asset.inputLut,fx?.lut,fx?.amount,grade]);
+  const grade=layer.type==="solid"?null:draft?.id===layer.id ? draft.grade : layer.grade;
+  if(!fx && (grade?.enabled===false || (!asset?.inputLut && !grade))) return null;
+  const key=JSON.stringify([project.projectId,asset?.inputLut,fx?.lut,fx?.amount,grade]);
   if(!tables.has(key)) {
     const args=new URLSearchParams({project:project.projectId,revision:project.revision,layer:layer.id,t});
     tables.set(key,null);
@@ -90,7 +90,27 @@ export function colorSource(player,layer,t,source,w,h) {
         player._scheduleRedraw();
       }).catch(e=>{tables.delete(key); player.onStatus?.(e.message);});
   }
-  const table=tables.get(key);
+  return tables.get(key);
+}
+
+let swatch;
+export function cardColor(player,layer,t,fill) {
+  const table=colorTable(player,layer,t);
+  if(!table)return fill;
+  if(!swatch) {
+    const canvas=document.createElement("canvas");
+    canvas.width=canvas.height=1;
+    swatch=canvas.getContext("2d");
+  }
+  swatch.clearRect(0,0,1,1);
+  swatch.fillStyle=fill;
+  swatch.fillRect(0,0,1,1);
+  const [r,g,b,a]=fallback(swatch.canvas,1,1,table).getContext("2d").getImageData(0,0,1,1).data;
+  return `rgba(${r},${g},${b},${a/255})`;
+}
+
+export function colorSource(player,layer,t,source,w,h) {
+  const table=colorTable(player,layer,t);
   if(!table) return source;
   gpu ??= setup() || fallback;
   return gpu(source,w,h,table);
