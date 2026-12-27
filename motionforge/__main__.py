@@ -1172,6 +1172,11 @@ def image_command(args):
 
 def dreamina_command(args):
     from motionforge.studio.api_settings import APISettings
+    from motionforge.importers.dreamina_refs import prepare_args
+    if args.options[:1] == ["bind-prompt"]:
+        print(json.dumps({"args": prepare_args(args.options)}, ensure_ascii=False))
+        return 0
+    args.options = prepare_args(args.options)
     settings = APISettings()
     if args.options[:1] == ["open-canvas"]:
         if len(args.options) != 2:

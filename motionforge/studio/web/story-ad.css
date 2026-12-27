@@ -75,6 +75,8 @@ body[data-area] #story-nav #creation-switch {display:none}
 .ad-line-title {display:flex;align-items:baseline;gap:12px;font-size:16px;overflow-wrap:anywhere}
 .ad-line-title b {font-weight:550}
 .ad-line-title small {flex:none}
+#drama .ad-mention-button {flex:none;color:var(--accent);font-weight:600;padding:4px 10px;min-width:34px}
+.ad-right .d-buttons .ad-mention-button {order:-1}
 #drama .ad-copy {display:block;resize:none;overflow:hidden;width:100%;line-height:1.82;min-height:38px;padding:3px 0;border:1px solid transparent;outline:0;color:#e3ebef;background:transparent;font-size:16px;caret-color:var(--accent)}
 #drama .ad-copy:focus {border-bottom-color:#507f76;border-radius:0}
 #drama .ad-camera {font-size:14px;color:#b1bfcb}
@@ -164,6 +166,7 @@ body[data-area] #story-nav #creation-switch {display:none}
 .ad-ref-line,.ad-selected {overflow:auto;padding:1px 0}
 .ad-ref-line>small {white-space:nowrap;flex:none}
 #drama .ad-chip {height:42px;flex:none;display:flex;gap:8px;align-items:center;max-width:145px;padding:3px 8px 3px 3px;font-size:12px;background:#202b33;border-color:#344550}
+#drama .ad-chip[aria-pressed=true] {color:var(--accent);border-color:var(--accent);background:#1a3834}
 #drama .ad-chip img {flex:none;width:34px;height:34px;object-fit:cover;border-radius:5px}
 #drama :is(.ad-chip,.ad-unpick)[data-missing] {color:#ffbf8b;border-color:#845b41;background:#352b24;opacity:1;padding:5px 9px}
 #drama .ad-ref-line .ad-mini {border-style:dashed;border-color:#4b5c69}

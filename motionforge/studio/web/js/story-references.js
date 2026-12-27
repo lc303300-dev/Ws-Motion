@@ -9,7 +9,7 @@ const labels={audio:"音频",image:"图片",video:"视频"};
 const identity=r=>r.assetId||r.key||r.nodeId;
 const label=(r,n)=>r.missing?"素材 "+n:r.label||labels[r.kind]+n;
 const same=(a,b)=>identity(a)===identity(b);
-export function mediaReferences({el,button,read,openImage,show,compose,stopSequence}){
+export function mediaReferences({el,button,read,openImage,show,compose,stopSequence,editPrompt}){
   const path=r=>(r.key?"/api/story/reference?"+new URLSearchParams({key:r.key,project:read().project}):
     "/media/"+encodeURIComponent(r.assetId)+"?"+new URLSearchParams({project:read().project}));
   const index=c=>Math.min(c.group||0,group(c.take).length-1);
@@ -124,6 +124,9 @@ export function mediaReferences({el,button,read,openImage,show,compose,stopSeque
     const origin=el("small","",source);
     if(meta.taskId){origin.title="即梦任务 "+meta.taskId;origin.classList.add("submitted");}
     header.append(origin);
+    if(editPrompt&&c.shot.ad?.mode==="video"&&c.take?.status==="pending"&&!c.take.submitId&&!c.take.assetId){
+      header.append(button("@ 编辑提示词",()=>editPrompt(c.shot),"ref-copy","在本组即梦提示词中引用图片"));
+    }
     const text=el("div","prompt");
     if(has){
       const copy=button("复制原文",async()=>{

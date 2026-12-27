@@ -59,7 +59,7 @@ class AdScripts(unittest.TestCase):
         rows = [row("02", refs=["guide"]), row("04", mode="bridge"), row("13A", mode="bridge"),
                 row("18B", refs=["guide"]), row("20", refs=["source","actor"])]
         d = apply(self.doc, card("guide", "shot", "窗前", recipe=dict(links=["source","actor"]), assetId="glass"),
-                  plan(rows=rows, prompts={"02":"按远、中、近切换。", "18B":"转身","20":"自然光。"}), drama.PUBLISH)
+                  plan(rows=rows, prompts={"02":"按远、中、近切换。", "18B":"转身","20":"@原图 的自然光，@演员 转身。"}), drama.PUBLISH)
         ep = scripts.find_episode(d, NAME)
         view = story_ad.preview(ep)
         self.assertEqual((view["shots"], view["videos"], view["frames"]), (5,3,225))
@@ -102,6 +102,12 @@ class AdScripts(unittest.TestCase):
         self.assertRaises(ValueError, apply, d, plan(prompts={"02":"改成逆光"}), drama.PUBLISH)
         d = apply(d,plan(prompts={"02":"改成逆光"}), dict(op="storyPublish",batch="第二轮"))
         self.assertEqual([t["prompt"] for t in d["story"][1]["takes"]],["推近","改成逆光"])
+
+    def test_preflight_requires_explicit_image_mentions(self):
+        for prompt in ("图一靠近图二", "@原图 靠近镜头", "@原图 @演员 @错图"):
+            d = apply(self.doc,plan(rows=[row("A",refs=["source","actor"])],prompts={"A":prompt}))
+            with self.assertRaisesRegex(ValueError, "@"):
+                story_ad.generation(scripts.find_episode(d, NAME), ["A"], ["ref","other"])
 
     def test_unusable_references_and_stale_links(self):
         d = apply(self.doc,plan(rows=[row("A"),row("B",refs=["source"])],

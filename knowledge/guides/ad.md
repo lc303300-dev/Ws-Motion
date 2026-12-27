@@ -92,6 +92,10 @@
 
 ## 提示词、选组与回执
 
+**图片引用**　脚本正文输入 `@` 选择图片，使用当前素材全名并明确用途。每张实发图至少引用一次，允许重复引用。不能用普通的“图一、图二”或仅附图片代替正文绑定。
+
+在本地将 `storyInbox` 的单个待生成任务（含 `prompt` 和有序 `refs`，每项含 `assetId` 和 `label`）保存为 `job.json`。按真实导入回执建立本组 `nodes.json`，键是素材 ID，值是当前即梦画布中该图片的节点 ID。执行 `python -m motionforge dreamina bind-prompt job.json nodes.json` 离线核对。获授权后，在 `motionforge dreamina node create video` 的其余参数中加 `--story-job job.json nodes.json`，它在本地展开为原位替换的 `{{node:实际节点ID}}` 和有序 `--ref node:实际节点ID`，不再手填这两个参数。核对节点和整批报价后再运行。提交后按真实正文和带 `nodeId` 的引用归档。
+
 1. 审稿、改稿或提交前运行 `python -m motionforge dreamina-guides ad`，按[即梦指南](dreamina-prompts.md)核对动作、镜头、时间和声音。默认同步音效、无音乐。补拍加读 pickup，人物戏按需读 drama。按视频主镜号用 `storyAd` 的 `prompts` 局部更新，保留其他组。例如只更新 02 时，单条 edit 如下。
 
 ```json

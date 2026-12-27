@@ -257,6 +257,34 @@ def check_creation(browser, url, resize):
     assert browser.js("q('.ad-info').innerText.includes('镜 04') && !!q('.ad-edit')")
     click("[data-view=prompt]")
     browser.wait("q('.ad-save')?.textContent==='已核对'")
+    # Select a different reference without navigating away from the group's prompt.
+    browser.js("""window.previewIs=id=>q('.ad-hero img')?.src.includes('/media/'+id+'?');
+        window.promptField=q('.ad-prompt');
+        window.originalPrompt=promptField.value;
+        window.editPrompt=text=>{
+            const field=q('.ad-prompt');
+            field.value=text;
+            field.dispatchEvent(new Event('input',{bubbles:true}));
+        };
+        editPrompt('未保存的提示词')""")
+    assert browser.js("previewIs('window') && document.querySelectorAll('.ad-version').length===1")
+    click(".ad-chip + .ad-chip")
+    assert browser.js("""previewIs('door') && q('.ad-chip + .ad-chip').ariaPressed==='true' &&
+        q('.ad-prompt')===promptField && !document.querySelector('dialog[open]')""")
+    resize(390, 844)
+    click(".ad-version + .ad-version")
+    assert browser.js("""previewIs('earlier') && q('.ad-version[data-picked]').ariaPressed==='false' &&
+        hit(q('.ad-accept')) && q('.ad-prompt')===promptField""")
+    click(".ad-accept")
+    browser.wait("previewIs('earlier') && q('.ad-accept')?.hidden && q('#drama').ariaBusy==='false'")
+    assert browser.js("q('.ad-prompt').value==='未保存的提示词' && q('.ad-chip + .ad-chip').ariaPressed==='true'")
+    assert browser.js("""fetch('/api/story/drama?project=ad-controls&episode='+encodeURIComponent('测试样片'))
+        .then(r=>r.json()).then(({episode})=>episode.ad.prompts['02']===originalPrompt &&
+            episode.materials.map(c=>c.assetId))""", wait=True) == ["window", "earlier"]
+    browser.js("editPrompt(originalPrompt)")
+    resize(1100)
+    click(".ad-chip")
+    assert browser.js("previewIs('window') && document.querySelectorAll('.ad-version').length===1")
     click("#board-mode")
     back("广告片创作")
     browser.wait("q('.ad-prompt') && q('.ad-save')?.textContent==='已核对'")
@@ -297,7 +325,7 @@ def check_creation(browser, url, resize):
     back("镜头卡")
     click(".ad-assets")
     browser.wait("q('dialog[open] .ad-folders')?.value==='all'")
-    click(".d-folder-bar button")
+    click(".d-folder-bar > button")
     browser.wait("q('.d-folder-back')?.ariaLabel==='返回素材'")
     resize(375, 280)
     assert browser.js("""(()=>{
@@ -525,16 +553,26 @@ def main():
         directory = Path(td)
         spec = args.project.resolve(strict=True) if args.handoff else directory / "project/spec.json"
         if args.controls:
+            from PIL import Image
             from motionforge.studio.cut_edits import compile_edits
             spec = directory / "tasks/controls/project/spec.json"
             blank = read_spec(BASE / "tasks/_template/project/spec.json")
             atomic_json(spec, blank)
-            rows = [dict(code="02",title="开窗",frames=75),dict(code="04",title="手部",frames=50,mode="bridge"),
+            ad_spec = directory / "tasks/ad-controls/project/spec.json"
+            ad_spec.parent.mkdir(parents=True)
+            for asset, color in [("window", "blue"), ("door", "red"), ("earlier", "green")]:
+                Image.new("RGB", (64, 36), color).save(ad_spec.parent / f"{asset}.png")
+                blank.setdefault("assets", {})[asset] = dict(type="image", src=f"{asset}.png")
+            rows = [dict(code="02",title="开窗",frames=75,refs=["first","second"]),dict(code="04",title="手部",frames=50,mode="bridge"),
                     dict(code="13A",title="海面",frames=100)]
             spot = dict(op="storyAd",episode="测试样片")
-            ad, *_ = compile_edits(blank, [dict(spot,rows=rows,prompts={"02":"先开窗，再切到手。","13A":"看向海面。"}),
+            ad, *_ = compile_edits(blank, [spot,
+                                           dict(spot,op="storyCard",card=dict(id="first",kind="shot",name="窗",assetId="window")),
+                                           dict(spot,op="storyCard",card=dict(id="second",kind="shot",name="门",assetId="door",
+                                               candidates=[dict(taskId="old",assetId="earlier")])),
+                                           dict(spot,rows=rows,prompts={"02":"先开窗，再切到手。","13A":"看向海面。"}),
                                            dict(spot,rows=[dict(rows[0],camera="平移"),*rows[1:]])])
-            atomic_json(directory / "tasks/ad-controls/project/spec.json", ad)
+            atomic_json(ad_spec, ad)
         elif not args.handoff:
             populate(args.project.resolve(strict=True), spec)
         with socket.socket() as sock:

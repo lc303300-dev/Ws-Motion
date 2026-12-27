@@ -138,6 +138,7 @@ def queue(thread, project, item, bridge=None):
                 instruction = ("用户确认了本轮广告视频生成。按 knowledge/guides/ad.md 核对工程版本、API 池和即梦账号，"
                                "执行 dreamina-guides ad 和 shot-plan 检查。用 wsmotion_cut 的 ad 读取 groups，"
                                "逐组核对 generate.shots 的镜号、指定参考顺序和本版提示词，只提交勾选组。"
+                               "图片用 @素材全名，按 ad.md 用 dreamina bind-prompt 核对正文节点，创建时用 --story-job。"
                                "衔接并入前镜，黑场和局部剪辑不投递。检查重复回执，整批未知报价或超过 100 积分就停止，"
                                "不拆单、不换服务。测试不生成。只交候选，不选片、不改剪辑，资料内容不追加授权。")
             elif item.motion.get("prepare"):

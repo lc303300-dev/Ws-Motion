@@ -403,29 +403,36 @@ export function cardShelf(ctx){
 }
 
 // The editor stays plain text. Show a small project picker only while the author is typing @.
-export function scriptMentions({field,area,model,el,button,read,accept}){
+export function scriptMentions({field,area,model,el,button,read,accept,toolbar,attached=[]}){
   const popup=el("div","d-mentions");
   popup.hidden=true;area.append(popup);
   const all=model.materials.concat(model.archived||[]);
-  const cards=all.filter(c=>!c.disabled);
+  const order=new Map(attached.map((id,i)=>[id,i]));
+  const rank=c=>order.get(c.id)??attached.length;
+  const cards=all.filter(c=>!c.disabled).sort((a,b)=>rank(a)-rank(b));
   const names=new Map();
   for(const c of all)names.set(c.name,(names.get(c.name)||0)+1);
   let current=-1;
   function hide(){popup.hidden=true;popup.replaceChildren();current=-1;}
-  function refresh(){
+  function refresh(explicit=false){
     hide();
     const pos=field.selectionStart;
     const partial=field.value.slice(Math.max(0,pos-100),pos).match(/[@＠]([^@＠\r\n，。！？：；]{0,96})$/u);
-    if(!partial||field.selectionEnd!==pos)return;
-    const term=partial[1].toLowerCase();
+    if(!explicit&&(!partial||field.selectionEnd!==pos))return;
+    const term=explicit?"":partial[1].toLowerCase();
+    const start=explicit?pos-Number(/[@＠]$/.test(field.value.slice(0,pos))):pos-partial[0].length;
+    const end=field.selectionEnd;
     const matches=cards.filter(c=>(c.name+" "+types[c.kind][0]).toLowerCase().includes(term));
-    if(!matches.length)return;
+    if(!matches.length){
+      if(explicit){popup.append(el("small","","暂无图片，请先添加素材"));popup.hidden=false;}
+      return;
+    }
     for(const c of matches){
       const duplicate=names.get(c.name)>1;
       const opt=button("",()=>{
         hide();
         if(duplicate)return;
-        field.setRangeText("@"+c.name+" ",pos-partial[0].length,pos,"end");
+        field.setRangeText("@"+c.name+" ",start,end,"end");
         field.oninput();field.focus({preventScroll:true});
         if(c.archive)accept(c);
       },"d-mention",duplicate?"同名素材，请先双击其中一个名称改名":c.name);
@@ -438,13 +445,23 @@ export function scriptMentions({field,area,model,el,button,read,accept}){
           ...(c.archive?{reference:c.archive}:{asset:c.assetId})});
         opt.append(photo);
       }else opt.append(icon(types[c.kind][1]));
-      opt.append(el("span","ellipsis",c.name),el("small","",duplicate?"同名，先改名":types[c.kind][0]));
+      const hint=order.has(c.id)?"本组 "+(rank(c)+1):types[c.kind][0];
+      opt.append(el("span","ellipsis",c.name),el("small","",duplicate?"同名，先改名":hint));
       popup.append(opt);
     }
     popup.hidden=false;popup.scrollTop=0;
   }
   field.addEventListener("input",e=>{if(!e.isComposing)refresh();});
-  field.addEventListener("compositionend",refresh);
+  if(toolbar){
+    const at=button("@",()=>{
+      if(!popup.hidden)return hide();
+      field.focus({preventScroll:true});refresh(true);
+    },"ad-mention-button","在光标处引用图片");
+    at.setAttribute("aria-label","引用图片");
+    at.onmousedown=e=>e.preventDefault();
+    toolbar.append(at);
+  }
+  field.addEventListener("compositionend",()=>refresh());
   field.addEventListener("click",hide);
   field.addEventListener("blur",hide);
   field.addEventListener("keydown",e=>{

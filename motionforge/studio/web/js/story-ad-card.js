@@ -1,11 +1,47 @@
 import {scriptMentions} from "./story-drama-views.js";
 import {seconds} from "./story-ad-media.js";
 
+function showPicture(ctx,left,card){
+  const {media,openImage,model,focus,button,el,mark,submit,generate}=ctx;
+  const lead=focus[0],video=lead.mode==="video",shot=card?.kind==="shot";
+  const history=(card?.candidates||[]).map(v=>v.assetId).reverse();
+  const candidates=[...new Set([card?.assetId,...history].filter(Boolean))];
+  let preview=candidates[0];
+  const main=button("",()=>{
+    if(preview)openImage(media.url(preview),card.name);
+    else if(video)generate(focus);
+  },"ad-hero",preview?"放大查看":video?"制作镜头卡":"后期画面");
+  left.replaceChildren(main);
+  const versions=el("div","ad-versions");
+  if(preview){
+    const use=mark("用这张",()=>submit([{op:"storyCard",card:{id:card.id,assetId:preview}}]),"check","primary ad-accept");
+    const tiles=el("div","ad-options");
+    function showVersion(i){
+      preview=candidates[i];
+      main.replaceChildren(media.photo(preview,card.name,true));
+      for(const [j,b] of [...tiles.children].entries())b.setAttribute("aria-pressed",String(j===i));
+      use.hidden=preview===card.assetId;
+      use.textContent=model.earlierImages?.[card.id]?.includes(preview)?"沿用旧图":"用这张";
+      if(tiles.isConnected)tiles.children[i].scrollIntoView({block:"nearest",inline:"nearest"});
+    }
+    for(const [i,id] of candidates.entries()){
+      const b=button("",()=>showVersion(i),"ad-version",id===card.assetId?"已选用":"备选 "+(i+1));
+      b.append(media.photo(id));b.setAttribute("aria-label",b.title);
+      if(id===card.assetId)b.dataset.picked="";tiles.append(b);
+    }
+    versions.append(tiles,use);showVersion(0);
+  }else if(lead.mode==="black"){main.classList.add("black");main.disabled=true;}
+  else main.append(el("span","ad-fallback",card?.description||lead.action||lead.title));
+  if(video&&shot)versions.append(mark(preview?"再生成":"生成",()=>ctx.draw([card.id]),"spark","ad-redraw","打开当前镜头的生图要求与参考"));
+  else if(video&&!ctx.keyImage(focus))versions.append(mark("做镜头卡",()=>generate(focus),"spark","ad-redraw"));
+  if(versions.childElementCount)left.append(versions);
+}
+
 export function inspectCard(ctx){
-  const {media,openImage,read,model,groups,focus,tab,header,content,mark,mini,button,el,rowButtons,
-    select,picture,linked,plan,generate,requests,request,submit,save,edit,deliver,play}=ctx;
+  const {media,read,model,groups,focus,tab,header,content,mark,mini,button,el,rowButtons,
+    select,picture,linked,plan,requests,request,submit,save,edit,deliver,play}=ctx;
   const lead=focus[0],code=lead.code,unit=plan(focus),index=groups.indexOf(focus),video=lead.mode==="video";
-  const {card,image,chosen}=picture(focus),shot=card?.kind==="shot"?card:null;
+  const cover=picture(focus).card;
   const prompt=video&&tab==="prompt",key=prompt?"prompt":"opinion";
   const previous=mini("left","上一组",()=>select(groups[index-1],tab));
   const next=mini("right","下一组",()=>select(groups[index+1],tab));
@@ -18,34 +54,6 @@ export function inspectCard(ctx){
   if(video)tools.append(mark("即梦视频",()=>deliver(focus),"film","primary ad-deliver","核对此组提示词和用图"));
   header.append(nav,title,tools);
   const detail=el("div","ad-detail"),left=el("div","ad-left"),right=el("div","ad-right");
-  const main=button("",()=>{if(image)openImage(media.url(image),card.name);else if(video)generate(focus);},"ad-hero",image?"放大查看":video?"制作镜头卡":"后期画面");
-  if(image)main.append(media.photo(image,card.name,true));
-  else if(lead.mode==="black"){main.classList.add("black");main.disabled=true;}
-  else main.append(el("span","ad-fallback",shot?.description||lead.action||lead.title));
-  left.append(main);
-  const versions=el("div","ad-versions");
-  let preview=image;
-  if(shot){
-    const candidates=[...new Set([shot.assetId,...(shot.candidates||[]).map(v=>v.assetId).reverse()].filter(Boolean))];
-    const use=mark("用这张",()=>submit([{op:"storyCard",card:{id:shot.id,assetId:preview}}]),"check","primary ad-accept");
-    const tiles=el("div","ad-options");
-    function showVersion(i){
-      preview=candidates[i];
-      main.replaceChildren(media.photo(preview,shot.name,true));main.onclick=()=>openImage(media.url(preview),shot.name);
-      for(const [j,b] of [...tiles.children].entries())b.setAttribute("aria-pressed",String(j===i));
-      use.hidden=preview===shot.assetId;
-      use.textContent=model.earlierImages?.[shot.id]?.includes(preview)?"沿用旧图":"用这张";
-    }
-    for(const [i,id] of candidates.entries()){
-      const b=button("",()=>showVersion(i),"ad-version",id===shot.assetId?"已选用":"备选 "+(i+1));
-      b.append(media.photo(id));b.setAttribute("aria-label",b.title);
-      if(id===shot.assetId)b.dataset.picked="";tiles.append(b);
-    }
-    if(candidates.length){versions.append(tiles,use);showVersion(0);}
-  }
-  if(video)versions.append(mark(shot?chosen||image?"再生成":"生成":"做镜头卡",()=>generate(focus),"spark","ad-redraw","打开当前镜头的生图要求与参考"));
-  if(versions.childElementCount)left.append(versions);
-
   const tabs=el("div","d-tabs");
   for(const [id,label,icon] of [["review","审阅","message"],["prompt","即梦提示词","script"]]){
     if(!video&&id==="prompt")continue;
@@ -54,7 +62,7 @@ export function inspectCard(ctx){
   }
   right.append(tabs);
   const body=el("div","ad-info");
-  const about=lead.rationale||(!shot&&video?"这组可直接用现有素材和提示词做视频。":"");
+  const about=lead.rationale||(cover?.kind!=="shot"&&video?"这组可直接用现有素材和提示词做视频。":"");
   if(!prompt){
     body.append(el("small","ad-duration",ctx.duration(focus)+" 秒"+(focus.length>1?" · "+focus.length+" 段":"")));
     if(about)body.append(el("p","ad-rationale",about));
@@ -63,23 +71,26 @@ export function inspectCard(ctx){
       body.append(el("p","ad-action",(focus.length>1?"镜 "+r.code+"　":"")+description));
       if(r.caption)body.append(el("small","","后期文字 · "+r.caption));
     }
-    if(shot?.description&&shot.description!==lead.action){
-      const desc=el("details");desc.append(el("summary","","制卡要求"),el("p","d-plain",shot.description));body.append(desc);
-    }
   }
   const refs=el("div","ad-refs");
-  const refRow=(caption,cards,picker)=>{
+  const chips=new Map(),savedCard=ctx.saved("previewCard",code);
+  const refRow=(caption,cards,picker,switchable=false)=>{
     const line=el("div","ad-ref-line");
     line.append(el("small","",caption));
     const seen=new Set();
     for(const c of cards){
       if(c.assetId&&!c.disabled&&seen.has(c.assetId))continue;
       if(!c.disabled&&c.assetId)seen.add(c.assetId);
-      line.append(media.chip(c));
+      const chip=media.chip(c,switchable?()=>{
+        ctx.keep("previewCard",code,c.id);
+        previewCard(c);sync();
+      }:null);
+      if(switchable&&!chip.disabled)chips.set(c.id,{card:c,chip});
+      line.append(chip);
     }
     if(picker)line.append(mini("plus","选择"+caption,picker));
     if(line.childElementCount===1)line.append(el("small","","纯文字"));
-    refs.append(line);
+    return line;
   };
   const change=()=>{
     const selectFor=row=>{
@@ -90,14 +101,26 @@ export function inspectCard(ctx){
     const area=ctx.modal("调整哪一段的用图？");
     for(const r of focus)area.append(mark("镜 "+r.code+" · "+r.title,()=>selectFor(r),"image","d-ghost"));
   };
-  if(shot&&!prompt){
+  let active,desc,recipeRow;
+  function previewCard(card){
+    active=card;
+    showPicture(ctx,left,card);
+    for(const [id,{chip}] of chips)chip.setAttribute("aria-pressed",String(id===card?.id));
+    desc?.remove();recipeRow?.remove();
+    if(prompt||card?.kind!=="shot")return;
+    const shot=card;
+    if(shot.description&&shot.description!==lead.action){
+      desc=el("details");desc.append(el("summary","","制卡要求"),el("p","d-plain",shot.description));body.append(desc);
+    }
     const recipe=shot.recipe||{},cards=media.cards(recipe.links||[]);
     if(model.sceneStyleId)cards.unshift({assetId:model.sceneStyleId,name:"全片风格"});
     const guide=recipe.imageId||(!shot.recipe&&shot.assetId);
     if(guide)cards.unshift({assetId:guide,name:"构图参考"});
-    refRow("制卡参考",cards,()=>ctx.workshop("shot",shot.id));
+    recipeRow=refRow("制卡参考",cards,()=>ctx.workshop("shot",shot.id));
+    refs.prepend(recipeRow);
   }
-  if(lead.mode!=="black")refRow(video?"即梦用图":"剪辑用图",unit?.cards?media.cards(unit.cards):linked(focus),change);
+  if(lead.mode!=="black")refs.append(refRow(video?"即梦用图":"剪辑用图",linked(focus),change,video));
+  previewCard(chips.get(savedCard)?.card||cover);
   if(!prompt)right.append(body);
   right.append(refs);
   const message=el("div","ad-notice");
@@ -109,7 +132,7 @@ export function inspectCard(ctx){
   const conflict=!!(prompt&&local&&local.base!==original);
   const send=mark(prompt?"让 Agent 写":read().destination?"发给 Agent":"复制任务",async()=>{
     const note="镜 "+code+"（"+lead.title+"），只处理这一组，保留其他组、用图和已选版本。";
-    if(prompt)return request("prompts",note+"根据本组参考写即梦提示词，允许同一主画面指导不同景别。只回填提示词，不投递。");
+    if(prompt)return request("prompts",note+"根据本组参考写即梦提示词，正文用 @素材全名 逐图标明用途，允许同一主画面指导不同景别。只回填提示词，不投递。");
     const value=field.value.trim();
     if(!value)return;
     const result=await request("execution",note+"根据以下意见调整本组画面方案或镜头卡制作要求，只处理文字，保留已有图片，不生成媒体。\n"+value);
@@ -146,8 +169,8 @@ export function inspectCard(ctx){
       }
     }else{
       const last=logs.filter(r=>r.text?.startsWith("镜 "+code+"（")&&r.stage==="execution").at(-1);
-      const warning=shot&&model.earlierImages?.[shot.id]?.includes(shot.assetId);
-      message.textContent=warning?"当前镜头图沿用旧要求。":last?.reply||(!chosen&&image?"这张是备选图，选用后才会提交。":"");
+      const warning=active&&model.earlierImages?.[active.id]?.includes(active.assetId);
+      message.textContent=warning?"当前镜头图沿用旧要求。":last?.reply||(!active?.assetId&&active?.candidates?.length?"这张是备选图，选用后才会提交。":"");
     }
     message.hidden=!message.textContent;
   }
@@ -159,9 +182,15 @@ export function inspectCard(ctx){
     if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="s"&&prompt&&!e.isComposing){e.preventDefault();if(!keep.disabled)keep.click();}
   };
   area.append(field);
-  if(prompt)scriptMentions({field,area,model:{materials:model.materials.filter(c=>!c.medium)},el,button,read});
+  if(prompt)scriptMentions({field,area,model:{materials:model.materials.filter(c=>!c.medium&&c.kind!=="voice")},
+    el,button,read,toolbar:actions,attached:unit?.cards});
   right.append(message,area,actions);right.classList.toggle("ad-prompt-open",prompt);
   detail.append(left,right);content.append(detail);
+  const selected=chips.get(active?.id)?.chip;
+  if(selected){
+    const line=selected.parentElement;
+    line.scrollLeft=Math.max(0,selected.getBoundingClientRect().right-line.getBoundingClientRect().right);
+  }
   return {pending,sync,dispose:()=>{}};
 }
 

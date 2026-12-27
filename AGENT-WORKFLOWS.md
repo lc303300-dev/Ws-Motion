@@ -40,8 +40,9 @@
 - **剪辑开工与素材预读**：从素材目录选镜前按 [VIDEO-INDEX.md](VIDEO-INDEX.md#剪辑开工) 运行只读 `python scripts/video_index.py intake "<素材根目录>" --mode visual|dialogue|mixed`（建筑/航拍/混剪默认 `visual`，访谈/口播用 `dialogue` 并加 `--audio`，混合片用 `mixed` + `--sound-key`）。缺索引时把返回的 `handoff` 原文交给用户转发给 DSH 或轻量模型窗口；主剪窗口不自动全量看片、不自动派单。索引只写可复核视听事实，严禁写入审美、评分或选段决策。
 - **任务与接力**：一个视频任务只占一个项目标签，备选稿用 `python -m motionforge version "<ID>" --create "短版本名"` 在原项目内另存，共享素材不覆盖旧依赖。续作先跑 `python -m motionforge handoff "项目名称"`；首次制作复制 `tasks/_template/` 到 `tasks/<YYYYMMDD-HHMM-slug>/` 并登记台账。收工更新 `00-brief.md` 开头「当前接手状态」、`task.json` 的 `aliases` 和台账。
 - **新片制作前问答**：新片制作、衍生新片或「准备开始制作」时，先只读核对资料，再发一轮原生选择题确认底图处理、时长、画幅和配乐来源。视频默认同步生成音效、不生成音乐，不再单问音效；未收到用户实际答复前不得开工、上传或发起生成，确认结果写入 `02-work/intake.json`。完整题表与字段见 [production-workflow.md](knowledge/guides/production-workflow.md#2-制作前问答)。
-- **即梦与音画生成**：默认 **Seedance 2.6 Flash**（`seedance_2.6_flash`）+ **`720p`**；每批免询额度 **≤100 积分**，超限或报价不明整批暂停（禁拆单）；默认用原片，慢放、慢推不自动补帧。仅在目标速度下明显卡顿且常规调整无效时局部试补，按[补帧规则](knowledge/guides/production-workflow.md#即梦生成额度模型与补帧)对比验收，保留时间轴帧率。审稿/改稿/提交前先跑 `python -m motionforge dreamina-guides ad`（人物戏 `drama`、补拍 `pickup`）。提示词末行默认加「备注：仅生成音效，不生成音乐」（静音改「不生成音效，不生成音乐」）。独立音频默认由 Agent 用 Sound 制作，详见下文。动态参考用 `inspire --dynamic --json`，不进浏览器点播。Blender 仅走原生模式（[BLENDER.md](BLENDER.md)）。
-- **默认交付与画布规范**：校验用 `validate` + `contact-sheet` + 启动 Studio 并确认 `/api/project`，直接交付 `http://127.0.0.1:8765/?project=<任务目录名>`；仅用户明确要求时才导 MP4/AE。多镜头与复杂组件必须标 `group` 分层路径。渲染画布默认最长边 **1920** 且两边偶数（`meta.designCanvas` 保留原坐标），原生默认 **25 fps**（包装/字幕沿用主片帧率）。
+- **即梦与音画生成**：默认 **Seedance 2.6 Flash**（`seedance_2.6_flash`）+ **`720p`**；每批免询额度 **≤100 积分**，超限或报价不明整批暂停（禁拆单）；即梦主素材预排按 24 fps，收片以逐帧时间戳核验有效帧率，工程与分镜对齐。正常速度一律用原片，仅在已确定后期慢放时对该镜头去即梦生成补帧版，按[补帧规则](knowledge/guides/production-workflow.md#即梦生成额度模型与补帧)对比验收，保留时间轴帧率。审稿/改稿/提交前先跑 `python -m motionforge dreamina-guides ad`（人物戏 `drama`、补拍 `pickup`）。提示词末行默认加「备注：仅生成音效，不生成音乐」（静音改「不生成音效，不生成音乐」）。独立音频默认由 Agent 用 Sound 制作，详见下文。动态参考用 `inspire --dynamic --json`，不进浏览器点播。Blender 仅走原生模式（[BLENDER.md](BLENDER.md)）。
+- **即梦生成时长**　每个独立任务至少 4 秒，仅支持整数秒。先合计同任务所需的连续素材时长，生成秒数取 `max(4, ceil(所需秒数))`。按生成时长核价和提交，保留剪辑净长与分镜内部帧级节拍，额外帧作为剪辑余量。
+- **默认交付与画布规范**：校验用 `validate` + `contact-sheet` + 启动 Studio 并确认 `/api/project`，直接交付 `http://127.0.0.1:8765/?project=<任务目录名>`；仅用户明确要求时才导 MP4/AE。多镜头与复杂组件必须标 `group` 分层路径。渲染画布默认最长边 **1920** 且两边偶数（`meta.designCanvas` 保留原坐标），即梦主素材预排 **24 fps**，其余原生默认 **25 fps**（包装/字幕沿用主片帧率）。
 
 ## 制作文件落盘
 
@@ -111,9 +112,15 @@
 
 ## 生成式 AI 提示词
 
+**即梦引用图片**　正文使用 `@素材全名` 逐张标记用途。按 [广告分册](knowledge/guides/ad.md) 用 `dreamina bind-prompt` 核对，提交时将引用替换为对应图片节点并保留有序 `--ref`。
+
+**即梦多图生成默认只作视觉参考。** 同一视频任务使用两张及以上图片时，按实际图序说明各图提供的造型、环境、材质或动效。保留主体一致性、动作逻辑与节奏，让即梦依动作自然构图、运镜和衔接。不要要求 1:1 复刻、逐张切回原图或把图序当首尾帧。仅在用户明确指定时锁定相应画面。新稿、改稿、补拍和提交前复核均适用。
+
 先按 `knowledge/guides/dreamina-prompts.md` 及对应分册（`ad`/`drama`/`pickup`）做空间层次、机位光学、节奏匹配与物理因果设计，再用正向视觉语言成稿（少堆负面禁令），自由选用 `m2v`/`first_last_frame`/`t2v`，【】抬头分段，末尾【声音】统领备注（默认「备注：仅生成音效，不生成音乐」；静音改「备注：不生成音效，不生成音乐」）。
 
 ## 工作区 API 池
+
+- **即梦画布命名**　新建画布时，名称最前面写创建当天的本地日期，格式为 `YYYYMMDD · 项目名`。只保留八位年月日，不附时分秒。例如 `20261227 · 峰回浪起时 · 平安2027第31届高峰会`。核对当前画布的名称、项目 ID 和链接后写入交接，后续按 ID 复用。
 
 - 即梦 CLI 由用户在「设置 → AI 服务 → 即梦 CLI」指定账号和浏览器。Agent 先查池，再用 `python -m motionforge dreamina <命令> …`（如 `model list --type video`），命令在前。创建或切换画布会用指定浏览器打开，已有画布用 `python -m motionforge dreamina open-canvas "<webUrl>"`。不得直接运行原 CLI、自选 profile、代登录、切号或通过设置接口改授权。账号未指定、身份不一致或外部工具无法确保使用指定账号时停止并告知用户。
 

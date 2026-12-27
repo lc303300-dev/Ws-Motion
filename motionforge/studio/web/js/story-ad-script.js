@@ -8,7 +8,7 @@ export const adPages={
 };
 export const adInstruction=stage=>stage==="execution"?
   "根据创意脚本盘点项目实景和效果图。缺的关键图留出带说明的空位。按组写执行脚本，安排画面、动作、时长和衔接，填好必要卡片的要求与参考。重点画面用镜头卡定美感，一张可引导多个景别。已有图片够用就直接引用，按需安排角色、道具和场景，保留原有镜号和人工选择。只写入脚本和建卡，不生成媒体。":
-  "根据分组文字稿和各组实际用图按主镜号写即梦提示词。镜头卡引导美感、人物和空间，可按内容切换景别，也可用既有角色与实景直出。衔接动作并入前一组，后期字幕和标识留给剪辑。只回填提示词，不生成媒体。";
+  "根据分组文字稿和各组实际用图按主镜号写即梦提示词。正文用 @素材全名 逐图标明用途。镜头卡引导美感、人物和空间，可按内容切换景别，也可用既有角色与实景直出。衔接动作并入前一组，后期字幕和标识留给剪辑。只回填提示词，不生成媒体。";
 
 export function adBoardButton(ctx,current=""){
   const {name,model,read,button,submit,row,pop,modal,rowButtons}=ctx;
@@ -172,7 +172,8 @@ export function adPaper(ctx){
           button("保留我的修改",()=>{ctx.keep("prompt",code,{base:original,text:field.value});choose(stage,code);})));
         words.append(warning);
       }
-      scriptMentions({field,area,model:{materials:model.materials.filter(c=>!c.medium)},el,button,read});
+      scriptMentions({field,area,model:{materials:model.materials.filter(c=>!c.medium&&c.kind!=="voice")},
+        el,button,read,toolbar:title,attached:plan?.cards});
     }
     if(cards.length){
       const refs=el("small","ad-inline-refs",cards.map(c=>c.name+(c.disabled?"（停用）":!c.assetId?"（待补图）":"")).join(" · "));

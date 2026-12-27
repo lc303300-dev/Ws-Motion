@@ -64,7 +64,8 @@ async function api(path,body,query={},project=data?.project??params.get("project
   if(!res.ok)throw Error(typeof answer.detail==="string"?answer.detail:"操作未完成，请核对工程状态。");
   return answer;
 }
-const referenceUI=mediaReferences({el,button,read:()=>data,openImage,show,compose,stopSequence});
+const referenceUI=mediaReferences({el,button,read:()=>data,openImage,show,compose,stopSequence,
+  editPrompt:s=>writeDrama(s.episode,"execution",s.id,"",false,"","ad",{page:"prompt"})});
 function openImage(url,name){
   const image=el("img");
   image.src=url;image.alt=name;

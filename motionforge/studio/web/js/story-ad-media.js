@@ -24,11 +24,11 @@ export function adMedia(ctx){
   }
   const cards=refs=>refs.map(k=>byId.get(k)||{name:"已移除",disabled:true,id:k});
   const cover=row=>row.mode==="black"?null:cards(row.refs).find(c=>!c.disabled&&!c.medium&&c.assetId);
-  function chip(card){
-    const ok=!card.medium&&card.assetId&&!card.disabled;
-    const text=card.name+(ok?"":card.disabled?" · 停用":" · 缺图");
-    const b=button("",()=>{if(ok)openImage(url(card.assetId),card.name);},"ad-chip",text);
-    if(ok)b.append(photo(card.assetId));
+  function chip(card,preview){
+    const image=!card.medium&&!card.disabled&&(card.assetId||(preview&&card.candidates?.at(-1)?.assetId));
+    const text=card.name+(image?card.assetId?"":" · 待选":card.disabled?" · 停用":" · 缺图");
+    const b=button("",preview||(()=>openImage(url(image),card.name)),"ad-chip",text);
+    if(image)b.append(photo(image));
     else{b.dataset.missing="";b.disabled=true;}
     b.append(el("span","ellipsis",text));return b;
   }

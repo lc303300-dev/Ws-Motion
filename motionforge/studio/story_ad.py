@@ -193,6 +193,7 @@ def preview(ep, *, strict=False):
 
 
 def generation(ep, units, assets):
+    from motionforge.importers.dreamina_refs import image_parts
     if not units or len(set(units)) != len(units):
         raise ValueError("请勾选要生成的广告镜头组")
     plan = preview(ep, strict=True)
@@ -204,6 +205,11 @@ def generation(ep, units, assets):
         label = group["title"]
         if not group["prompt"] or group["missing"] or group["stale"]:
             raise ValueError(label + " 的提示词、参考或分镜有变化，请核对后再生成")
+        if len(group["refs"]) > 1 or any(sign in group["prompt"] for sign in ("@", "＠")):
+            try:
+                image_parts(group["prompt"], group["refs"])
+            except ValueError as exc:
+                raise ValueError(f"{label} · {exc}") from exc
         selected_refs.extend(ref["assetId"] for ref in group["refs"])
     if assets != list(dict.fromkeys(selected_refs)):
         raise ValueError("勾选的镜头与用图不符，请重新核对")
