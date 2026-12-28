@@ -39,7 +39,7 @@
 
 索引执行窗口只走[现成批处理](../../docs/studio/VIDEO-INDEX.md#索引执行规范)。主剪窗口直接运行 `python scripts/video_index.py find "<库名>" "关键词" --limit 8`。先核对结果中的 `segment.start/end`、`picture`、`sound` 和 `evidence`，再回看片段。返回 `review` 时已有画面可以使用，声音待办可用 `next "<库名>" --need sound` 单独查询。
 
-需要从素材目录挑选镜头时，先按[素材索引开工流程](../../docs/studio/VIDEO-INDEX.md#剪辑开工)只读检查索引。缺失或未完成时，给用户一段已填好目录和库名的文字，默认转给其他 Agent（如 DSH），也可在同一工作区新窗口使用 Luna 级轻量模型。复查完成度后用 `find` 定位原片时间，回看候选，再进入工程操作。单纯调整已知片段可直接进入原生剪辑。
+需要从素材目录挑选镜头时，先按[素材索引开工流程](../../docs/studio/VIDEO-INDEX.md#剪辑开工)只读检查索引。缺失或未完成且逐项预读耗时时，主剪窗口可通过 CLI 自动分派 `handoff`，收回回执后重跑 `intake`。复查完成度后用 `find` 定位原片时间，回看候选，再进入工程操作。单纯调整已知片段可直接进入原生剪辑。
 
 ## 工作区入口
 
