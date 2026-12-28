@@ -2,7 +2,8 @@
 
 
 def add_command(commands):
-    cmd = commands.add_parser("wsdata", help="Archive one selected Studio version and deliver it to Mac mini")
+    description = "WsData归档 · 保存指定的 Studio 版本，默认在后台上传至 Mac mini"
+    cmd = commands.add_parser("wsdata", help=description, description=description)
     actions = cmd.add_subparsers(dest="action", required=True)
     for verb in ("plan", "create"):
         sub = actions.add_parser(verb, help="Inspect one version" if verb == "plan" else "Archive and queue SFTP to macmini-ts")

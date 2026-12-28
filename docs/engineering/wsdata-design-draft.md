@@ -4,7 +4,7 @@
 
 ## 0. Agent 入口
 
-已实现 [单版本归档与后台上传](wsdata/local.md)。通过 `python -m motionforge wsdata plan <版本ID>` 读取范围，create 默认将本地校验通过的包排队上传至 macmini-ts，status 可查回执。默认包含未脱敏专业原文和完整时间线无声代理。仅保留结构需加 --structure-only，仅保存在本机需加 --local-only。
+已实现 [WsData归档](wsdata/local.md)。通过 `python -m motionforge wsdata plan <版本ID>` 读取范围，create 默认将本地校验通过的包排队上传至 macmini-ts，status 可查回执。默认包含未脱敏专业原文和完整时间线无声代理。仅保留结构需加 --structure-only，仅保存在本机需加 --local-only。
 
 仓库相对路径为 `docs/engineering/wsdata/`。需要交换数据时读取 [snapshot.schema.json](wsdata/snapshot.schema.json) 与 [示例](wsdata/example.json)。对单个 JSON 运行 `.venv\Scripts\python.exe -B docs/engineering/wsdata/contract.py <文件>`。查询本机测试的统计分母、逐片时长与容量读数用 [pilot.json](wsdata/pilot.json)。本机共 12 组、34 个版本，媒体实验只覆盖其中 6 组。不要用导出次数代替作品数或通过数。
 

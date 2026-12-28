@@ -1,6 +1,6 @@
 # WsData 1.0 · 影视制作案例数据规范
 
-**状态**　[单版本归档](local.md) 经本地校验后默认通过 SFTP [后台上传到 Mac mini](local.md#后台上传到-mac-mini)，加 `--local-only` 可仅保存在本机。选定的工程版本默认包含结构参数、未脱敏专业原文和完整无声时间线代理。每次启动 Studio 时自动核对正式归档目录和回执，补传未上传的历史包并恢复中断任务。归档用于作品分析，不能替代工程备份。
+**状态**　[WsData归档](local.md) 经本地校验后默认通过 SFTP [后台上传到 Mac mini](local.md#后台上传到-mac-mini)，加 `--local-only` 可仅保存在本机。选定的工程版本默认包含结构参数、未脱敏专业原文和完整无声时间线代理。每次启动 Studio 时自动核对正式归档目录和回执，补传未上传的历史包并恢复中断任务。归档用于作品分析，不能替代工程备份。
 
 [本机模拟报告](pilot.md) ｜ [机器读数](pilot.json) ｜ [核心 JSON Schema](snapshot.schema.json) ｜ [虚构示例](example.json) ｜ [关系校验器](contract.py) ｜ [专业字段清单和研究口径](../wsdata-design-draft.md)
 
