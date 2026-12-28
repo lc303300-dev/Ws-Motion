@@ -5,20 +5,23 @@ from threading import BoundedSemaphore
 import av
 import numpy as np
 
+from motionforge.core.cadence import cadence_24
+
 _slots = BoundedSemaphore(2)
 
 
 @lru_cache(maxsize=96)
-def suggest(path, stamp, size):
+def suggest(path, stamp):
     with _slots, av.open(str(path), options={"protocol_whitelist":"file"}) as container:
         stream = container.streams.video[0]
         stream.codec_context.thread_count = 2
-        rate = float(stream.average_rate or 25)
+        normalized = cadence_24(path, stream)
+        rate = 24.0 if normalized else float(stream.average_rate or 25)
         times, scores = [], []
         previous = None
         for n, frame in enumerate(container.decode(stream)):
             seconds = (float((frame.pts - (stream.start_time or 0))*stream.time_base)
-                       if frame.pts is not None else n/rate)
+                       if frame.pts is not None and not normalized else n/rate)
             if seconds>90 or n>=9000:
                 raise ValueError("超过短片分析范围，请手动标记剪点")
             rgb = frame.reformat(width=64, height=36, format="rgb24").to_ndarray().astype(np.float32)

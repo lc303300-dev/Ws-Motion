@@ -2,34 +2,74 @@
 
 import json
 import os
+import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from subprocess import run
+from threading import Event
 
 import av
+import cv2
 import numpy as np
 from PIL import Image
 
-from motionforge.export.ffmpeg_pipe import frame_count
+from motionforge.core.encoding import fast_start, seek_interval
+from motionforge.core.media_video import decode_video, stream_duration
+from motionforge.core.timebase import frame_count
+from motionforge.export.movie_range import window_ranges
 
 
 def probe(path: Path):
-    result = run(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", str(path)],
-                 capture_output=True, encoding="utf-8", errors="replace", check=True)
+    result = subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", str(path)],
+                            capture_output=True, encoding="utf-8", errors="replace", check=True, timeout=60,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return json.loads(result.stdout)
 
 
-def window_frames(window, fps, expected):
-    start = round(window[0] * fps)
-    end = min(expected - 1, round(window[1] * fps))
-    if not 0 <= start < end:
-        raise ValueError(f"verification window {window} covers fewer than two frames")
-    return start, end
+def _stream_info(path, container):
+    """Read the delivery fields from the decoder we already opened for the full check."""
+    if not container.streams.video:
+        raise ValueError(f"no video stream: {path}")
+    stream = container.streams.video[0]
+    sound = container.streams.audio[0] if container.streams.audio else None
+    codec = stream.codec_context
+    if (codec.name in {"h264", "vp9", "prores"} and codec.pix_fmt
+            and (not sound or sound.name in {"aac", "opus", "pcm_s16le", "pcm_s24le", "pcm_s32le"})
+            and codec.color_range in (0, 1, 2) and codec.colorspace in (1, 2)
+            and codec.color_primaries in (1, 2) and codec.color_trc in (1, 2, 13)):
+        sar = stream.sample_aspect_ratio
+        video = dict(codec_name=codec.name, width=stream.width, height=stream.height, pix_fmt=codec.pix_fmt,
+                     nb_frames=stream.frames, bit_rate=stream.bit_rate or 0,
+                     sample_aspect_ratio=f"{sar.numerator}:{sar.denominator}" if sar else None,
+                     color_range=(None, "tv", "pc")[codec.color_range],
+                     color_space="bt709" if codec.colorspace == 1 else None,
+                     color_primaries="bt709" if codec.color_primaries == 1 else None,
+                     color_transfer={1: "bt709", 13: "iec61966-2-1"}.get(codec.color_trc))
+        return video, dict(codec_name=sound.name) if sound else None
+    # Preserve ffprobe's exact codec and color names for other inputs, including HDR.
+    streams = probe(path)["streams"]
+    video = next(s for s in streams if s["codec_type"] == "video")
+    return video, next((s for s in streams if s["codec_type"] == "audio"), None)
 
 
 def difference(a, b):
-    return np.abs(a.astype(np.int16) - b.astype(np.int16)).max(axis=2)
+    """Per-pixel peak error on decoded RGB(A), without int16 frame copies."""
+    delta = cv2.absdiff(a, b)
+    peak = cv2.extractChannel(delta, 0)
+    for channel in range(1, delta.shape[2]):
+        cv2.max(peak, cv2.extractChannel(delta, channel), dst=peak)
+    return peak
+
+
+def still_difference(current, previous):
+    """Return the largest error and count pixels with any channel above eight."""
+    delta = cv2.absdiff(current, previous)
+    peak = int(delta.max())
+    if peak <= 8:
+        return peak, 0
+    channels = delta.shape[2]
+    unchanged = cv2.inRange(delta, (0,) * channels, (8,) * channels)
+    return peak, unchanged.size - cv2.countNonZero(unchanged)
 
 
 def alpha_range(frame):
@@ -49,37 +89,69 @@ def alpha_range(frame):
     return round(int(alpha.min()) * scale), round(int(alpha.max()) * scale)
 
 
-def verify(path: Path, project=None, *, still=None, motion=None, reference=None, reference_time=None, out_dir=None,
-           ink_background=None, ink_boxes=None, progress=None):
-    started = time.perf_counter()
-    metadata = probe(path)
-    check_alpha = path.suffix.lower() == ".mov"
-    alpha_min, alpha_max, alpha_frames, transparent_frames = 255, 0, 0, 0
-    video = next((stream for stream in metadata["streams"] if stream["codec_type"] == "video"), None)
-    audio = next((stream for stream in metadata["streams"] if stream["codec_type"] == "audio"), None)
-    if video is None:
-        raise ValueError(f"no video stream: {path}")
-    audio_pool = ThreadPoolExecutor(max_workers=1) if audio else None
-    audio_future = (
-        audio_pool.submit(
-            run,
-            ["ffmpeg", "-v", "error", "-i", str(path), "-map", "0:a:0", "-f", "null", "-"],
-            capture_output=True, encoding="utf-8", errors="replace",
-        )
-        if audio_pool else None
-    )
+def _decode_audio(path, stop):
+    """Check the decoded sample clock, including containers with no stream duration."""
     try:
         with av.open(str(path)) as container:
+            stream = container.streams.audio[0]
+            samples = 0
+            start = rate = None
+            tolerance = max(.002, float(stream.time_base))
+            for frame in container.decode(stream):
+                if stop.is_set():
+                    return None, "取消音频校验"
+                if frame.is_corrupt or not frame.sample_rate:
+                    return None, "音频帧损坏"
+                if start is None:
+                    start = frame.time or 0.0
+                    rate = frame.sample_rate
+                if rate != frame.sample_rate:
+                    return None, "音频采样率中途变化"
+                if frame.time is not None and abs(frame.time - start - samples / rate) > tolerance:
+                    return None, "音频时间戳不连续"
+                samples += frame.samples
+            if not samples:
+                return None, "音轨没有可解码的采样"
+            duration = samples / rate
+            if stream.duration and stream.time_base:
+                declared = float(stream.duration * stream.time_base)
+                # MP4's final AAC packet can include encoder padding outside its edit list.
+                padding = (stream.codec_context.frame_size or 0) / rate
+                if not -tolerance <= duration - declared <= padding + tolerance:
+                    return None, "音轨时长与实际采样不符"
+                duration = declared
+            return start + duration, None
+    except (av.error.FFmpegError, OSError, ValueError, IndexError) as error:
+        return None, str(error)
+
+
+def verify(path: Path, project=None, *, still=None, motion=None, reference=None, reference_time=None, out_dir=None,
+           ink_background=None, ink_boxes=None, progress=None, frame_range=None, expect_silent=False):
+    started = time.perf_counter()
+    check_alpha = path.suffix.lower() in {".mov", ".webm"}
+    alpha_min, alpha_max, alpha_frames, transparent_frames = 255, 0, 0, 0
+    audio_pool = None
+    stop = Event()
+    try:
+        with av.open(str(path)) as container:
+            video, audio = _stream_info(path, container)
+            if audio:
+                audio_pool = ThreadPoolExecutor(max_workers=1)
+                audio_future = audio_pool.submit(_decode_audio, path, stop)
             stream = container.streams.video[0]
             stream.thread_type = "AUTO"
             stream.codec_context.thread_count = min(12, os.cpu_count() or 4)
             fps = project.meta.fps if project else float(stream.average_rate or stream.guessed_rate)
-            expected = (frame_count(project.meta.duration, fps) if project else int(video.get("nb_frames") or
-                        round(float(video.get("duration") or metadata["format"]["duration"]) * fps)))
+            total = (frame_count(project.meta.duration, fps) if project else int(video.get("nb_frames") or
+                     round(stream_duration(container, stream) * fps)))
+            first, until = frame_range or (0, total)
+            if frame_range and not (project and 0 <= first < until <= total):
+                raise ValueError("Cannot check this frame range against the timeline")
+            expected = until - first
             still = still if still is not None else (project.meta.stillWindows if project else [])
             motion = motion if motion is not None else (project.meta.motionWindows if project else [])
-            still_ranges = [window_frames(window, fps, expected) for window in still]
-            motion_ranges = [window_frames(window, fps, expected) for window in motion]
+            still_ranges = list(window_ranges(still, fps, total, frame_range))
+            motion_ranges = list(window_ranges(motion, fps, total, frame_range))
             checks = [{"frames": [a, b], "maxDiff": 0, "pxGt8": 0} for a, b in still_ranges]
             frames = set(n for a, b in motion_ranges for n in (a, b))
             comparison = min(expected - 1, round((reference_time if reference_time is not None else (expected - 1) / fps) * fps))
@@ -88,13 +160,23 @@ def verify(path: Path, project=None, *, still=None, motion=None, reference=None,
             sampled = {}
             prev = None
             count = 0
+            keyframes = max_gap = last_key = 0
+            first_key = False
             timestamp_errors = 0
             start_time = None
             last_time = None
             decode_error = None
             try:
-                for i, frame in enumerate(container.decode(stream)):
+                for i, frame in enumerate(decode_video(container, stream)):
                     count += 1
+                    if frame.is_corrupt:
+                        decode_error = f"第 {i} 帧损坏"
+                    if frame.key_frame:
+                        if not i:
+                            first_key = True
+                        keyframes += 1
+                        max_gap = max(max_gap, i - last_key)
+                        last_key = i
                     bounds = alpha_range(frame) if check_alpha else None
                     if bounds is not None:
                         lo, hi = bounds
@@ -115,8 +197,7 @@ def verify(path: Path, project=None, *, still=None, motion=None, reference=None,
                         if i in frames:
                             sampled[i] = current
                         if prev is not None and any(i > check["frames"][0] for check in active):
-                            delta = difference(current, prev)
-                            peak, changed = int(delta.max()), int((delta > 8).sum())
+                            peak, changed = still_difference(current, prev)
                             for check in active:
                                 if i > check["frames"][0]:
                                     check["maxDiff"] = max(peak, check["maxDiff"])
@@ -130,18 +211,17 @@ def verify(path: Path, project=None, *, still=None, motion=None, reference=None,
                 decode_error = str(error)
 
         if audio:
-            audio_duration = float(audio.get("duration") or metadata["format"]["duration"])
-            audio_start = float(audio.get("start_time") or 0)
-            audio_end = audio_start + audio_duration
-            audio_decode = audio_future.result()
-            audio_ok = audio_decode.returncode == 0 and not audio_decode.stderr.strip()
-            audio_error = audio_decode.stderr.strip() or None
+            audio_end, audio_error = audio_future.result()
+            audio_ok = audio_error is None
         else:
             audio_end, audio_error = None, None
-            audio_ok = not (project and any(tr.enabled and tr.start < project.meta.duration for tr in project.audio.tracks))
+            audio_ok = expect_silent or not (project and any(tr.enabled and tr.start < until / fps and tr.start + tr.dur > first / fps
+                                            for tr in project.audio.tracks))
     finally:
         if audio_pool is not None:
-            audio_pool.shutdown(wait=False)
+            stop.set()
+            audio_pool.shutdown(wait=True)
+    max_gap = max(max_gap, count - last_key)
     video_end = (last_time + 1 / fps) if last_time is not None else 0.0
     duration_error = abs(video_end - audio_end) if audio_end is not None else 0.0
     for check in checks:
@@ -161,7 +241,7 @@ def verify(path: Path, project=None, *, still=None, motion=None, reference=None,
         actual = sampled[comparison][:, :, :3]
         if actual.shape != wanted.shape:
             raise ValueError(f"reference image shape {wanted.shape} differs from output {actual.shape}")
-        mean = float(np.abs(actual.astype(np.int16) - wanted.astype(np.int16)).mean())
+        mean = float(cv2.absdiff(actual, wanted).mean())
         match = {"frame": comparison, "meanDiff": mean, "pass": mean <= 8}
         if ink_background and ink_boxes and project:
             from motionforge.importers.ink_verify import drift
@@ -179,15 +259,44 @@ def verify(path: Path, project=None, *, still=None, motion=None, reference=None,
             Image.fromarray(pixels).save(out_dir / f"frame-{index:06d}.png")
     geometry_ok = not project or (video["width"] == project.meta.renderCanvas.width
                                   and video["height"] == project.meta.renderCanvas.height)
-    passed = (decode_error is None and count == expected and not timestamp_errors and geometry_ok and audio_ok
-              and duration_error < 1 / fps and all(row["pass"] for row in checks + activity)
-              and (match is None or match["pass"]))
+    problems = []
+    if decode_error:
+        problems.append("视频解码失败")
+    if count != expected or not count:
+        problems.append(f"视频帧数不符（实际 {count}，预期 {expected}）")
+    if timestamp_errors:
+        problems.append(f"{timestamp_errors} 帧时间戳异常")
+    if not geometry_ok:
+        problems.append(f"尺寸不符（实际 {video['width']}×{video['height']}）")
+    if not audio_ok:
+        problems.append(f"音频解码失败（{audio_error}）" if audio else "缺少音轨")
+    if expect_silent and audio:
+        problems.append("静音交付包含音轨")
+    if duration_error >= 1 / fps:
+        problems.append(f"音画时长相差 {duration_error:.3f} 秒")
+    playable = not problems
+    for label, group in (("静帧波动", checks), ("画面缺少运动", activity)):
+        for row in group:
+            if not row["pass"]:
+                start, end = row["frames"]
+                problems.append(f"{label}（{start/fps:.2f}–{end/fps:.2f} 秒）")
+    if match is not None and not match["pass"]:
+        problems.append(f"参考图对帧差异过大（第 {comparison} 帧）")
     alpha = None
     if check_alpha:
         alpha = {"channel": alpha_frames == count and count > 0, "framesWithTransparency": transparent_frames,
                  "min": alpha_min if alpha_frames else None, "max": alpha_max if alpha_frames else None}
-    return {"path": str(path.resolve()), "pass": passed, "alpha": alpha,
+    return {"path": str(path.resolve()), "pass": not problems, "playable": playable, "issues": problems, "alpha": alpha,
+            **({"timeline": {"firstFrame": first, "lastFrame": until-1, "fps": fps,
+                             "start": first/fps, "end": until/fps}} if frame_range else {}),
             "video": {"codec": video["codec_name"], "width": video["width"], "height": video["height"],
+                      "colorSpace": video.get("color_space"), "colorPrimaries": video.get("color_primaries"),
+                      "colorTransfer": video.get("color_transfer"), "colorRange": video.get("color_range"),
+                      "sampleAspectRatio": video.get("sample_aspect_ratio"),
+                      "pixelFormat": video.get("pix_fmt"), "shortGop": first_key and max_gap <= seek_interval(fps),
+                      "fastStart": fast_start(path) if path.suffix.lower() == ".mp4" else None,
+                      "keyframes": keyframes, "maxKeyframeGapFrames": max_gap,
+                      "maxKeyframeGapSeconds": round(max_gap / fps, 6),
                       "bitrateMbps": float(video.get("bit_rate", 0)) / 1e6, "fps": fps},
             "fullDecode": {"frames": count, "expected": expected, "timestampErrors": timestamp_errors,
                            "error": decode_error, "audioError": audio_error},

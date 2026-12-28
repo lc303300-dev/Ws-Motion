@@ -1,4 +1,5 @@
 import {icon} from "./actions.js";
+import {draftRecipient} from "./conversation.js";
 
 const categories={reference:"项目资料",character:"角色卡",scene:"场景卡",prop:"道具卡",shot:"镜头卡"};
 export const seconds=(frames,fps)=>Number((frames/fps).toFixed(3));
@@ -87,7 +88,7 @@ export function confirmAdGeneration(ctx,unit){
   if(ctx.saved("lines","execution"))return ctx.message("文字稿有未保存的修改，请先回到镜头卡核对。",true);
   const area=modal("即梦视频 · 选择镜头组");
   pop.dataset.ad="generate";
-  const connected=!!read().destination;
+  const recipient=draftRecipient(read,sync);
   const videos=(model.plan?.groups||[]).filter(g=>g.mode==="video");
   const existing=read().shots.filter(s=>s.episode===name);
   const list=el("div","ad-checklist"),selected=new Set(),items=[];
@@ -104,11 +105,13 @@ export function confirmAdGeneration(ctx,unit){
   };
   const info=el("small");
   const ok=button("确认生成",async()=>{
+    if(!recipient.check()||!recipient.target)return sync();
     const groups=chosen(),units=groups.map(g=>g.unit);
     const assets=[...new Set(groups.flatMap(g=>g.refs.map(r=>r.assetId)))];
     if(!row()?.current||batch.value.trim()!==model.batch){
       const result=await submit([{op:"storyPublish",batch:batch.value.trim()}],null,true);
       if(!result)return;
+      if(!recipient.check())return sync();
     }
     request("prompts","只生成勾选的广告片镜头组 "+units.join("、")+"。使用各组已核对的原文和用图，衔接动作并入前镜，保留后期字幕和标识给剪辑。总价不明或超过 100 积分时暂停，结果回到即梦选片。",
       {generate:{units,assets,permission:"generate-this-episode-with-quoted-total-at-most-100"}});
@@ -119,7 +122,7 @@ export function confirmAdGeneration(ctx,unit){
     const key=batch.value.trim();
     const occupied=existing.filter(s=>selected.has(s.unit)&&s.takes.some(t=>t.id===key&&(t.assetId||t.submitId||t.status!=="pending")));
     info.textContent=occupied.length?"已提交或已完成，请新建批次保留原版。":"确认后同步到分镜画布。整批报价不明或超过 100 积分会暂停。";
-    ok.disabled=!connected||!key||!!occupied.length||!selected.size;
+    ok.disabled=!recipient.check()||!recipient.target||!key||!!occupied.length||!selected.size;
     all.disabled=!items.length;all.textContent=items.length&&items.every(b=>b.checked)?"取消全选":"全选可生成";
   }
   for(const g of videos){
@@ -145,6 +148,5 @@ export function confirmAdGeneration(ctx,unit){
   },"d-ghost"),"board");
   area.append(rowButtons(count,all),list);
   if(existing.length)area.append(line);
-  if(!connected)area.append(el("p","","关联当前 Agent 对话到 Studio 工程 "+read().project+" 后可提交视频。"));
-  area.append(info,rowButtons(publish,compose,ok));sync();
+  area.append(info,rowButtons(publish,compose,recipient.button,ok));sync();
 }

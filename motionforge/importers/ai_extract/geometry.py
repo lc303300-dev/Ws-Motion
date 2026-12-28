@@ -22,7 +22,6 @@
 """
 from __future__ import annotations
 
-import os
 import sys
 
 # 薛总那套 deck 的画板尺寸（pt）。多画板/异形画板由 artboard_of() 动态取。

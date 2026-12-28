@@ -12,7 +12,7 @@ from typing import Literal
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from motionforge.export.ffmpeg_pipe import frame_count
+from motionforge.core.timebase import frame_count
 from motionforge.io import atomic_json
 from motionforge.studio.review_images import attachment, save_images, save_media, media_path
 from motionforge.versions import regression_fixture_id, split_key, version_key, version_name
@@ -63,9 +63,20 @@ class Round(BaseModel):
     notes: list[Note]
     state: Literal["sending", "queued", "received", "failed"]
     acknowledged: bool = False
+    deliveryUncertain: bool = False
     motion: dict | None = None
     thread: str = ""
     reply: str = ""
+
+    def in_progress(self, now):
+        if self.state == "queued":
+            return True
+        if self.state != "sending" and not self.deliveryUncertain:
+            return False
+        try:
+            return (now - datetime.fromisoformat(self.createdAt)).total_seconds() < 360
+        except (ValueError, TypeError):
+            return False
 
 
 class Sheet(BaseModel):
@@ -91,17 +102,17 @@ def review_path(spec: Path, tasks: Path, key: str):
 
 
 @contextmanager
-def writer_lock(path):
+def writer_lock(path, *, wait=True):
     # Studio instances on different ports may edit the same version.
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.with_suffix(".lock").open("a+b") as handle:
         handle.seek(0)
         if os.name == "nt":
             import msvcrt
-            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK if wait else msvcrt.LK_NBLCK, 1)
         else:
             import fcntl
-            fcntl.flock(handle, fcntl.LOCK_EX)
+            fcntl.flock(handle, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
         yield  # closing the file releases the lock
 
 
@@ -120,6 +131,14 @@ def read_sheet(path, key):
     sheet = Sheet.model_validate_json(data, strict=True)
     if sheet.projectId != key:
         raise HTTPException(409, "审阅文件与当前版本不匹配，请核对文件。")
+    # Studio may have been closed between persisting a reservation and recording
+    # its reply. Do not require a second send to unblock the UI after a restart.
+    now = datetime.now(timezone.utc)
+    for item in sheet.rounds:
+        if item.state == "sending" and not item.in_progress(now):
+            item.state = "failed"
+            item.deliveryUncertain = bool(item.thread)
+            item.reply = "上次发送中断，请先核对接收对话。" if item.thread else "只读审阅已中断，意见已保留。"
     return sheet
 
 

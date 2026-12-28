@@ -1,4 +1,4 @@
-import { ViewportSocket } from "./ws.js?v=12";
+import { ViewportSocket } from "./ws.js";
 
 // Use a short-lived viewport so sampling cannot replace a user's pending seek.
 export function reviewStrip(host, player) {

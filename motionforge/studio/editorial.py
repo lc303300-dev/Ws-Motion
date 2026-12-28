@@ -14,29 +14,53 @@ from motionforge.schema.project import resolve_asset
 from motionforge.versions import delivery_for, version_name
 
 
-@lru_cache(maxsize=16)
-def waveform(path, mtime_ns, size):
+@lru_cache(maxsize=48)
+def waveform(path, mtime_ns, size, inode=None):
     """Reduce long clips one decoded frame at a time, bounded independently of duration."""
     with av.open(str(path)) as media:
         stream = media.streams.audio[0]
-        duration = float(stream.duration * stream.time_base)
-        peaks = np.zeros(8192, dtype=np.float32)
-        samples = duration * stream.rate
+        rate = stream.rate
+        if not rate:
+            raise ValueError("No audio sample rate")
+        duration = (float(stream.duration * stream.time_base) if stream.duration and stream.time_base
+                    else (media.duration or 0) / av.time_base)
+        if duration <= 0 or not math.isfinite(duration):
+            # Some elementary audio streams have no declared duration. Count
+            # samples without holding the decoded track in memory.
+            with av.open(str(path)) as scan:
+                duration = sum(frame.samples for frame in scan.decode(audio=0)) / rate
+        samples = round(duration * rate)
+        if samples <= 0:
+            raise ValueError("Empty audio stream")
+        count = min(8192, samples)
+        peaks = np.zeros(count, dtype=np.float32)
+        boundaries = (np.arange(count) * samples + count - 1) // count
         offset = 0
         for frame in media.decode(stream):
-            values = frame.to_ndarray()
-            if frame.format.is_planar:
-                values = values.T
-            values = values.reshape(frame.samples, -1).astype(np.float32)
+            n = frame.samples
+            if not n:
+                continue
+            values = frame.to_ndarray().astype(np.float32, copy=False)
             if not frame.format.name.startswith(("flt", "dbl")):
                 scale = 2 ** (8 * frame.format.bytes - 1)
                 values /= scale
                 if frame.format.name.startswith("u8"):
                     values -= 1
-            bins = ((offset + np.arange(frame.samples)) * (len(peaks) / samples)).astype(int)
-            np.maximum.at(peaks, bins.clip(0, len(peaks)-1), np.abs(values).max(axis=1))
-            offset += frame.samples
-        return dict(duration=duration, peaks=peaks.clip(0, 1).round(4).tolist())
+            # Reduce contiguous ranges. Allocating one bin index per sample
+            # dominates stereo PCM decoding on long timelines.
+            first = min(offset * count // samples, count - 1)
+            last = min((offset + n - 1) * count // samples, count - 1)
+            starts = boundaries[first:last+1] - offset
+            starts[0] = 0
+            if not frame.format.is_planar:
+                starts *= values.shape[1] // n
+            block = np.maximum.reduceat(np.abs(values), starts, axis=1).max(axis=0)
+            target = peaks[first:last+1]
+            np.maximum(target, block, out=target)
+            offset += n
+        if not offset:
+            raise ValueError("Empty audio stream")
+        return dict(duration=duration, peaks=peaks.clip(0, 1).astype(float).round(4).tolist())
 
 
 def _read(path):

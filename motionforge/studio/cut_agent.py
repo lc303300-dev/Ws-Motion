@@ -20,6 +20,8 @@ COMPACT_ITEM_FIELDS = (
 )
 DEFAULT_INSPECT_CAP = 12
 LIST_ACTIONS = {"evidence", "bin", "sources", "exports", "versions", "review", "luts"}
+HEADER_ACTIONS = {"versions", "compareVersion", "review", "reviewChange", "exports", "exportStatus",
+                  "cancelExport", "export", "saveVersion", "luts", "bin", "binEdit", "binImport"}
 
 ACTIONS = {
     "story": "key full limit offset ifFingerprint",
@@ -41,7 +43,8 @@ ACTIONS = {
     "export": "revision fingerprint options", "exports": "", "exportStatus": "job", "cancelExport": "job",
     "sessions": "", "state": "sessionId", "control": "sessionId seq commandId op value",
     "extendSelected": "sessionId seq key frames revision fingerprint dryRun previewId",
-    "versions": "", "saveVersion": "revision fingerprint name", "review": "", "reviewChange": "change",
+    "versions": "", "compareVersion": "versionId offset limit fingerprint referenceFingerprint",
+    "saveVersion": "revision fingerprint name", "review": "", "reviewChange": "change",
     "diagnostics": "", "describe": "topic",
 }
 for _action in LIST_ACTIONS:
@@ -131,7 +134,7 @@ def describe():
             "ad": "Read advertising spots. Pass episode=spot name and full:true. Stages: brief, execution (ordered rows), prompts, materials (scriptHash, active cards and reference warnings), groups (timing, actual refs and stale prompts). See knowledge/guides/ad.md. Edit with storyAd, storyDraft (brief), storyCardPlan, storyCard, storyPublish.",
             "story": "Read shots in plot order. Optional key = shot ID, full:true includes prompts and refs. URL opens the board.",
             "storyInbox": "Production desk. mode jobs (default), selections, dreamina (local receipts), audio, images, videos, deliveries. Optional key for taskId, submitId, assetId or exact export filename (hash-checked). Prompts and detailed tracks only with full:true.",
-            "storyGenerate": "Studio CLI batch for 2–128 existing card IDs. Only on explicit user request. Pass episode, cards, revision, fingerprint and optional note. Preview first. For dryRun:false echo requestId and previewId, permission=codex-cli-builtin-images. Check receipt with storyDraw, never resubmit.",
+            "storyGenerate": "Studio CLI batch for 2–128 existing card IDs. Only on explicit user request. Pass episode, cards, revision, fingerprint and optional note. Preview first. If imageBatchEnabled is false, ask the user to enable Codex CLI in Settings. For dryRun:false echo requestId and previewId, permission=codex-cli-builtin-images. Check receipt with storyDraw, never resubmit.",
             "storyDraw": "Read one authorized card queue by key=receipt ID. queue gives ordered inputs, prompts and task IDs. mode manifest writes the WsMedia input only for explicit paid receipts with verified quotedCredits. No submission.",
             "storyFiles": "Attach files:[{taskId,file}] for registered jobs in one transaction. For drama cards pass key=receipt id. A paid card receipt can use job=WsMedia job_key instead of files to collect completed slots. Requires revision and fingerprint. Defaults to dryRun:true.",
             **motion_edits.HELP,
@@ -144,6 +147,13 @@ def describe():
             "target": "layer:id, audio:id, fx:id, list of keys, or {track,at,before,after,search,group,type,range:[start,end]}. Times in seconds.",
             "inspect": "Use summary:true for group/track outline, fields:[...] for selective keys, limit/offset for paging; bare inspect returns counts. Use limit/offset for rows, details:true for expanded metadata.",
             "preview": "mode main, grade, auto, exact, live or render. live/render accept count up to 120.",
+            "compareVersion": "Compare a versionId from versions (before) with this timeline (after). Read-only. "
+                              "For subsequent pages pass fingerprint and before.fingerprint as referenceFingerprint. "
+                              "Each side has its own frame rate. Defaults to 12 items, maximum 100.",
+            "export": "Only on explicit request. Pass revision, fingerprint and options with format. "
+                      "For mp4/mov/webm set firstFrame and lastFrame together (inclusive, zero-based project "
+                      "frames) and optionally mute:true, hideText:true or hiddenLayers:{main:['id']} for the "
+                      "movie only. For premiere/jianying use originalsOnly:true for original media.",
             "set": "Recursive values object. Arrays replace wholesale. Use keyframe for local k changes.",
             "example": {"action": "edit", "revision": 0, "dryRun": True,
                         "edits": [{"op": "speed", "target": "layer:story17", "rate": 2}]}}
@@ -217,7 +227,7 @@ def outline(doc, selected, *, details=False):
 
 
 class Studio:
-    def __init__(self, project, port, *, page=False, known=None):
+    def __init__(self, project, port, *, page=False, known=None, scope=None):
         from motionforge.__main__ import resolve_studio_target, _port_open, ensure_studio
         if not project or not 1 <= port <= 65535:
             raise ValueError("请指定工程版本及有效端口")
@@ -229,7 +239,10 @@ class Studio:
             return
         if not _port_open(port):
             ensure_studio(project, port=port, open_terminal=True)
-        self.state = self.call("project", ifFingerprint=known) if known else self.call("project")
+        query = {"ifFingerprint": known} if known else {}
+        if scope:
+            query["scope"] = scope
+        self.state = self.call("project", **query)
         if self.state.get("externalError") or Path(self.state["path"]).resolve() != self.path.resolve():
             raise ValueError("Studio 加载的工程路径不符或源文件不可用，请核对版本和端口")
 
@@ -354,7 +367,7 @@ class Studio:
         return {**result, "instruments": str(meters)}
 
     def listen(self, request):
-        from motionforge.export.audio_mix import audio_args
+        from motionforge.export.audio_mix import prepared_audio
         p = Project.model_validate(self.state["spec"])
         start = number(request.get("at", 0))
         length = min(p.meta.duration-start, number(request.get("seconds", 5)))
@@ -363,23 +376,23 @@ class Studio:
         if request.get("solo"):
             keys = {r["key"] for r in select(self.state["spec"], request["solo"])}
             p.audio.tracks = [t for t in p.audio.tracks if "audio:"+t.id in keys]
-        inputs, filters = audio_args(p.audio, p.assets, self.path.parent, p.meta.duration, ".mov")
-        if not inputs:
-            raise ValueError("未选中可试听的音轨")
         path = self.folder()/"monitor.wav"
-        # audio_args reserves input 0 for the picture.
-        cmd = ["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "color=s=16x16:d=0.1",
-               *inputs, *filters, "-ss", str(start), "-t", str(length), str(path)]
-        subprocess.run(cmd, check=True, encoding="utf-8", timeout=120, capture_output=True,
-                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        with prepared_audio(p.audio, p.assets, self.path.parent, start + length, ".mov", path.parent,
+                            start=start) as (inputs, filters):
+            if not inputs:
+                raise ValueError("所选区间没有可试听的音轨")
+            cmd = ["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "color=s=16x16:d=0.1",
+                   *inputs, *filters, "-t", str(length), str(path)]
+            subprocess.run(cmd, check=True, encoding="utf-8", timeout=120, capture_output=True,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         return {"audio": str(path), "at": start, "seconds": length}
 
     def run(self, request):
         s = self.state
         if request.get("ifFingerprint") == s.get("fingerprint") and s.get("fingerprint"):
             return {"unchanged": True, "revision": s["revision"]}
-        doc = s["spec"]
         action = request.get("action", "inspect")
+        doc = s.get("spec")
         base = {k: s[k] for k in ("projectId", "revision", "fingerprint", "canUndo", "canRedo")}
         view = request.get("view", {})
         if action == "inspect" and isinstance(request.get("target"), dict) and "at" in request["target"]:
@@ -391,6 +404,12 @@ class Studio:
             base["url"] = self.url(view)
         if action in ("versions", "review"):
             return self.call(action, project=s["projectId"])
+        if action == "compareVersion":
+            offset, limit = page_bounds(request)
+            return self.call("versions/compare", {"versionId": request["versionId"], "revision": s["revision"],
+                             "fingerprint": request.get("fingerprint", s["fingerprint"]),
+                             "referenceFingerprint": request.get("referenceFingerprint"),
+                             "offset": offset, "limit": limit or DEFAULT_INSPECT_CAP})
         if action == "reviewChange":
             change = request["change"]
             sheet = self.call("review", change, project=s["projectId"])
@@ -645,10 +664,18 @@ class Studio:
             return {**base, **{k: result[k] for k in ("revision", "fingerprint", "canUndo", "canRedo",
                     "importedAssetId", "importedClip") if k in result}}
         if action == "export":
+            from motionforge.export.movie_range import MOVIE_OPTIONS
             options = request["options"]
-            if options.keys()-{"format", "fps", "resolution", "bitrateMbps", "engine", "outputName", "outputDirectory"}:
+            allowed = {"format", "fps", "resolution", "bitrateMbps", "engine", "outputName", "outputDirectory",
+                       *MOVIE_OPTIONS, "neural", "originalsOnly", "alphaOverrides"}
+            if not isinstance(options, dict) or "format" not in options or options.keys() - allowed:
                 raise ValueError("导出参数不支持")
-            return self.call("export", {**options, **payload})
+            # Older services ignore unknown fields. A missing capability cannot
+            # be allowed to leak audio, titles, or material outside the selection.
+            required = options.keys() & set(MOVIE_OPTIONS)
+            if required.difference(s.get("movieOptions", ())):
+                raise ValueError("此端口的 Studio 版本不支持所选导出设置，未提交。请连接新版 Studio。")
+            return self.call("export", {**options, **payload, "fingerprint": s["fingerprint"]})
         if action in ("edit", "apply"):
             if action == "apply" and not request.get("fingerprint"):
                 raise ValueError("apply requires revision and fingerprint")
@@ -804,7 +831,10 @@ def execute(project, request=None, port=8765):
                 raise ValueError("Studio disconnected")
         if action in LIST_ACTIONS:
             page_bounds(request)
-        result = Studio(project, port, known=request.get("ifFingerprint")).run(request)
+        scope = None if action == "document" else "timeline"
+        if action in HEADER_ACTIONS and not request.get("details"):
+            scope = "header"
+        result = Studio(project, port, known=request.get("ifFingerprint"), scope=scope).run(request)
         if action == "evidence":
             paged(result["evidence"], request)
             return result

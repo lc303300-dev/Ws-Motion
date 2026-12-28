@@ -45,7 +45,7 @@ class GoldenIsolation(unittest.TestCase):
         app = server.create_app(self.draft, tasks=self.tasks)
         routes = {r.path: r.endpoint for r in app.routes if hasattr(r, "endpoint")}
         self.assertEqual([p["id"] for p in routes["/api/projects"]()["projects"]], ["draft"])
-        with patch.object(server.shutil, "rmtree") as remove:
+        with patch("motionforge.studio.project_trash.shutil.rmtree") as remove:
             for key in (*self.keys, *self.archived, "GOLDEN", "../golden", "20261204-0745-handoff/versions/试剪"):
                 with self.assertRaises(HTTPException):
                     routes["/api/projects/cover"](key)
@@ -57,6 +57,8 @@ class GoldenIsolation(unittest.TestCase):
                 with self.assertRaises(HTTPException) as exc:
                     routes["/api/projects/delete"](server.DeleteProject(projectId=key))
                 self.assertIn(exc.exception.status_code, (403, 404))
+                with self.assertRaises(HTTPException):
+                    routes["/api/projects/trash"](server.DeleteProject(projectId=key))
             remove.assert_not_called()
         for key in self.keys:
             self.assertTrue((self.tasks / key / "project/spec.json").is_file())

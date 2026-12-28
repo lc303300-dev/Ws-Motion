@@ -1,4 +1,5 @@
 """Story, timeline and feedback share the same stable IDs and project revision."""
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -380,6 +381,95 @@ class StoryTests(unittest.TestCase):
         self.assertNotIn("path",archive)
         return folder,archive,record
 
+    def test_board_still_shares_existing_proxy_and_rejects_stale_revision(self):
+        from motionforge.core.media_video import generate_proxy
+        from scripts.clock_cards import clock_cards
+
+        source = clock_cards(self.path.parent / "a.mp4", 50, fps=25)
+        generate_proxy(source, self.path.parent / ".cache/proxy")
+        state = self.get()
+        render = self.routes["story_frame"]
+        with patch.object(server, "encode_preview", wraps=server.encode_preview) as encoder:
+            with patch("motionforge.renderer.skia_engine.Renderer", wraps=server.Renderer) as renderer:
+                first = render("demo", "door", state["revision"])
+                again = render("demo", "door", state["revision"])
+                self.assertTrue(first.body.startswith(b"\xff\xd8"))
+                self.assertEqual(first.body, again.body)
+                self.assertEqual(encoder.call_count, 1)
+                self.assertIn("a", renderer.call_args.kwargs["proxy_paths"])
+        stamp = source.stat()
+        other = source.with_name("replacement.mp4")
+        other.write_bytes(source.read_bytes())
+        os.utime(other, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        other.replace(source)
+        with self.assertRaises(HTTPException) as stale:
+            render("demo", "door", state["revision"])
+        self.assertEqual(stale.exception.status_code, 409)
+        self.assertNotEqual(self.get()["mediaGeneration"], state["mediaGeneration"])
+
+    def test_history_detects_equal_size_replacements_and_refreshes_the_cursor(self):
+        folder, original, receipt = self.history_fixture()
+        index = self.routes["story_library_index"]
+        state = index("demo")
+        media = folder / "archive.mp4"
+        replacement = folder / "new.mp4"
+        stat = media.stat()
+        replacement.write_bytes(media.read_bytes())
+        os.utime(replacement, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        replacement.replace(media)
+        with self.assertRaises(HTTPException):
+            self.routes["historical_media"]("demo", original["key"])
+        fresh = index("demo", since=state["cursor"])
+        self.assertEqual(fresh["history"][0]["key"], original["key"])
+        self.assertNotEqual(fresh["history"][0]["sourceRevision"], original["sourceRevision"])
+        for route in ("historical_media", "story_thumbnail"):
+            with self.assertRaises(HTTPException):
+                self.routes[route]("demo", original["key"], sourceRevision=original["sourceRevision"])
+        with self.assertRaises(HTTPException) as stale:
+            self.routes["detect_story"]("demo", key=original["key"], fingerprint=self.stamp()["fingerprint"],
+                                       sourceRevision=original["sourceRevision"])
+        self.assertEqual(stale.exception.status_code, 409)
+        record = folder / "archive.json"
+        stat = record.stat()
+        atomic_json(record, dict(receipt, prompt="雨后阳光"))
+        self.assertEqual(stat.st_size, record.stat().st_size)
+        os.utime(record, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        latest = index("demo", since=fresh["cursor"])
+        self.assertEqual(latest["history"][0]["prompt"], "雨后阳光")
+        self.assertNotEqual(fresh["history"][0]["sourceRevision"], latest["history"][0]["sourceRevision"])
+        payload = story_api.Attachment(shot="back", key=original["key"], **self.stamp(), dryRun=False,
+                                       sourceRevision=fresh["history"][0]["sourceRevision"])
+        with self.assertRaises(HTTPException) as stale:
+            self.routes["attach_story"]("demo", payload, self.local_request())
+        self.assertEqual(stale.exception.status_code, 409)
+        self.assertFalse((self.path.parent/"assets/story").exists())
+
+    def test_registration_reuses_source_read_but_checks_copy_and_late_collisions(self):
+        from motionforge.studio import story_library
+        folder, archive, _ = self.history_fixture()
+        payload = story_api.Attachment(shot="back", key=archive["key"], **self.stamp(),
+                                       sourceRevision=archive["sourceRevision"])
+        attach = self.routes["attach_story"]
+        with patch.object(story_library, "file_digest", wraps=story_library.file_digest) as digest:
+            attach("demo", payload, self.local_request())
+            attach("demo", payload.model_copy(update={"dryRun": False}), self.local_request())
+            paths = [call.args[0] for call in digest.call_args_list]
+            self.assertEqual(paths.count(folder/"archive.mp4"), 1)
+            self.assertEqual(sum(p.suffix == ".part" for p in paths), 1)
+        destination = folder / "claimed.png"
+        source = folder / "archive.mp4"
+        copies = {destination: (source, story_library.fingerprint(source))}
+
+        def arrive(temp, target):
+            target.write_bytes(b"unrelated")
+            raise FileExistsError
+
+        with patch.object(story_library, "publish_new", side_effect=arrive):
+            with self.assertRaises(ValueError):
+                story_library.copy_results(copies)
+        self.assertEqual(destination.read_bytes(), b"unrelated")
+        self.assertFalse(list(folder.glob("*.part")))
+
     def test_source_link_is_exact_without_registering_a_take(self):
         from motionforge.studio.cut_agent import Studio
         _, original, record = self.history_fixture()
@@ -461,7 +551,8 @@ class StoryTests(unittest.TestCase):
         args=dict(sourceKey=archive["key"],seconds=3.2,segment=dict(id="b",title="第二镜",start=2,end=6),
                   text="慢一点",protect="保留原声",requestId="e"*32,
                   destination=before["destination"],fingerprint=before["fingerprint"])
-        for delta in (dict(seconds=1),dict(seconds=12),dict(sourceKey="0"*24),dict(destination="other")):
+        for delta in (dict(seconds=1),dict(seconds=12),dict(sourceKey="0"*24),dict(destination="other"),
+                      dict(sourceRevision="0"*24)):
             with self.assertRaises(HTTPException):
                 send(self.local_request(),"demo",story_api.SourceMessage(**{**args,**delta}))
         queue.assert_not_called()
@@ -550,7 +641,9 @@ class StoryTests(unittest.TestCase):
         movie=self.routes["story_movie"]
         item,=lookup("demo")["items"]
         self.assertEqual((item["state"],item["owner"]),("unverified","demo/versions/B01"))
-        response=movie("demo",item["preview"])
+        with patch("motionforge.studio.story_trace._files", side_effect=AssertionError):
+            response=movie("demo",item["preview"])
+            self.assertEqual(movie("demo/versions/B01",item["preview"]).path, film)
         self.assertEqual(response.path,film)
         self.assertEqual(response.media_type,"video/mp4")
         self.assertEqual(response.headers["X-Content-Type-Options"],"nosniff")
@@ -562,6 +655,17 @@ class StoryTests(unittest.TestCase):
         new,=lookup("demo")["items"]
         self.assertNotEqual(new["preview"],item["preview"])
         self.assertEqual(new["key"],item["key"])
+        # Direct links still work after restart, but access is tied to the current version.
+        from motionforge.studio.story_trace import PreviewFiles
+        from motionforge.versions import Library, task_projects
+        catalog = Library(self.tasks, task_projects(self.tasks))
+        preview = PreviewFiles()
+        self.assertEqual(preview.resolve(catalog, "demo", new["preview"]), film)
+        catalog.set_deleted("demo/versions/B01", True)
+        self.assertIsNone(preview.resolve(catalog, "demo", new["preview"]))
+        catalog.set_deleted("demo/versions/B01", False)
+        branch.unlink()
+        self.assertIsNone(preview.resolve(catalog, "demo", new["preview"]))
 
     def test_sync_trim_respects_source_and_neighbors(self):
         self.doc["assets"]["b"]["duration"]=8

@@ -1,9 +1,11 @@
 """Affine transforms and frame-local composition state."""
 
 import math
+from bisect import bisect_right
 from dataclasses import dataclass
 
 from motionforge.core.easing import value_at
+from motionforge.core.timebase import CUT_EPSILON
 from motionforge.schema.project import Composition, Layer, Matrix
 
 
@@ -44,7 +46,58 @@ class LayerState:
 
 
 def evaluate(comp: Composition, t: float):
-    index = {layer.id: layer for layer in comp.layers}
+    return _evaluate(comp.layers, comp.duration, t, {layer.id: layer for layer in comp.layers})
+
+
+class Timeline:
+    """Index a renderer's immutable composition, including disabled transform parents."""
+
+    def __init__(self, comp: Composition):
+        self.comp = comp
+        self.index = {layer.id: layer for layer in comp.layers}
+        self.times, self.windows = [], []
+        self.last_time = None
+        self.last_states = ()
+        if len(comp.layers) > 16:
+            self._index_cuts()
+
+    def _index_cuts(self):
+        comp = self.comp
+        changes = {}
+        for i, layer in enumerate(comp.layers):
+            end = layer.out if layer.out is not None else comp.duration
+            if layer.enabled and layer.start < end:
+                changes.setdefault(layer.start, []).append((i, True))
+                changes.setdefault(end, []).append((i, False))
+        active = set()
+        budget = max(1024, 8 * len(comp.layers))
+        for t in sorted(changes):
+            for i, on in changes[t]:
+                if on:
+                    active.add(i)
+                else:
+                    active.remove(i)
+            budget -= len(active)
+            if budget < 0:
+                # Dense staggered animation would require quadratic storage.
+                self.times.clear()
+                self.windows.clear()
+                return
+            self.times.append(t)
+            self.windows.append(tuple(comp.layers[i] for i in sorted(active)))
+
+    def at(self, t: float) -> tuple[LayerState, ...]:
+        if self.last_time != t:
+            layers = self.comp.layers
+            if self.times:
+                pos = bisect_right(self.times, t + CUT_EPSILON) - 1
+                layers = self.windows[pos] if pos >= 0 else ()
+            self.last_states = tuple(_evaluate(layers, self.comp.duration, t, self.index))
+            self.last_time = t
+        return self.last_states
+
+
+def _evaluate(layers, duration, t, index):
     matrices = {}
 
     def frame_matrix(layer):
@@ -54,8 +107,9 @@ def evaluate(comp: Composition, t: float):
             matrices[layer.id] = (multiply(parent, local), parent)
         return matrices[layer.id]
 
-    for layer in comp.layers:
-        if layer.enabled and layer.start <= t < (layer.out if layer.out is not None else comp.duration):
+    sample = t + CUT_EPSILON
+    for layer in layers:
+        if layer.enabled and layer.start <= sample < (layer.out if layer.out is not None else duration):
             matrix, parent = frame_matrix(layer)
             opacity = min(1, max(0, value_at(layer.transform.opacity, t) / 100))
             x, y = value_at(layer.transform.x, t), value_at(layer.transform.y, t)

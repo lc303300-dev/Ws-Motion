@@ -5,6 +5,7 @@ from threading import Event
 import av
 import numpy as np
 
+from motionforge.core.encoding import seek_interval
 from motionforge.export import neural
 from motionforge.grading import finish, mattes
 from motionforge.grading.neural_mix import Mixer
@@ -35,8 +36,9 @@ def plates(frames):
 def refine(root, source, path, mix, dims, count, cancel):
     dest = path.with_suffix(".finish.mp4")
     w, h, fps = dims
-    with av.open(str(source)) as a, av.open(str(path)) as b, av.open(str(dest), "w") as out:
+    with av.open(str(source)) as a, av.open(str(path)) as b, av.open(str(dest), "w", options={"movflags": "+faststart"}) as out:
         stream = out.add_stream("hevc_nvenc", rate=fps)
+        stream.codec_context.gop_size = seek_interval(fps)
         stream.width, stream.height = w, h
         stream.pix_fmt = "p010le"
         stream.options = {"preset":"p5", "rc":"vbr", "cq":"14", "b":"0", "profile":"main10"}

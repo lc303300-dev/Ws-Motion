@@ -15,7 +15,7 @@ from threading import Lock
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from motionforge.importers.dreamina_prompt import MarkdownPrompt, video_prompt
-from motionforge.io import atomic_json
+from motionforge.io import atomic_json, replace_file
 from motionforge.schema import Project
 from motionforge.studio.api_settings import APISettings, SettingsError
 
@@ -207,7 +207,7 @@ def download_video(cli, project, resource, target):
             raise BackgroundError("CLI 未保存视频文件")
         if partial.stat().st_size > MAX_BYTES:
             raise BackgroundError("视频超过素材大小限制")
-        partial.replace(target)
+        replace_file(partial, target)
     finally:
         partial.unlink(missing_ok=True)
 
@@ -661,7 +661,7 @@ def apply_backgrounds(plan, results, motion_dir, duration):
                 partial = target.with_name(f".{uuid4().hex}.tmp.mp4")
                 try:
                     shutil.copyfile(src, partial)
-                    partial.replace(target)
+                    replace_file(partial, target)
                 finally:
                     partial.unlink(missing_ok=True)
             asset_id = "seedance-background"

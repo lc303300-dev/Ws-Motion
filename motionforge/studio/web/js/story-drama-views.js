@@ -1,4 +1,5 @@
 // Drama keeps its five folders. Advertising uses the same library behind one entry.
+import {pendingReceipt} from "./story-receipt.js";
 const types={
   all:["全部素材"],
   reference:["项目资料","M2 6a2 2 0 0 1 2-2h6l2 3h8a2 2 0 0 1 2 2v10H2Z M2 10h20","资料名","点明要保留的项目细节，或记录参考片的时间码和运镜…"],
@@ -32,7 +33,7 @@ export function cardShelf(ctx){
       if(!badge)continue;
       const returned=task&&card?.candidates?.some(item=>item.taskId===task);
       const problem=!returned&&r?.imageIssues?.[task];
-      const active=!returned&&["queued","sending"].includes(r?.state);
+      const active=!returned&&pendingReceipt(r);
       badge.hidden=!problem&&!active;
       badge.classList.toggle("cw-warning",!!problem);
       badge.title=problem||"";

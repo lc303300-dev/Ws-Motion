@@ -1,4 +1,5 @@
-import {entries,editSelection,magneticDrag} from "./cut-operations.js?v=2";
+import { frameCount } from "./media-time.js";
+import {entries,editSelection,magneticDrag} from "./cut-operations.js";
 import {trackControls} from "./cut-tracks.js";
 import {view} from "./cut-view.js";
 const $=id=>document.getElementById(id);
@@ -123,7 +124,7 @@ export function cutTools({commit,pause,jump,preview,message,active,playing,onSel
   timeline.addEventListener("cut-render",()=>{paint();drawMarks();tracks(project,rows);});
   function at(x){
     const r=ruler().getBoundingClientRect();
-    return Math.min(Math.ceil(duration*fps)-1,Math.max(0,Math.round((x-r.left)*duration*fps/r.width)))/fps;
+    return Math.min(frameCount(duration, fps)-1,Math.max(0,Math.round((x-r.left)*duration*fps/r.width)))/fps;
   }
   const line=document.createElement("div");
   line.className="cut-guide";line.hidden=true;

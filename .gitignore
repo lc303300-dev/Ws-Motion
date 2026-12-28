@@ -1,10 +1,11 @@
 /.venv/
 /.motionforge/
 /.dsh-media-private/
+/.dsh/upscale/last-batch.json
 /.mcp.json
 /.codex/config.toml
 /.agents/plugins/wsmotion/mcp_config.json
-/probes/phase0/results/
+/scripts/probes/phase0/results/
 /fonts/*
 !/fonts/registry.json
 # Run artifacts (previews, one-off transcripts) stay on disk, never in the repo.

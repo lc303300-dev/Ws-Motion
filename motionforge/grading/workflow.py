@@ -13,6 +13,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from motionforge.core.animation import source_time
+from motionforge.core.encoding import mp4_options, sdr_yuv
 from motionforge.io import atomic_json
 from motionforge.schema import Project, read_spec
 from motionforge.schema.project import resolve_asset
@@ -347,6 +348,8 @@ def audit(spec, plan_path):
 
 
 def encode(src, dest, lut, encoder):
+    with av.open(str(src)) as container:
+        fps = container.streams.video[0].average_rate or 25
     options = {
         "libx264": ["-preset", "fast", "-crf", "15"],
         "h264_nvenc": ["-preset", "p5", "-rc", "vbr", "-cq", "14", "-b:v", "0"],
@@ -354,7 +357,7 @@ def encode(src, dest, lut, encoder):
     filters = (
         "scale=in_color_matrix=bt709:out_range=full,format=gbrp16le,"
         f"lut3d={lut.name}:interp=tetrahedral,"
-        "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p"
+        + sdr_yuv("yuv420p", square_pixels=False)
     )
     cmd = [
         "ffmpeg",
@@ -378,8 +381,7 @@ def encode(src, dest, lut, encoder):
         "-c:v",
         encoder,
         *options[encoder],
-        "-g",
-        "25",
+        *mp4_options(fps),
         "-fps_mode",
         "passthrough",
         "-colorspace",
@@ -390,8 +392,6 @@ def encode(src, dest, lut, encoder):
         "bt709",
         "-color_range",
         "tv",
-        "-movflags",
-        "+faststart",
         str(dest.resolve()),
     ]
     proc = subprocess.run(

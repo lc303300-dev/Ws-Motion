@@ -65,7 +65,7 @@ def compatible_video(source, root):
                 "ffmpeg", "-nostdin", "-v", "error", "-i", str(source), "-map", "0:v:0", "-map", "0:a:0?",
                 "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-fps_mode", "passthrough",
                 "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-preset", "veryfast", "-threads", "4",
-                "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(temporary)
+                "-c:a", "aac", "-b:a", "192k", "-g", "12", "-movflags", "+faststart", str(temporary)
             ], check=True, capture_output=True, encoding="utf-8", errors="replace", timeout=600,
                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             temporary.replace(path)

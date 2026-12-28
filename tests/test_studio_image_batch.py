@@ -15,6 +15,8 @@ from fastapi import HTTPException
 
 from motionforge.schema import read_spec
 from motionforge.studio import codex_images as cli, cut_agent, drama_api, review_thread, story_api, story_workshop
+from motionforge.studio import review, story_cli
+from motionforge.studio.state import ProjectStore
 from tests import test_story_workshop as desk
 
 card = desk.card
@@ -68,7 +70,11 @@ class BatchTests(unittest.TestCase):
 
     def setUp(self):
         desk.WorkshopTests.setUp(self)
-        config = cli.Worker("codex.exe", "light", "low")
+        self.apps = self.tasks.parent / "apps"
+        self.apps.mkdir()
+        self.enterContext(patch.object(cli.local_apps, "APP_DIR", self.apps))
+        (self.apps / "codex").touch()
+        config = cli.Worker("codex.exe", "light", "low", cli.authorization())
         self.check = self.enterContext(patch.object(cli, "preflight", return_value=config))
         self.generate = self.enterContext(patch.object(cli, "run", return_value=self.sample))
         self.real_run = original_run
@@ -239,6 +245,32 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(result["state"],"received")
         self.queue.assert_not_called()
 
+    def test_stopping_a_full_shot_batch_releases_waiters_in_one_edit_before_workers_return(self):
+        from motionforge.io import atomic_json
+        from motionforge.studio.cut_edits import compile_edits
+
+        shots = [f"shot-{i}" for i in range(16)]
+        doc, *_ = compile_edits(read_spec(self.path), [dict(op="storyShot", id=key, title=key) for key in shots])
+        atomic_json(self.path, doc)
+        self.generate.side_effect = lambda *_: self.gate.wait(12) and self.sample
+        request = story_api.ImageRequest(**self.stamp(), requestId="f"*32, shots=shots, count=4,
+            batch="大批次", ratio="16:9", prompt="窗外", destination="", parallel=True, send=True, dryRun=False)
+        key = self.routes["request_story_images"](self.local_request(), "demo", request)["receipt"]
+        try:
+            self.wait_for(lambda: self.generate.call_count == cli.PARALLEL)
+            rev = self.get()["revision"]
+            self.routes["stop_story_images"](self.local_request(), "demo", key)
+            self.assertEqual(self.get()["revision"], rev + 1)
+            rows = [t for s in read_spec(self.path)["story"] if s["id"] in shots for t in s["takes"]]
+            self.assertEqual(sum(t.get("status") == "failed" for t in rows), 64 - cli.PARALLEL)
+            self.assertEqual(self.listed(key, "batches")["waiting"], 0)
+        finally:
+            self.gate.set()
+            result = self.wait_result(key, "batches")
+        self.assertEqual(self.generate.call_count, cli.PARALLEL)
+        self.assertEqual(len(result["imageIssues"]), 64 - cli.PARALLEL)
+        self.assertEqual(result["state"], "received")
+
     def test_preflight_no_fallback_and_no_empty_receipt(self):
         ids = self.cast(2)
         self.check.side_effect = cli.ImageError("登录失败")
@@ -248,6 +280,84 @@ class BatchTests(unittest.TestCase):
         self.assertFalse(self.get()["scriptRequests"])
         self.generate.assert_not_called()
         self.queue.assert_not_called()
+
+    def switch(self, action):
+        request = self.local_request()
+        request.headers["X-Studio-Action"] = action + "-codex"
+        return self.routes["control_local_app"]("codex", action, request)
+
+    def test_disabled_route_cannot_spend_write_or_use_a_different_provider(self):
+        ids = self.cast(2)
+        before = self.get()
+        self.assertTrue(before["imageBatchEnabled"])
+        with self.assertRaises(HTTPException) as denied:
+            self.routes["control_local_app"]("codex", "disable", self.local_request())
+        self.assertEqual(denied.exception.status_code, 403)
+        with self.assertRaises(HTTPException) as unknown:
+            self.switch("start")
+        self.assertEqual(unknown.exception.status_code, 404)
+        self.assertFalse(self.switch("disable")["enabled"])
+        self.assertFalse(self.get(since=before["cursor"])["imageBatchEnabled"])
+        self.assertFalse(self.routes["check_local_app"]("codex")["enabled"])
+        initial = self.path.read_bytes()
+        with self.assertRaises(HTTPException) as error:
+            self.send(draw=dict(cards=ids,permission=cli.PERMISSION))
+        self.assertEqual(error.exception.status_code, 403)
+        self.assertIn("本机应用", error.exception.detail)
+        intent = dict(episode=desk.NAME,cards=ids,**self.stamp())
+        preview = self.agent_request(**intent)
+        self.assertEqual(preview["parallel"],0)
+        self.assertFalse(preview["imageBatchEnabled"])
+        with self.assertRaises(HTTPException) as rejected:
+            self.agent_request(**intent, dryRun=False, requestId=preview["requestId"],
+                               previewId=preview["previewId"], permission=cli.PERMISSION)
+        self.assertEqual(rejected.exception.status_code, 403)
+        request = story_api.ImageRequest(requestId="2"*32, shots=["door"], count=2, batch="门外",
+            ratio="16:9", prompt="晨光", destination="", **self.stamp(), send=True, parallel=True)
+        submit = self.routes["request_story_images"]
+        self.assertFalse(submit(self.local_request(),"demo",request)["imageBatchEnabled"])
+        with self.assertRaises(HTTPException) as blocked:
+            submit(self.local_request(),"demo",request.model_copy(update={"dryRun":False}))
+        self.assertEqual(blocked.exception.status_code, 403)
+        self.assertFalse(self.get()["scriptRequests"])
+        self.assertEqual(self.path.read_bytes(),initial)
+        self.check.assert_not_called()
+        self.generate.assert_not_called()
+        self.queue.assert_not_called()
+        # A draft is independent of generation authorization.
+        result = submit(self.local_request(),"demo",request.model_copy(
+            update={"send":False,"parallel":False,"dryRun":False}))
+        self.assertFalse(result["queued"])
+        self.assertEqual(len(result["taskIds"]),2)
+
+    def test_disable_and_immediate_reenable_leave_running_images_but_drop_waiters(self):
+        ids = self.cast(cli.PARALLEL+4)
+        self.generate.side_effect = lambda *_: self.gate.wait(9) and self.sample
+        key = self.send(draw=dict(cards=ids,permission=cli.PERMISSION))
+        try:
+            self.wait_for(lambda: self.generate.call_count == cli.PARALLEL)
+            self.assertFalse(self.switch("disable")["enabled"])
+            self.assertEqual(self.switch("enable")["status"],"已就绪")
+        finally:
+            self.gate.set()
+        result = self.wait_result(key)
+        self.assertEqual(self.generate.call_count,cli.PARALLEL)
+        self.assertEqual(len(result["imageIssues"]),4)
+        self.assertEqual(sum(bool(c.get("candidates")) for c in self.cards().values()),cli.PARALLEL)
+        self.queue.assert_not_called()
+
+    def test_standalone_worker_rechecks_switch_before_creating_ticket(self):
+        config = self.check.return_value
+        target = self.tasks.parent / "cancelled"
+        self.switch("disable")
+        with patch.object(cli.subprocess, "Popen") as start:
+            with self.assertRaisesRegex(cli.ImageError,"本机应用"):
+                self.real_run(config,"晨光","16:9",[],target)
+            self.switch("enable")
+            with self.assertRaisesRegex(cli.ImageError,"授权已变化"):
+                self.real_run(config,"晨光","16:9",[],target)
+            start.assert_not_called()
+        self.assertFalse(target.exists())
 
     def test_no_wrong_attachment_after_change_during_generation(self):
         ids = self.cast(2)
@@ -263,6 +373,67 @@ class BatchTests(unittest.TestCase):
         self.assertFalse(self.cards()[ids[0]].get("candidates"))
         self.assertTrue(self.cards()[ids[1]]["candidates"])
         self.assertIn("保留", result["reply"])
+
+    def shot_request(self, batch):
+        request = story_api.ImageRequest(requestId=uuid4().hex, shots=["door"], count=2, batch=batch,
+            ratio="16:9", prompt="晨光", destination="", parallel=True, send=True, dryRun=False, **self.stamp())
+        return self.routes["request_story_images"](self.local_request(), "demo", request)
+
+    def test_restart_releases_only_its_pending_shots_and_never_regenerates(self):
+        with patch.object(story_cli.ImageBatches, "start") as launch:
+            first = self.shot_request("早晨")
+            store, path, project, item, _ = launch.call_args.args
+            batch = story_cli._Batch(store, path, project, item.id, item.motion, 2, set())
+            completed, missing = first["taskIds"]
+            story_cli._attach(batch, completed, self.path.parent, self.sample)
+            other = self.shot_request("晚上")
+        owner = story_cli.ImageBatches()
+        self.addCleanup(owner.close)
+        reopened = ProjectStore(self.path)
+        status = owner.stop(path, project, first["receipt"], reopened)
+        self.assertEqual(status, dict(stopping=False, finished=1, interrupted=1))
+        result = self.listed(first["receipt"], "batches")
+        self.assertEqual(result["state"], "received")
+        self.assertEqual(list(result["imageIssues"]), [missing])
+        rows = {t["taskId"]: t for s in read_spec(self.path)["story"] for t in s["takes"] if t.get("taskId")}
+        self.assertEqual(rows[completed]["status"], "ready")
+        self.assertTrue(rows[completed]["assetId"])
+        self.assertEqual(rows[missing]["status"], "failed")
+        self.assertTrue(all(rows[k]["status"] == "pending" for k in other["taskIds"]))
+        original = self.path.read_bytes()
+        self.assertFalse(owner.stop(path, project, first["receipt"], reopened)["stopping"])
+        self.assertEqual(self.path.read_bytes(), original)
+        self.generate.assert_not_called()
+        self.queue.assert_not_called()
+
+    def test_another_server_cannot_stop_or_relabel_an_active_batch(self):
+        ids = self.cast(2)
+        self.generate.side_effect = lambda *_: self.gate.wait(6) and self.sample
+        key = self.send(draw=dict(cards=ids, permission=cli.PERMISSION))
+        remote = story_cli.ImageBatches()
+        self.addCleanup(remote.close)
+        try:
+            self.wait_for(lambda: self.generate.call_count == 2)
+            path = review.review_path(self.path, self.tasks, "demo")
+            with self.assertRaises(HTTPException) as conflict:
+                remote.stop(path, "demo", key, ProjectStore(self.path))
+            self.assertEqual(conflict.exception.status_code, 409)
+            self.assertEqual(self.listed(key)["state"], "queued")
+        finally:
+            self.gate.set()
+        self.assertEqual(self.wait_result(key)["state"], "received")
+        self.assertEqual(self.generate.call_count, 2)
+
+    def test_unwritable_output_marks_shot_and_receipt(self):
+        with patch.object(story_cli, "_output_dir", side_effect=PermissionError), self.assertRaises(HTTPException):
+            self.shot_request("无法启动")
+        batch = self.get()["batches"][-1]
+        self.assertEqual(batch["state"], "failed")
+        self.assertEqual(set(batch["imageIssues"]), set(batch["taskIds"]))
+        takes = [t["status"] for s in read_spec(self.path)["story"] for t in s["takes"]
+                 if t.get("taskId") in batch["taskIds"]]
+        self.assertEqual(takes, ["failed", "failed"])
+        self.generate.assert_not_called()
 
     def test_two_choices_for_one_shot_are_a_batch(self):
         params = dict(requestId="2"*32, shots=["door"], count=2, batch="门外",

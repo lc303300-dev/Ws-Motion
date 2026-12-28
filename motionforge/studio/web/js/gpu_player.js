@@ -1,8 +1,13 @@
-import { computeHitBox, easeValue, evaluateComp, valueAt } from "./timeline_eval.js?v=2";
+import { compileComp, computeHitBox, easeValue, evaluateComp, valueAt } from "./timeline_eval.js";
 import { projectId } from "./ws.js";
-import { colorSource, cardColor } from "./cut-color.js?v=2";
+import { colorSource, colorTable, cardColor } from "./cut-color.js";
 import { solidCards } from "./solid-cards.js";
-import { fetchAudioBytes } from "./ram_player.js?v=6";
+import { PreviewBitmaps } from "./preview-bitmaps.js";
+import { PreviewAudio } from "./preview-audio.js";
+import { videoSeekTime, CUT_EPSILON, frameCount } from "./media-time.js";
+
+// Below the shortest supported frame, above timestamp rounding in a WebM proxy.
+const SEEK_TOLERANCE = .0008;
 
 const DEFAULT_QUALITIES = {
   eighth: { scale: 0.125, maxEdge: 240 },
@@ -12,8 +17,10 @@ const DEFAULT_QUALITIES = {
 };
 
 const MAX_VIDEO_ELEMENTS = 24;
-const MAX_SPRITE_CACHE = 400;
+const VIDEO_LOOKAHEAD = 6;
+const LOOKAHEAD_PIXELS = 6 * 1024 ** 2;
 const MAX_PLATE_CACHE = 12;
+const MAX_PLATE_BYTES = 48 * 1024 ** 2;
 const MAX_IMAGE_EDGE = 2048;
 const MAX_FRAME_HOLD_MS = 250;
 const VIDEO_DRIFT_SECONDS = 0.14;
@@ -66,11 +73,16 @@ function liveOverlay(layer) {
 }
 
 export function precisionReason(spec) {
-  for (const comp of Object.values(spec.compositions)) {
+  const visible = new Set(["main"]);
+  for (const id of visible) {
+    const comp = spec.compositions[id];
+    if (!comp) continue;
     for (const layer of comp.layers) {
-      if (layer.enabled === false) continue;
+      if (layer.enabled === false || (layer.in ?? 0) >= comp.duration) continue;
+      if (layer.type === "precomp") visible.add(layer.compId);
       if (!canvasBlends.has(layer.blend ?? "normal")) return "特殊混合模式";
       if (layer.masks?.some(m => m.path?.k && !polygonTrack(m.path))) return "复杂遮罩动画";
+      if (layer.type === "shape" && layer.fill?.k && layer.effects?.length) return "动态填色与效果";
       if (liveOverlay(layer) && !layer.shimmer && !layer.trim && !layer.textAnimator) continue;
       if (layer.effects?.length && (["solid", "precomp", "video"].includes(layer.type)
           || layer.trim || layer.textAnimator || layer.shimmer)) return "图层效果";
@@ -85,10 +97,21 @@ export function sourceTime(layer, t, duration, fps) {
   const end = Math.max(0, duration - 1 / fps);
   const start = layer.mediaStart || (rate < 0 ? end : 0);
   const seconds = layer.timeRemap ? valueAt(layer.timeRemap, t) : start + (t - (layer.in ?? 0) + (layer.reverseTrim ?? 0)) * rate;
-  if (duration && layer.loop) return seconds - Math.floor(seconds / duration) * duration;
+  if (duration && layer.loop) return Math.max(0, seconds - Math.floor((seconds + CUT_EPSILON) / duration) * duration);
   if (duration && (layer.type === "video" || layer.timeRemap || layer.mediaStart || rate !== 1))
     return Math.max(0, Math.min(seconds, end));
   return Math.max(0, seconds);
+}
+
+export function videoSourceTime(layer, t, asset, duration) {
+  const phase = asset?.cadence24;
+  if (!phase) return sourceTime(layer, t, duration, asset?.fps || 30);
+  // The timeline has 24 distinct frames per second. HTML media seeks in
+  // original presentation timestamps, alternating 3 and 2 ticks at 60 Hz.
+  const span = asset.duration || duration;
+  const at = sourceTime(layer, t, span, 24);
+  const i = Math.max(0, Math.min(frameCount(span, 24) - 1, Math.floor((at + CUT_EPSILON) * 24)));
+  return (Math.floor(i / 2) * 5 + (i % 2) * phase) / 60;
 }
 
 function hexWithOpacity(hex, opacity = 1) {
@@ -175,14 +198,17 @@ export class GPUPlayer {
     this.onReady = onReady;
 
     this.project = null;
+    this.videoAreas = new WeakMap();
+    this.lutCards = new Set();
+    this.stillLane = false;
     this.quality = "half";
     this.time = 0;
     this.overrides = new Map();
+    this.timelineIndex = new WeakMap();
+    this.signatures = new WeakMap();
 
-    this.images = new Map();
+    this.bitmaps = new PreviewBitmaps();
     this.videos = new Map();
-    this.sprites = new Map();
-    this.blockAtlases = new Map();
     this.paths = new Map();
     this.pathMetrics = new Map();
     this.plates = new Map();
@@ -192,9 +218,7 @@ export class GPUPlayer {
     this.svgHelper = null;
     this.redrawHandle = null;
     this.session = null;
-    this.audioContext = null;
-    this.audioCache = new Map();
-    this.audioSources = [];
+    this.audio = new PreviewAudio();
   }
 
   _ensureSvg() {
@@ -326,41 +350,38 @@ export class GPUPlayer {
     });
   }
 
-  setProject(project, time = this.time) {
+  setProject(project, time = this.time, quality = this.quality) {
     const prevAssets = this.project?.assets;
+    this.bitmaps.reset(!project || project.projectId !== this.project?.projectId
+      || project.mediaRevision !== this.project?.mediaRevision);
     this.time = time;
     this.project = project;
+    this.quality = quality;
+    this.timelineIndex = new WeakMap();
+    this.signatures = new WeakMap();
     this.lutCards = project?.spec.adjustments?.some(a=>a.kind==="lut") ? solidCards(project.spec) : new Set();
     this.stillLane = !!project && !project.spec.compositions.main.layers.some(l=>["video","precomp"].includes(l.type))
       && !Object.values(project.spec.assets||{}).some(a=>a.sourceKey);
+    this.gradeCuts = project ? [...new Set((project.spec.adjustments || [])
+      .filter(a => a.kind === "lut" && a.enabled !== false && a.amount !== 0)
+      .flatMap(a => [a.start, a.end]))].sort((a, b) => a - b) : [];
+    this.lookCuts = this.stillLane ? this.gradeCuts : [];
     this.hasFrame = false;
     this.holdSince = null;
     this.overrides.clear();
     this.plates.clear();
-    if (prevAssets && project?.assets) {
+    if (prevAssets) {
       for (const [id, entry] of this.videos) {
-        const asset = project.assets[entry.assetId];
+        const asset = project?.assets?.[entry.assetId];
         const nextUrl = asset?.proxyUrl || asset?.url;
-        if (!asset || nextUrl !== entry.url) {
-          entry.el.pause();
-          entry.el.removeAttribute("src");
-          entry.el.load();
-          entry.posterBitmap?.close?.();
+        if (!asset || nextUrl !== entry.baseUrl) {
+          this._releaseVideo(entry);
           this.videos.delete(id);
         }
       }
     }
-    if (this.sprites.size > MAX_SPRITE_CACHE) {
-      const drop = this.sprites.size - MAX_SPRITE_CACHE;
-      let n = 0;
-      for (const key of this.sprites.keys()) {
-        const val = this.sprites.get(key);
-        val.bitmap?.close?.();
-        this.sprites.delete(key);
-        if (++n >= drop) break;
-      }
-    }
-    if (project) this._warmupWindow(this.time, 2.5);
+    // Open the visible decoders before background panels and lookahead art.
+    if (project) this._warmupWindow(this.time, 0);
   }
 
   setQuality(quality) {
@@ -393,45 +414,26 @@ export class GPUPlayer {
   }
 
   _loadImage(url) {
-    let entry = this.images.get(url);
-    if (entry) return entry;
-    entry = { bitmap: null, width: 0, height: 0, failed: false, promise: null };
-    entry.promise = fetch(url)
-      .then(res => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return res.blob();
-      })
-      .then(blob => createImageBitmap(blob))
-      .then(async bitmap => {
-        entry.width = bitmap.width;
-        entry.height = bitmap.height;
-        const maxSide = Math.max(bitmap.width, bitmap.height);
-        if (maxSide > MAX_IMAGE_EDGE && typeof createImageBitmap === "function") {
-          const ratio = MAX_IMAGE_EDGE / maxSide;
-          const rw = Math.max(1, Math.round(bitmap.width * ratio));
-          const rh = Math.max(1, Math.round(bitmap.height * ratio));
-          try {
-            const resized = await createImageBitmap(bitmap, {
-              resizeWidth: rw,
-              resizeHeight: rh,
-              resizeQuality: "medium",
-            });
-            bitmap.close();
-            entry.bitmap = resized;
-          } catch {
-            entry.bitmap = bitmap;
-          }
-        } else {
-          entry.bitmap = bitmap;
-        }
-        this._scheduleRedraw();
-        return entry;
-      })
-      .catch(() => {
-        entry.failed = true;
-      });
-    this.images.set(url, entry);
-    return entry;
+    return this.bitmaps.get(url) ?? this.bitmaps.load(url, async (entry, signal) => {
+      const res = await fetch(url, {signal});
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const bitmap = await createImageBitmap(await res.blob());
+      entry.width = bitmap.width;
+      entry.height = bitmap.height;
+      const ratio = MAX_IMAGE_EDGE / Math.max(bitmap.width, bitmap.height);
+      if (ratio >= 1 || signal.aborted) return bitmap;
+      try {
+        const resized = await createImageBitmap(bitmap, {
+          resizeWidth: Math.max(1, Math.round(bitmap.width * ratio)),
+          resizeHeight: Math.max(1, Math.round(bitmap.height * ratio)),
+          resizeQuality: "medium",
+        });
+        bitmap.close();
+        return resized;
+      } catch {
+        return bitmap;
+      }
+    }, () => this._scheduleRedraw());
   }
 
   _bakeScale() {
@@ -444,7 +446,8 @@ export class GPUPlayer {
       return JSON.stringify([
         "sprite", compId, layer.id, scale, layer.text, layer.fontId, layer.fontSize, layer.fontWeight,
         layer.letterSpacing, layer.lineHeight, layer.align, layer.maxWidth, layer.glyphScale, layer.fill,
-        layer.positionedText, layer.sourceInk, layer.preferFullFont, layer.effects, layer.collapse,
+        layer.positionedText, layer.sourceInk, this.project.assets[layer.sourceInk?.assetId]?.url,
+        layer.preferFullFont, layer.effects, layer.collapse,
         this.project.spec.fonts?.[layer.fontId] ?? null,
       ]);
     }
@@ -452,7 +455,8 @@ export class GPUPlayer {
       const url = this.project.assets[layer.assetId]?.url || "";
       return JSON.stringify([
         "sprite", compId, layer.id, scale, layer.assetId, url, layer.width, layer.height, layer.fit,
-        layer.effects, layer.collapse,
+        layer.effects, layer.collapse, layer.grade, this.project.spec.assets?.[layer.assetId]?.inputLut,
+        this.stillLane, this.project.spec.adjustments,
       ]);
     }
     return JSON.stringify([
@@ -461,32 +465,36 @@ export class GPUPlayer {
     ]);
   }
 
-  _getSprite(compId, layer) {
+  _signature(compId, layer, scale, blocks = false) {
+    const hit = this.signatures.get(layer);
+    if (hit && hit.compId === compId && hit.scale === scale && hit.blocks === blocks) return hit.value;
+    const value = blocks ? this._blocksSignature(compId, layer, scale) : this._spriteSignature(compId, layer, scale);
+    this.signatures.set(layer, { compId, scale, blocks, value });
+    return value;
+  }
+
+  _getSprite(compId, layer, t = layer.in ?? 0) {
     const scale = this._bakeScale();
-    const sig = this._spriteSignature(compId, layer, scale);
-    let entry = this.sprites.get(sig);
+    let sig = this._signature(compId, layer, scale);
+    let at;
+    if (compId === "main" && layer.type === "image" && this.lookCuts?.length) {
+      at = this.lookCuts.findLast(time => time <= t) ?? 0;
+      sig += "@" + at;
+    }
+    const entry = this.bitmaps.get(sig);
     if (entry) return entry;
-    entry = { bitmap: null, bounds: null, failed: false };
-    this.sprites.set(sig, entry);
-    const qs = makeQuery({ comp: compId, layer: layer.id, scale, revision: this.project.revision });
-    fetch(`/api/preview/bake?${qs}`)
-      .then(async res => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const bounds = [
-          parseFloat(res.headers.get("X-Bake-Left") || "0"),
-          parseFloat(res.headers.get("X-Bake-Top") || "0"),
-          parseFloat(res.headers.get("X-Bake-Right") || "1"),
-          parseFloat(res.headers.get("X-Bake-Bottom") || "1"),
-        ];
-        const bitmap = await createImageBitmap(await res.blob());
-        entry.bounds = bounds;
-        entry.bitmap = bitmap;
-        this._scheduleRedraw();
-      })
-      .catch(() => {
-        entry.failed = true;
-      });
-    return entry;
+    const qs = makeQuery({ comp: compId, layer: layer.id, scale, revision: this.project.revision, at });
+    return this.bitmaps.load(sig, async (sprite, signal) => {
+      const res = await fetch(`/api/preview/bake?${qs}`, {signal});
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      sprite.bounds = [
+        parseFloat(res.headers.get("X-Bake-Left") || "0"),
+        parseFloat(res.headers.get("X-Bake-Top") || "0"),
+        parseFloat(res.headers.get("X-Bake-Right") || "1"),
+        parseFloat(res.headers.get("X-Bake-Bottom") || "1"),
+      ];
+      return createImageBitmap(await res.blob());
+    }, () => this._scheduleRedraw());
   }
 
   _blocksSignature(compId, layer, scale) {
@@ -500,26 +508,18 @@ export class GPUPlayer {
 
   _getBlockAtlas(compId, layer) {
     const scale = this._bakeScale();
-    const sig = this._blocksSignature(compId, layer, scale);
-    let entry = this.blockAtlases.get(sig);
+    const sig = this._signature(compId, layer, scale, true);
+    const entry = this.bitmaps.get(sig);
     if (entry) return entry;
-    entry = { bitmap: null, meta: null, failed: false };
-    this.blockAtlases.set(sig, entry);
     const qs = makeQuery({ comp: compId, layer: layer.id, scale, revision: this.project.revision });
-    fetch(`/api/preview/bake-blocks?${qs}`)
-      .then(async res => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
-        const blob = await fetch(data.atlasDataUrl).then(r => r.blob());
-        const bitmap = await createImageBitmap(blob);
-        entry.meta = data;
-        entry.bitmap = bitmap;
-        this._scheduleRedraw();
-      })
-      .catch(() => {
-        entry.failed = true;
-      });
-    return entry;
+    return this.bitmaps.load(sig, async (atlas, signal) => {
+      const res = await fetch(`/api/preview/bake-blocks?${qs}`, {signal});
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const {atlasDataUrl, ...meta} = await res.json();
+      atlas.meta = meta;
+      const blob = await fetch(atlasDataUrl, {signal}).then(r => r.blob());
+      return createImageBitmap(blob);
+    }, () => this._scheduleRedraw());
   }
 
   _releaseVideo(entry) {
@@ -543,22 +543,27 @@ export class GPUPlayer {
     }).catch(() => {});
   }
 
-  _videoEntry(layerPath, layer, asset) {
+  _videoEntry(layerPath, layer, asset, at = layer.in ?? 0, pinned = null) {
     const url = asset.proxyUrl || asset.url;
-    const preseekTarget = this._videoLocalTime(layer, asset, null, layer.in ?? 0);
+    const preseekTarget = this._videoLocalTime(layer, asset, null, at);
     let entry = this.videos.get(layerPath);
-    if (entry && entry.url === url) {
+    if (entry && entry.baseUrl === url) {
+      entry.fps = asset.fps || 30;
+      if (asset.duration > 0) entry.duration = asset.duration;
       entry.lastUsed = performance.now();
       entry.preseekTarget = preseekTarget;
       return entry;
     }
-    if (entry) this._releaseVideo(entry);
+    if (entry) {
+      this._releaseVideo(entry);
+      this.videos.delete(layerPath);
+    }
     if (this.videos.size >= MAX_VIDEO_ELEMENTS) {
       const now = performance.now();
       let oldestKey = null;
       let oldestTime = Infinity;
       for (const [k, v] of this.videos) {
-        if (now - v.lastUsed < 1000) continue;
+        if (pinned?.has(k) || now - v.lastUsed < 1000) continue;
         if (v.lastUsed < oldestTime) {
           oldestTime = v.lastUsed;
           oldestKey = k;
@@ -566,6 +571,7 @@ export class GPUPlayer {
       }
       if (!oldestKey) {
         for (const [k, v] of this.videos) {
+          if (pinned?.has(k)) continue;
           if (v.lastUsed < oldestTime) {
             oldestTime = v.lastUsed;
             oldestKey = k;
@@ -586,8 +592,10 @@ export class GPUPlayer {
     entry = {
       el,
       url,
+      baseUrl: url,
       layerPath,
       assetId: layer.assetId,
+      fps: asset.fps || 30,
       duration: asset.duration || 0,
       preseekTarget,
       posterBitmap: null,
@@ -597,18 +605,23 @@ export class GPUPlayer {
       lastUsed: performance.now(),
     };
     el.addEventListener("loadedmetadata", () => {
-      if (Number.isFinite(el.duration) && el.duration > 0) entry.duration = el.duration;
+      if (this.videos.get(layerPath) !== entry) return;
+      if (el.videoWidth && el.videoHeight) this.videoAreas.set(asset, el.videoWidth * el.videoHeight);
+      if (!entry.duration && Number.isFinite(el.duration) && el.duration > 0) entry.duration = el.duration;
       if (entry.lastRequestedTime < 0 && !entry.seeking) {
         const target = entry.duration > 0 ? Math.min(entry.preseekTarget, Math.max(0, entry.duration - 0.001)) : entry.preseekTarget;
         entry.lastRequestedTime = target;
         // Seeking to zero again can delay loadeddata and the first-frame poster.
-        if (Math.abs(el.currentTime - target) > 0.005) {
+        if (Math.abs(el.currentTime - target) > SEEK_TOLERANCE) {
           entry.seeking = true;
-          el.currentTime = target;
+          el.currentTime = videoSeekTime(target, entry.fps);
         }
       }
     });
     el.addEventListener("loadeddata", () => {
+      if (this.videos.get(layerPath) !== entry) return;
+      // A seek to zero before metadata loads need not emit a seeked event.
+      if (!el.seeking && Math.abs(el.currentTime - entry.lastRequestedTime) <= SEEK_TOLERANCE) entry.seeking = false;
       if (!entry.seeking) {
         if (entry.replacePosterOnLoad) {
           entry.replacePosterOnLoad = false;
@@ -620,6 +633,7 @@ export class GPUPlayer {
       this._scheduleRedraw();
     });
     el.addEventListener("seeked", () => {
+      if (this.videos.get(layerPath) !== entry) return;
       entry.seeking = false;
       if (entry.replacePosterOnLoad) {
         entry.replacePosterOnLoad = false;
@@ -627,16 +641,19 @@ export class GPUPlayer {
         entry.posterBitmap = null;
       }
       this._capturePoster(entry);
-      if (entry.pendingTime !== null && Math.abs(entry.pendingTime - entry.lastRequestedTime) > 0.005) {
+      if (entry.pendingTime !== null && Math.abs(entry.pendingTime - entry.lastRequestedTime) > SEEK_TOLERANCE) {
         const next = entry.pendingTime;
         entry.pendingTime = null;
         entry.seeking = true;
         entry.lastRequestedTime = next;
-        el.currentTime = next;
+        el.currentTime = videoSeekTime(next, entry.fps);
       } else {
         entry.pendingTime = null;
         this._scheduleRedraw();
       }
+    });
+    el.addEventListener("error", () => {
+      if (this.videos.get(layerPath) === entry) this._scheduleRedraw();
     });
     this.videos.set(layerPath, entry);
     return entry;
@@ -644,19 +661,21 @@ export class GPUPlayer {
 
   _videoLocalTime(layer, asset, entry, t) {
     const dur = entry?.duration || asset?.duration || 0;
-    return sourceTime(layer, t, dur, asset?.fps || 30);
+    return videoSourceTime(layer, t, asset, dur);
   }
 
-  _syncVideo(layerPath, layer, asset, t, playing) {
-    const entry = this._videoEntry(layerPath, layer, asset);
+  _syncVideo(layerPath, layer, asset, t, playing, parentRate = 1) {
+    const entry = this._videoEntry(layerPath, layer, asset, t);
     const el = entry.el;
     if (entry.upgradePending && !playing && !entry.seeking) {
       this._applyProxyUpgrade(entry);
     }
     const localTime = this._videoLocalTime(layer, asset, entry, t);
     const clamped = entry.duration > 0 ? Math.min(localTime, Math.max(0, entry.duration - 0.001)) : localTime;
-    if (playing && !layer.timeRemap && (layer.playbackRate ?? 1) > 0) {
-      const rate = Math.max(0.0625, Math.min(16, Math.abs(layer.playbackRate ?? 1)));
+    if (el.readyState < 1) entry.preseekTarget = clamped;
+    const rate = parentRate * (layer.playbackRate ?? 1);
+    if (playing && !layer.timeRemap && rate >= .0625 && rate <= 16) {
+      entry.pendingTime = null;
       if (el.playbackRate !== rate) el.playbackRate = rate;
       el.loop = !!layer.loop;
       if (el.paused) {
@@ -667,30 +686,96 @@ export class GPUPlayer {
         if (el.readyState >= 1 && drift > 0.12 && !entry.seeking) {
           entry.seeking = true;
           entry.lastRequestedTime = clamped;
-          el.currentTime = clamped;
+          el.currentTime = videoSeekTime(clamped, entry.fps);
         }
         el.play().catch(() => {});
       } else if (!entry.seeking && Math.abs(el.currentTime - clamped) > VIDEO_DRIFT_SECONDS) {
         entry.seeking = true;
         entry.lastRequestedTime = clamped;
-        el.currentTime = clamped;
+        el.currentTime = videoSeekTime(clamped, entry.fps);
       }
     } else {
       if (!el.paused) el.pause();
-      if (Math.abs(entry.lastRequestedTime - clamped) > 0.005) {
-        if (entry.seeking) {
-          entry.pendingTime = clamped;
-        } else {
-          entry.seeking = true;
-          entry.lastRequestedTime = clamped;
-          el.currentTime = clamped;
-        }
+      if (entry.seeking) {
+        // A rapid A → B → A drag must cancel the pending B request.
+        entry.pendingTime = Math.abs(entry.lastRequestedTime - clamped) > SEEK_TOLERANCE ? clamped : null;
+      } else if (el.readyState >= 1 && Math.abs(el.currentTime - clamped) > SEEK_TOLERANCE) {
+        entry.seeking = true;
+        entry.lastRequestedTime = clamped;
+        el.currentTime = videoSeekTime(clamped, entry.fps);
       }
     }
     return entry;
   }
 
-  _warmupWindow(t, lookahead, compId = "main") {
+  _decoderWindow(queue) {
+    // Decoder surfaces scale with the decoded picture, not the preview canvas.
+    // Reserve every visible layer and at least the next cut. Dense sequences
+    // also need the frames up to the next warmup tick, even for large sources.
+    const selected = [];
+    let upcoming = 0, pixels = 0;
+    for (const row of queue) {
+      if (selected.length >= MAX_VIDEO_ELEMENTS) break;
+      if (row.delay) {
+        if (upcoming >= VIDEO_LOOKAHEAD) break;
+        // /media-proxy may initially serve the original. Use the decoded
+        // size when known and the conservative source size until then.
+        const {width, height} = row.asset;
+        pixels += this.videoAreas.get(row.asset) || (width || 1920) * (height || 1080);
+        if (upcoming && row.delay > .4 && pixels > LOOKAHEAD_PIXELS) break;
+        upcoming++;
+      }
+      selected.push(row);
+    }
+    return selected;
+  }
+
+  _retireVideos(pinned) {
+    // Keep one recent shot for stepping back during playback, a few more
+    // while scrubbing. Pausing alone still holds decoded frames in Chromium.
+    const spare = this.session ? 1 : 3;
+    if (this.videos.size <= spare) return;
+    const inactive = [...this.videos.values()]
+      .filter(entry => !pinned.has(entry.layerPath) && entry.el.paused)
+      .sort((a,b) => b.lastUsed - a.lastUsed);
+    for (const entry of inactive.slice(spare)) {
+      this.videos.delete(entry.layerPath);
+      this._releaseVideo(entry);
+    }
+  }
+
+  _warmupWindow(t, lookahead) {
+    const plan = new Map();
+    this._collectWarmup(t, lookahead, "main", "main", plan, 0);
+    const queue = [...plan.values()].sort((a, b) => a.delay - b.delay);
+    // Dense cuts can have dozens of layers in the next four seconds. Never
+    // evict the decoder that's about to draw just to preload a later shot.
+    const selected = this._decoderWindow(queue);
+    const pinned = new Set(selected.map(row => row.key));
+    this._retireVideos(pinned);
+    const opening = [];
+    for (const {key, layer, asset, at, delay} of selected) {
+      const entry = this._videoEntry(key, layer, asset, at, pinned);
+      if (!delay) opening.push(entry);
+      // Once playback starts the active shot uses the frame clock below.
+      // A second fractional-time seek here can stall a preloaded cut.
+      if (!delay && this.session?.clockStart != null) continue;
+      if (!entry.el.paused || entry.el.readyState < 1) continue;
+      const target = this._videoLocalTime(layer, asset, entry, at);
+      if (!delay && entry.el.ended && !layer.loop &&
+          Math.abs(entry.el.currentTime - target) <= VIDEO_DRIFT_SECONDS) continue;
+      if (entry.seeking) {
+        entry.pendingTime = Math.abs(target - entry.lastRequestedTime) > SEEK_TOLERANCE ? target : null;
+      } else if (Math.abs(entry.el.currentTime - target) > SEEK_TOLERANCE) {
+        entry.seeking = true;
+        entry.lastRequestedTime = target;
+        entry.el.currentTime = videoSeekTime(target, entry.fps);
+      }
+    }
+    return opening;
+  }
+
+  _collectWarmup(t, lookahead, compId, path, plan, lead) {
     const comp = this.project?.spec?.compositions?.[compId];
     if (!comp) return;
     const endT = t + lookahead;
@@ -699,23 +784,35 @@ export class GPUPlayer {
       const start = layer.in ?? 0;
       const out = layer.out ?? comp.duration;
       if (out <= t || start > endT) continue;
+      if (!lookahead && layer.type !== "video" && layer.type !== "precomp") continue;
+      if (compId==="main" && (layer.type==="video" || this.lutCards.has(layer.id) ||
+          (layer.type==="image" && (this.stillLane || layer.grade) && (!layer.effects?.length || liveOverlay(layer))))) {
+        const at = Math.max(t, start);
+        colorTable(this, layer, at);
+        for (const cut of this.gradeCuts) {
+          if (cut >= out || cut > endT) break;
+          if (cut > at) colorTable(this, layer, cut);
+        }
+      }
       if (layer.type === "image") {
         const url = this.project.assets[layer.assetId]?.url;
-        if (url) this._loadImage(url);
-        if (layer.effects?.length && !liveOverlay(layer)) this._getSprite(compId, layer);
+        if (url && (!layer.effects?.length || liveOverlay(layer))) this._loadImage(url);
+        if (layer.effects?.length && !liveOverlay(layer)) {
+          const at = Math.max(t, start);
+          this._getSprite(compId, layer, at);
+          if (compId === "main") {
+            const next = this.lookCuts?.find(time => at < time && time < out && time <= endT);
+            if (next !== undefined) this._getSprite(compId, layer, next);
+          }
+        }
       } else if (layer.type === "video") {
         const asset = this.project.assets[layer.assetId];
         if (asset) {
-          const entry = this._videoEntry(`${compId}/${layer.id}`, layer, asset);
-          if (start > t && entry.el.paused && entry.el.readyState >= 1 && !entry.seeking) {
-            const preT = entry.duration > 0
-              ? Math.min(entry.preseekTarget, Math.max(0, entry.duration - 0.001))
-              : entry.preseekTarget;
-            if (entry.lastRequestedTime < 0 || Math.abs(entry.el.currentTime - preT) > 0.05) {
-              entry.seeking = true;
-              entry.lastRequestedTime = preT;
-              entry.el.currentTime = preT;
-            }
+          const key = path + "/" + encodeURIComponent(layer.id);
+          const delay = lead + Math.max(0, start - t);
+          const at = Math.max(t, start);
+          if (!plan.has(key) || plan.get(key).delay > delay) {
+            plan.set(key, {key, layer, asset, at, delay});
           }
         }
       } else if (layer.type === "text") {
@@ -734,24 +831,34 @@ export class GPUPlayer {
         if (sub) {
           const overlapStart = Math.max(t, start);
           const overlapEnd = Math.min(endT, out);
-          const rate = layer.playbackRate ?? 1;
           const localStart = sourceTime(layer, overlapStart, sub.duration, this.project.spec.meta.fps);
-          const localSpan = Math.max(0.1, (overlapEnd - overlapStart) * Math.abs(rate));
-          this._warmupWindow(localStart, localSpan, layer.compId);
+          const localEnd = sourceTime(layer, overlapEnd, sub.duration, this.project.spec.meta.fps);
+          const delay = lead + Math.max(0, start - t);
+          const childPath = `${path}/${encodeURIComponent(layer.id)}`;
+          if (layer.loop && !layer.timeRemap) {
+            const span = (overlapEnd - overlapStart) * Math.abs(layer.playbackRate ?? 1);
+            const first = (layer.playbackRate ?? 1) < 0 ? localEnd : localStart;
+            this._collectWarmup(first, span, layer.compId, childPath, plan, delay);
+            if (first + span >= sub.duration) {
+              this._collectWarmup(0, first + span - sub.duration, layer.compId, childPath, plan, delay + sub.duration - first);
+            }
+          } else {
+            this._collectWarmup(Math.min(localStart, localEnd), Math.abs(localEnd - localStart), layer.compId, childPath, plan, delay);
+          }
         }
       }
     }
   }
-
   _applyProxyUpgrade(entry) {
     entry.upgradePending = false;
     const sep = entry.baseUrl.includes("?") ? "&" : "?";
     const nextUrl = `${entry.baseUrl}${sep}_p=1`;
     if (entry.url === nextUrl) return;
-    const target = entry.lastRequestedTime >= 0 ? entry.lastRequestedTime : (entry.el.currentTime || 0);
+    const target = entry.pendingTime ?? (entry.el.readyState >= 1 ? entry.el.currentTime : entry.preseekTarget);
     entry.url = nextUrl;
     entry.replacePosterOnLoad = true;
     entry.seeking = false;
+    entry.pendingTime = null;
     entry.lastRequestedTime = -1;
     entry.preseekTarget = target;
     entry.el.pause();
@@ -763,8 +870,7 @@ export class GPUPlayer {
     let changed = false;
     for (const entry of this.videos.values()) {
       if (entry.assetId !== assetId) continue;
-      entry.baseUrl ??= entry.url.replace(/[?&]_p=1$/, "");
-      if (entry.url.includes("_p=1")) continue;
+      if (entry.url !== entry.baseUrl) continue;
       if (!this.session && !entry.seeking && entry.el.paused) {
         this._applyProxyUpgrade(entry);
         changed = true;
@@ -918,7 +1024,7 @@ export class GPUPlayer {
     }
   }
 
-  _boundsAndDrawer(compId, comp, state, t, playing, depth, width, height, frame) {
+  _boundsAndDrawer(compId, comp, state, t, playing, depth, width, height, frame, path, parentRate) {
     const layer = state.layer;
     const kind = layer.type;
 
@@ -937,8 +1043,12 @@ export class GPUPlayer {
 
     if (kind === "image") {
       const asset = this.project.assets[layer.assetId];
-      const imgEntry = asset ? this._loadImage(asset.url) : null;
       const fit = layer.fit || "native";
+      const sprite = layer.effects?.length && !liveOverlay(layer) ? this._getSprite(compId, layer, t) : null;
+      // A sized sprite already includes its source. Load the original only
+      // for a fallback, or when native geometry is needed for hit testing.
+      const nativeSize = fit === "native" && (!layer.width || !layer.height);
+      const imgEntry = asset && (!sprite || sprite.failed || nativeSize) ? this._loadImage(asset.url) : null;
       const iw = imgEntry?.width || comp.width;
       const ih = imgEntry?.height || comp.height;
       const w = layer.width || (fit === "native" ? iw : comp.width);
@@ -952,11 +1062,10 @@ export class GPUPlayer {
           ? colorSource(this, layer, t, bitmap, bitmap.width, bitmap.height) : bitmap;
         drawMedia(ctx, source, imgEntry.width, imgEntry.height, w, h, fit);
       };
-      if (layer.effects?.length && !liveOverlay(layer)) {
-        const sprite = this._getSprite(compId, layer);
+      if (sprite) {
         return {
           bounds,
-          pending: pending && !sprite.bitmap,
+          pending: !sprite.bitmap && (!sprite.failed || pending),
           draw: ctx => {
             if (sprite.bitmap && sprite.bounds) {
               const [bl, bt, br, bb] = sprite.bounds;
@@ -977,9 +1086,9 @@ export class GPUPlayer {
     if (kind === "video") {
       const asset = this.project.assets[layer.assetId];
       const fit = layer.fit || "cover";
-      const pathKey = `${compId}/${layer.id}`;
+      const pathKey = `${path}/${encodeURIComponent(layer.id)}`;
       frame.activeVideos.add(pathKey);
-      const entry = asset ? this._syncVideo(pathKey, layer, asset, t, playing) : null;
+      const entry = asset ? this._syncVideo(pathKey, layer, asset, t, playing, parentRate) : null;
       const ow = asset?.width || entry?.el.videoWidth || this.project.spec.meta.designCanvas.width;
       const oh = asset?.height || entry?.el.videoHeight || this.project.spec.meta.designCanvas.height;
       const w = layer.width || (fit === "native" ? ow : comp.width);
@@ -988,6 +1097,7 @@ export class GPUPlayer {
       const filterStr = buildCssFilter(layer.effects);
       const el = entry?.el;
       const ready = el && el.readyState >= 2 && el.videoWidth && el.videoHeight;
+      const waiting = !!(el && !el.error && (!ready || (!playing && (el.seeking || entry.seeking))));
       let source = ready ? el : entry?.posterBitmap;
       if (!ready && source && playing) {
         const target = this._videoLocalTime(layer, asset, entry, t);
@@ -995,8 +1105,8 @@ export class GPUPlayer {
       }
       return {
         bounds: [0, 0, w, h],
-        pending: el && !source && !el.error,
-        videoPending: !!(el && !source && !el.error),
+        pending: playing ? !!(el && !source && !el.error) : waiting,
+        videoPending: playing ? !!(el && !source && !el.error) : waiting,
         draw: ctx => {
           if (!source) return;
           const sw = source === entry?.el ? source.videoWidth : source.width;
@@ -1133,7 +1243,8 @@ export class GPUPlayer {
     const sub = this.project.spec.compositions[layer.compId];
     const localTime = sourceTime(layer, t, sub.duration, this.project.spec.meta.fps);
     const children = state.opacity > 0 && localTime < sub.duration
-      ? this._prepareComp(layer.compId, sub, localTime, null, playing, depth + 1, width, height, frame)
+      ? this._prepareComp(layer.compId, sub, localTime, null, playing, depth + 1, width, height, frame,
+          `${path}/${encodeURIComponent(layer.id)}`, layer.timeRemap ? 0 : parentRate * (layer.playbackRate ?? 1))
       : [];
     return {
       bounds: [0, 0, sub.width, sub.height],
@@ -1149,15 +1260,21 @@ export class GPUPlayer {
   }
 
   // Sync media before clearing the visible canvas, including inside precomps.
-  _prepareComp(compId, comp, t, boxes, playing, depth, width, height, frame) {
-    const states = evaluateComp(comp, t, compId === "main" ? this.overrides : null);
+  _prepareComp(compId, comp, t, boxes, playing, depth, width, height, frame, path = "main", parentRate = 1) {
+    let plan = this.timelineIndex.get(comp);
+    if (!plan || plan.layers !== comp.layers || plan.duration !== comp.duration || plan.length !== comp.layers.length) {
+      plan = { layers: comp.layers, duration: comp.duration, length: comp.layers.length, timeline: compileComp(comp) };
+      this.timelineIndex.set(comp, plan);
+    }
+    const states = evaluateComp(comp, t, compId === "main" ? this.overrides : null, plan.timeline);
     const draws = [];
     for (const state of states) {
       const layer = state.layer;
       if (layer.type === "null") continue;
       if (playing && state.opacity <= 0) continue;
 
-      const { bounds, draw, pending, videoPending } = this._boundsAndDrawer(compId, comp, state, t, playing, depth, width, height, frame);
+      const { bounds, draw, pending, videoPending } = this._boundsAndDrawer(
+        compId, comp, state, t, playing, depth, width, height, frame, path, parentRate);
       if (boxes && bounds) boxes.push(computeHitBox(state, bounds, compId));
       if (state.opacity <= 0) continue;
       if (pending) frame.pending = true;
@@ -1262,7 +1379,8 @@ export class GPUPlayer {
       const key = JSON.stringify([
         compId, width, height, this.project?.revision, this.quality,
         m.a, m.b, m.c, m.d, m.e, m.f,
-        run.map(e => [e.state.layer.id, e.state.matrix, e.state.opacity]),
+        run.map(({state, t}) => [state.layer.id, state.matrix, state.opacity,
+          state.layer.fill?.k ? fillAt(state.layer.fill, t) : null]),
       ]);
       let plate = this.plates.get(key);
       if (!plate) {
@@ -1274,7 +1392,8 @@ export class GPUPlayer {
         for (const entry of run) this._drawSingleEntry(pctx, entry, depth, width, height);
         plate = canvas;
         this.plates.set(key, plate);
-        if (this.plates.size > MAX_PLATE_CACHE) {
+        const limit = Math.max(1, Math.min(MAX_PLATE_CACHE, Math.floor(MAX_PLATE_BYTES / (4 * width * height))));
+        while (this.plates.size > limit) {
           this.plates.delete(this.plates.keys().next().value);
         }
       } else {
@@ -1289,7 +1408,7 @@ export class GPUPlayer {
     }
   }
 
-  renderFrame(t, { playing = false } = {}) {
+  renderFrame(t, { playing = false, priming = false } = {}) {
     if (!this.project) return null;
     this.time = t;
     const t0 = performance.now();
@@ -1298,8 +1417,17 @@ export class GPUPlayer {
     const comp = this.project.spec.compositions.main;
     const boxes = playing ? null : [];
     const frame = { activeVideos: new Set(), pending: false, videoPending: false };
-    const draws = this._prepareComp("main", comp, t, boxes, playing, 0, width, height, frame);
+    this.bitmaps.beginFrame();
+    let draws;
+    try {
+      draws = this._prepareComp("main", comp, t, boxes, playing && !priming, 0, width, height, frame);
+    } finally {
+      this.bitmaps.endFrame();
+    }
     this._pauseInactiveVideos(frame.activeVideos);
+    // A seeked/loadeddata/error event will redraw the latest time. Until then
+    // keep the last real picture rather than flashing a poster or blank frame.
+    if (!playing && frame.videoPending && this.hasFrame) return null;
     // Keep the last complete frame through a short decode delay. Hold longer
     // for video cuts than for late overlay PNGs so overlays never stall motion.
     if (playing && frame.pending && this.hasFrame) {
@@ -1333,7 +1461,7 @@ export class GPUPlayer {
     ctx.scale(factor, factor);
     this._drawComp(ctx, draws, 0, width, height);
     ctx.restore();
-    this.hasFrame = true;
+    if (!frame.videoPending) this.hasFrame = true;
 
     const renderMs = Number((performance.now() - t0).toFixed(2));
     const metadata = {
@@ -1344,6 +1472,7 @@ export class GPUPlayer {
       width,
       height,
       mime: "canvas/gpu",
+      pending: frame.pending,
       hitBoxes: boxes || [],
       designBox: [offsetX, offsetY, factor],
       renderMs,
@@ -1358,76 +1487,12 @@ export class GPUPlayer {
     return this.renderFrame(t, { playing: false });
   }
 
-  async _prepareAudio(project) {
-    const tracks = project.spec.audio?.tracks?.filter(track => track.enabled !== false) ?? [];
-    if (!tracks.length) return [];
-    try {
-      const context = this.audioContext ??= new AudioContext();
-      await context.resume();
-      return (await Promise.all(tracks.map(async track => {
-        const url = project.assets[track.assetId]?.url;
-        if (!url) return null;
-        if (!this.audioCache.has(url)) {
-          const loading = fetchAudioBytes(url)
-            .then(data => context.decodeAudioData(data.slice(0)));
-          this.audioCache.set(url, loading);
-          loading.catch(() => this.audioCache.delete(url));
-        }
-        try { return [track, await this.audioCache.get(url)]; }
-        catch { return null; }
-      }))).filter(Boolean);
-    } catch {
-      return [];
-    }
-  }
-
-  _scheduleAudio(tracks, start, from, to) {
-    const context = this.audioContext;
-    for (const [track, buffer] of tracks) {
-      const trackStart = track.start ?? 0;
-      const trackEnd = trackStart + track.dur;
-      const at = Math.max(from, trackStart), end = Math.min(to, trackEnd);
-      const offset = (track.mediaStart ?? 0) + at - trackStart;
-      const length = Math.min(end - at, buffer.duration - offset);
-      if (length <= 0) continue;
-      const when = start + at - from;
-      const audio = context.createBufferSource();
-      audio.buffer = buffer;
-      const gain = context.createGain(), fadeIn = context.createGain(), fadeOut = context.createGain();
-      gain.gain.value = 10 ** ((track.gainDb || 0) / 20);
-      const schedule = (param, fadeStart, fadeEnd, up) => {
-        const curve = time => Math.min(1, Math.max(0, (time - fadeStart) / (fadeEnd - fadeStart)));
-        if (fadeEnd === fadeStart) return;
-        const first = curve(at);
-        param.setValueAtTime(up ? first : 1 - first, when);
-        for (const time of [fadeStart, fadeEnd, at + length]) {
-          if (time > at && time <= at + length) {
-            const value = curve(time);
-            param.linearRampToValueAtTime(up ? value : 1 - value, when + time - at);
-          }
-        }
-      };
-      schedule(fadeIn.gain, trackStart, trackStart + (track.fadeIn ?? 0), true);
-      schedule(fadeOut.gain, trackEnd - (track.fadeOut ?? 0), trackEnd, false);
-      audio.connect(gain).connect(fadeIn).connect(fadeOut).connect(context.destination);
-      audio.start(when, offset, length);
-      this.audioSources.push(audio);
-    }
-  }
-
-  _stopAudio() {
-    for (const source of this.audioSources) {
-      try { source.stop(); } catch {}
-    }
-    this.audioSources = [];
-  }
-
   play(fromTime, audioProject=this.project) {
     if (!this.project) return;
     this.stop({ keepFrame: true });
     const fps = this.project.spec.meta.fps;
     const duration = this.project.spec.meta.duration;
-    const lastFrame = Math.max(0, Math.ceil(duration * fps - 1e-9) - 1);
+    const lastFrame = Math.max(0, frameCount(duration, fps) - 1);
     const lastTime = lastFrame / fps;
     const startPos = Math.min(lastTime, Math.max(0, fromTime));
     const session = {
@@ -1436,18 +1501,33 @@ export class GPUPlayer {
       lastWarmupAt: -Infinity, lastFrameIndex: -1,
     };
     this.session = session;
-    this._warmupWindow(startPos, 4.0);
+    const opening = this._warmupWindow(startPos, 4.0);
+    const deadline = performance.now() + 900;
 
-    const startLoop = audioTracks => {
+    const startLoop = usingAudio => {
       if (this.session !== session) return;
-      const usingAudio = audioTracks.length > 0 && this.audioContext?.state === "running";
-      session.clock = usingAudio ? () => this.audioContext.currentTime : () => performance.now() / 1000;
+      if (performance.now() < deadline && opening.some(({el, seeking}) =>
+          !el.error && (el.readyState < 2 || el.seeking || seeking))) {
+        this.onStatus?.("正在定位首帧…");
+        session.raf = requestAnimationFrame(() => startLoop(usingAudio));
+        return;
+      }
+      // The first canvas upload can block for multiple frames on a cold
+      // GPU. Present it with the decoders paused, before starting either
+      // clock. Normal resumes already have a frame and need no extra draw.
+      if (!this.hasFrame && !session.primed) {
+        session.primed = true;
+        this.renderFrame(startPos, {playing: true, priming: true});
+        if (this.session === session) session.raf = requestAnimationFrame(() => startLoop(usingAudio));
+        return;
+      }
+      session.clock = usingAudio ? () => this.audio.time : () => performance.now() / 1000;
       session.clockStart = session.clock() + (usingAudio ? 0.03 : 0);
       if (usingAudio) {
-        try { this._scheduleAudio(audioTracks, session.clockStart, startPos, duration); }
+        try { this.audio.play(session.clockStart, startPos); }
         catch {}
       }
-      this.onStatus?.("GPU 实时播放中");
+      this.onStatus?.("GPU 实时播放中" + (this.audio.notice || ""));
       const tick = () => {
         if (this.session !== session) return;
         const elapsed = Math.max(0, session.clock() - session.clockStart);
@@ -1460,6 +1540,7 @@ export class GPUPlayer {
         }
         if (nowTime - session.lastWarmupAt >= 0.25) {
           session.lastWarmupAt = nowTime;
+          if (usingAudio) this.audio.advance(nowTime);
           this._warmupWindow(nowTime, 4.0);
         }
         const frameIndex = Math.min(session.lastFrame, Math.floor(nowTime * fps));
@@ -1468,15 +1549,15 @@ export class GPUPlayer {
         }
         session.raf = requestAnimationFrame(tick);
       };
-      session.raf = requestAnimationFrame(tick);
+      tick();
     };
 
     const hasAudio = audioProject.spec.audio?.tracks?.some(track => track.enabled !== false);
     if (!hasAudio) {
-      startLoop([]);
+      session.raf = requestAnimationFrame(() => startLoop(false));
     } else {
       this.onStatus?.("准备音轨…");
-      void this._prepareAudio(audioProject).then(startLoop);
+      void this.audio.prepare(audioProject, startPos).then(startLoop);
     }
   }
 
@@ -1489,7 +1570,7 @@ export class GPUPlayer {
       cancelAnimationFrame(this.session.raf);
       this.session = null;
     }
-    this._stopAudio();
+    this.audio.stop();
     this.pauseAllVideos();
     this.onStatus?.("");
     if (!keepFrame && this.project) {

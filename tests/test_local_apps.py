@@ -5,6 +5,8 @@ import subprocess
 import tempfile
 import unittest
 from argparse import Namespace
+from concurrent.futures import Future, ThreadPoolExecutor
+from threading import Event
 from unittest.mock import patch
 
 from plugins.wsmj.controller import mj_status
@@ -12,6 +14,81 @@ from motionforge.studio.local_apps import check_app, ensure_live, live_command
 
 
 class LocalAppsTest(unittest.TestCase):
+    def test_concurrent_settings_and_story_checks_share_one_probe_and_disable_wins(self):
+        started, waiting, release = Event(), Event(), Event()
+
+        def probe():
+            started.set()
+            self.assertTrue(release.wait(5))
+            return "已就绪", "ok"
+
+        class Observed(Future):
+            def result(self, *args, **kwargs):
+                waiting.set()
+                return super().result(*args, **kwargs)
+
+        with patch("motionforge.studio.local_apps.Future", Observed), \
+                patch("motionforge.studio.local_apps.codex_status", side_effect=probe) as status, \
+                ThreadPoolExecutor(max_workers=3) as pool:
+            first = pool.submit(check_app, "codex", action="enable")
+            try:
+                self.assertTrue(started.wait(2))
+                second = pool.submit(check_app, "codex")
+                self.assertTrue(waiting.wait(2))
+                disabled = pool.submit(check_app, "codex", action="disable").result(timeout=2)
+                self.assertFalse(disabled["enabled"])
+            finally:
+                release.set()
+            self.assertEqual(first.result(), disabled)
+            self.assertEqual(second.result(), disabled)
+            status.assert_called_once()
+            self.assertEqual(check_app("codex", action="enable")["status"], "已就绪")
+            self.assertEqual(status.call_count, 2)
+
+    def test_codex_batch_check_is_explicit_isolated_and_never_generates(self):
+        from motionforge.studio import codex_images as cli
+
+        exe = self.apps / "codex.exe"
+        exe.touch()
+        with patch.object(cli.codex_queue, "executable") as find, \
+                patch.object(cli.codex_queue, "CodexQueue") as client, \
+                patch("motionforge.studio.api_settings.APISettings.catalog",
+                      return_value={"policy": {"image":"default_agent_builtin"}}), \
+                patch.object(cli.subprocess, "run") as login, patch.object(cli.subprocess, "Popen") as launch, \
+                patch.dict(os.environ, OPENAI_API_KEY="never-forward", CODEX_THREAD_ID="private"):
+            self.assertFalse(check_app("codex")["enabled"])
+            with self.assertRaisesRegex(cli.ImageError,"本机应用"):
+                cli.preflight()
+            find.assert_not_called()
+            find.return_value = None
+            missing = check_app("codex",action="enable")
+            self.assertEqual((missing["enabled"],missing["status"]),(True,"未安装"))
+            login.assert_not_called()
+            find.return_value = str(exe)
+            login.return_value = Namespace(returncode=0,stdout="",stderr="Logged in using an API key secret")
+            signed_out = check_app("codex")
+            self.assertEqual(signed_out["status"],"未登录")
+            self.assertNotIn("secret",str(signed_out))
+            client.assert_not_called()
+            login.return_value.stderr = "Logged in using ChatGPT"
+            client.return_value.models.return_value = []
+            self.assertEqual(check_app("codex")["status"],"未就绪")
+            client.return_value.models.return_value = [
+                dict(model="test-light",inputModalities=["image","text"],
+                     supportedReasoningEfforts=[dict(reasoningEffort="low")])]
+            ready = check_app("codex")
+            self.assertEqual(ready["status"],"已就绪")
+            self.assertIn("test-light", ready["detail"])
+            self.assertIn(str(cli.PARALLEL), ready["detail"])
+            env = login.call_args.kwargs["env"]
+            self.assertNotIn("OPENAI_API_KEY",env)
+            self.assertNotIn("CODEX_THREAD_ID",env)
+            self.assertEqual(client.call_args.kwargs["model_probe"],(str(exe),env))
+            self.assertTrue(all(c.args[0]==[str(exe),"login","status"] for c in login.call_args_list))
+            self.assertEqual(client.return_value.close.call_count,2)
+            self.assertFalse(check_app("codex",action="disable")["enabled"])
+            launch.assert_not_called()
+
     def test_music_cli_priority(self):
         from motionforge.studio import local_apps
 

@@ -60,16 +60,21 @@ def media_kind(name):
 
 
 def asset_path(spec, key, name):
+    return _asset_path(spec.parent.resolve(), key, name)
+
+
+def _asset_path(root, key, name):
     if not re.fullmatch("[a-f0-9]{24}", key):
         raise ValueError("无效的素材编号")
-    path = spec.parent.resolve() / "assets" / "bin" / key / part(name)
+    path = root / "assets" / "bin" / key / part(name)
     if path.resolve() != path:
         raise ValueError("素材目录不允许链接")
     return path
 
 
 def imported(spec, data):
-    return {key: (asset_path(spec, key, name), name, media_kind(name))
+    root = spec.parent.resolve()
+    return {key: (_asset_path(root, key, name), name, media_kind(name))
             for key, name in data["imports"].items()}
 
 
@@ -90,11 +95,12 @@ def _group_sources(data, sources):
     data["folders"] = sorted(folders)
 
 
-def inventory(spec, project=None):
+def inventory(spec, project=None, *, cache=None):
     project = _project(spec, project)
     with _lock:
         data = read(spec)
-        rows = library.inventory(spec, project)
+        entries, used = library.catalog(spec, project)
+    rows = library.describe(project, entries, used, cache)
     _group_sources(data, ((row["id"], row["kind"]) for row in rows))
     for row in rows:
         key = row["id"]
@@ -193,12 +199,12 @@ def commit(spec, temp, key, name, kind, folder):
         return dict(id=key, duplicate=False, folder=folder)
 
 
-def install(app, workspace):
+def install(app, workspace, cache=None):
     @app.get("/api/source-bin")
     def get_bin(project: str | None = None):
         try:
             store = workspace(project).store
-            return inventory(store.path, store.snapshot()[0])
+            return inventory(store.path, store.snapshot()[0], cache=cache)
         except (OSError, ValueError) as exc:
             raise HTTPException(422, "素材库不可用，请检查素材目录") from exc
 

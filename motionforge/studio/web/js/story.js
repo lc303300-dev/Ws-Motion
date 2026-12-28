@@ -1,7 +1,10 @@
+import {noteReceipt,receiptLabel} from "./story-receipt.js";
+import { videoSeekTime } from "./media-time.js";
 import {action as styleAction,icon} from "./actions.js";
 import {mediaReferences} from "./story-references.js";
 import {camera} from "./story-view.js";
 import {connectAgent} from "./agent.js";
+import {conversationPicker,draftRecipient,showConnection} from "./conversation.js";
 import {compare} from "./story-compare.js";
 import {reel} from "./story-reel.js";
 import {segmentEditor} from "./story-segments.js";
@@ -96,13 +99,13 @@ function media(c,box,take,badge="",reference=false){
   if(guide){take=guide;badge="分镜参考 · "+badge;}
   const black=c.shot.ad?.mode==="black"&&!frame&&!take?.assetId;
   box.classList.toggle("ad-black",!!black);
-  const key=JSON.stringify([take?.assetId,take?.kind,frame&&data.revision,!!frame,black]);
+  const key=JSON.stringify([take?.assetId,take?.kind,frame&&data.revision,!!frame,black,data.mediaGeneration]);
   if(box.dataset.key!==key){
     discard(box);box.replaceChildren();box.dataset.key=key;
     if(take?.assetId||frame){
       const video=take?.kind==="video";
       const url=frame?"/api/story/frame?"+new URLSearchParams({project:data.project,shot:c.shot.id,revision:data.revision}):
-        (video?"/media-proxy/":"/media/")+encodeURIComponent(take.assetId)+"?"+new URLSearchParams({project:data.project});
+        (video?"/media-proxy/":"/media/")+encodeURIComponent(take.assetId)+"?"+new URLSearchParams({project:data.project,v:data.mediaGeneration});
       const item=el(video?"video":"img");
       item.dataset.src=url;
       if(video){
@@ -123,7 +126,7 @@ function media(c,box,take,badge="",reference=false){
         item.addEventListener("ended",()=>{item.controls=false;start.hidden=false;});
         item.onseeked=()=>{if(!reference&&(item.controls||box===c.main))c.last=item;};
         if(c.shot.clip?.assetId===take.assetId&&c.shot.clip.mediaStart>0){
-          item.onloadedmetadata=()=>{if(!item.currentTime&&item.paused)item.currentTime=Math.min(c.shot.clip.mediaStart,item.duration);};
+          item.onloadedmetadata=()=>{if(!item.currentTime&&item.paused)item.currentTime = videoSeekTime(Math.min(c.shot.clip.mediaStart,item.duration));};
         }
       }else{
         item.alt=badge||c.shot.title;item.draggable=false;
@@ -383,7 +386,7 @@ function replay(c,r){
       player.controls=true;
       const start=c.main.querySelector(".start");
       if(start)start.hidden=true;
-      player.currentTime=Math.min(player.duration,r.seconds);
+      player.currentTime = videoSeekTime(Math.min(player.duration,r.seconds));
     };
     if(player.readyState>=1)position();
     else player.addEventListener("loadedmetadata",position,{once:true});
@@ -420,11 +423,14 @@ function compose(c,requested,video,at=null,part=null){
     draft.segment=segment;draft.seconds=seconds;draft.requestId=token();
     show("切点已调整，草稿保留，请核对新范围。");
   }
-  c.destination=data.destination;
   c.mode="notes";c.key=key;c.forTake=t?.id??null;
   const bar=el("div","row");
   c.stamp=el("b");
-  bar.append(c.stamp,button("收起",()=>toggle(c,"notes")));
+  c.recipient=draftRecipient(()=>data,()=>{
+    c.field.oninput();
+    c.field.focus({preventScroll:true});
+  },draft.destination);
+  bar.append(c.stamp,c.recipient.button,button("收起",()=>toggle(c,"notes")));
   const field=c.field=el("textarea");
   field.maxLength=4000;
   field.placeholder="这一镜想怎么改？输入 @ 引用素材";
@@ -452,7 +458,7 @@ function compose(c,requested,video,at=null,part=null){
       preview.alt=title(t);preview.onclick=()=>openImage(url,title(t));
     }else{
       preview.controls=true;preview.playsInline=true;
-      preview.onloadedmetadata=()=>{preview.currentTime=Math.min(preview.duration,draft.seconds);};
+      preview.onloadedmetadata=()=>{preview.currentTime = videoSeekTime(Math.min(preview.duration,draft.seconds));};
       preview.onplay=()=>document.querySelectorAll("video,audio").forEach(v=>{if(v!==preview)v.pause();});
       const mark=button("用当前位置",()=>{
         preview.pause();draft.seconds=preview.currentTime;field.oninput();
@@ -465,6 +471,7 @@ function compose(c,requested,video,at=null,part=null){
   field.oninput=preserve.oninput=()=>{
     c.redrawMentions();
     draft.text=field.value;draft.protect=preserve.value;
+    draft.destination=c.recipient.target;
     lock.textContent=preserve.value?"✓ 保留项":"保留项";
     storage(key,field.value||preserve.value?JSON.stringify(draft):null);
     field.style.height="auto";field.style.height=field.scrollHeight+2+"px";
@@ -486,19 +493,31 @@ function updateComposer(c){
   const seg=c.draft.segment;
   c.stamp.textContent=(valid?title(t):"候选已变化")+(seg?" · "+seg.title.slice(0,20)+" ("+seg.start+"–"+seg.end+"s)":"")+
     (["video","audio"].includes(t?.kind)?" · "+c.draft.seconds.toFixed(2)+" 秒":"");
-  const changed=c.destination!==data.destination;
-  c.hint.textContent=changed?"接收对话已变化，请重新点标题":!data.destination?"未绑定对话 · 已保留草稿":c.field.disabled?"正在发送…":"Ctrl + Enter 发送";
-  c.send.textContent=data.destination?"发送给 Agent":"复制给 Agent";
+  const changed=!c.recipient.check();
+  const receipt=c.field.disabled?"":noteReceipt(c.rounds,c.draft);
+  if(receipt==="confirmed"){
+    c.draft.text=c.draft.protect=c.field.value=c.protect.value="";
+    c.draft.requestId=token();
+    c.field.oninput();
+    return;
+  }
+  if(receipt==="changed"||receipt==="failed"){
+    c.draft.requestId=token();
+    storage(c.key,c.draft.text||c.draft.protect?JSON.stringify(c.draft):null);
+  }
+  c.recipient.button.disabled=c.field.disabled||receipt==="waiting";
+  c.hint.textContent=receipt==="uncertain"?"尚未确认送达，重发前请核对对话":receipt==="waiting"?"正在确认送达，请勿重复发送":changed?"接收对话已变化，请核对":!data.destination?"未绑定对话 · 已保留草稿":c.field.disabled?"正在发送…":"Ctrl + Enter 发送";
+  c.send.title=c.send.textContent=data.destination?"发送给 Agent":"复制给 Agent";
   icon(c.send,data.destination?"send":"copy");
   c.protect.disabled=c.field.disabled;
-  c.send.disabled=changed||!valid||!c.field.value.trim()||c.field.disabled;
+  c.send.disabled=changed||receipt==="waiting"||!valid||!c.field.value.trim()||c.field.disabled;
   if(c.history.rounds===c.rounds&&c.history.takes===c.shot.takes)return;
   c.history.rounds=c.rounds;c.history.takes=c.shot.takes;
   c.history.replaceChildren();
   for(const r of [...c.rounds].reverse()){
     const row=el("div");
     row.dataset.id=r.id;
-    const status={failed:"未送达",sending:"投递中",queued:r.acknowledged?"Agent 已收到":"已入队",received:"已回复"}[r.state];
+    const status=receiptLabel(r);
     const heading=el("div","row");
     heading.append(el("small","",[r.label||r.takeId||"剧情",r.segment?.title.slice(0,22),r.seconds.toFixed(2)+" 秒",status].filter(Boolean).join(" · ")));
     if([...c.shot.takes,...c.shot.resources].some(t=>t.id===r.takeId))heading.append(button("回看",()=>replay(c,r),"on"));
@@ -517,7 +536,8 @@ function updateComposer(c){
 async function send(c){
   if(c.send.disabled)return;
   const {key,field,draft,forTake,shot}=c;
-  if(!data.destination){
+  const destination=c.recipient.target;
+  if(!destination){
     try{
       const seg=draft.segment;
       const context=[data.project,shot.title,shot.id,forTake,seg&&seg.title+" ("+seg.start+"–"+seg.end+"s)",forTake&&draft.seconds.toFixed(3)+" 秒"].filter(Boolean);
@@ -527,22 +547,28 @@ async function send(c){
     }catch{field.select();show("无法访问剪贴板，请手动复制",true);}
     return;
   }
+  if(noteReceipt(c.rounds,draft)==="uncertain"){
+    if(!await confirmation("上次发送可能已入队。已核对接收对话并确认需要重发吗？","确认重发"))return;
+    if(c.draft!==draft||c.send.disabled||noteReceipt(c.rounds,draft)!=="uncertain")return;
+    draft.requestId=token();
+    storage(key,JSON.stringify(draft));
+  }
   field.disabled=true;updateComposer(c);
   try{
-    await api("story/message",{...draft,shot:shot.id,takeId:forTake,destination:data.destination,fingerprint:data.fingerprint});
+    const result=await api("story/message",{...draft,shot:shot.id,takeId:forTake,destination,fingerprint:data.fingerprint});
     storage(key,null);
     if(c.field===field&&c.mode==="notes"){
       field.value="";c.protect.value="";c.protect.hidden=true;draft.text="";draft.protect="";draft.requestId=token();
       field.oninput();
     }
-    show("意见已入队，回复将显示在同一镜头下");
+    show(result.notice||"意见已入队，回复将显示在同一镜头下");
   }catch(e){show(e.message,true);}
   finally{
     field.disabled=false;
     if(c.mode==="notes")updateComposer(c);
     await refresh();
     const receipt=c.rounds.find(r=>r.requestId===draft.requestId);
-    if(receipt?.state==="failed"){
+    if(receipt?.state==="failed"&&!receipt.deliveryUncertain){
       draft.requestId=token();
       storage(key,JSON.stringify(draft));
     }
@@ -737,6 +763,7 @@ function draw(first){
     else view.center(target.node,"normal",false);
   }else if(anchor&&current())view.shift(left-anchor.node.offsetLeft);
 }
+conversationPicker(()=>data?.project,()=>refresh(true));
 async function refresh(force=false){
   const request=++serial;
   try{
@@ -747,7 +774,7 @@ async function refresh(force=false){
       shot.resources??=[];
       for(const t of shot.takes){t.purpose??="picture";t.segments??=[];}
     }
-    const first=!data;data=result;draw(first);desk.update();
+    const first=!data;data=result;showConnection(data.destination, data.project);draw(first);desk.update();
     if(first&&(["drama","ad"].includes(params.get("production"))||(!params.has("production")&&!params.has("episode")&&!params.has("shot")&&params.get("page")!=="board"&&!result.shots.length))){
       await writeDrama(params.get("episode"),params.get("stage"),params.get("shot"),params.get("round"),params.get("workshop"),params.get("folder"),
         params.get("production")||result.episodes[0]?.production,{page:params.get("page")});
@@ -905,7 +932,7 @@ function newShot(){
 }
 const drama=dramaDesk({root:$("drama"),activity:$("drama-activity"),api,read:()=>data,version,token,storage,el,button,refresh,
   show,openImage,board,updateBack,link:options=>address({production:"drama",...options})});
-const desk=production({referenceUI,api,read:()=>data,active:()=>active,refresh,version,openImage,show,el,button,plan,storage,token,changeArea,updateBack,prepare:pauseBoard,
+const desk=production({referenceUI,api,read:()=>data,active:()=>active,refresh,version,openImage,show,el,button,plan,storage,token,confirmation,changeArea,updateBack,prepare:pauseBoard,
   go(id,takeId,r){
     if(writing||!cols.has(id))board(data.shots.find(s=>s.id===id)?.episode,id);
     const c=cols.get(id);
@@ -941,7 +968,7 @@ desk.dialog.addEventListener("close",()=>{
 });
 desk.dialog.querySelector(".batch-start").onclick=()=>{
   desk.pauseMedia();
-  imageBatch({api,read:()=>data,active:()=>active,refresh,version,token,el,
+  imageBatch({api,read:()=>data,active:()=>active,refresh,storage,token,el,
   done:msg=>{desk.notify(msg);}
   });
 };
@@ -1041,7 +1068,7 @@ connectAgent(()=>{
       await v.play();break;
     case "seek":
       if(!v||!Number.isFinite(v.duration)||value/data.fps>v.duration)throw Error("outside candidate video");
-      stopSequence();v.pause();v.currentTime=value/data.fps;break;
+      stopSequence();v.pause();v.currentTime = videoSeekTime(value/data.fps,data.fps);break;
     default:throw Error("unsupported story command");
   }
 });

@@ -1,4 +1,5 @@
-import {stripArt,releaseStrip} from "./strip.js?v=3";
+import { frameCount } from "./media-time.js";
+import {stripArt,releaseStrip} from "./strip.js";
 import {drawMeter} from "./grade-meter.js";
 import {compareDivider} from "./compare-divider.js";
 import {view,choice} from "./cut-view.js";
@@ -46,7 +47,7 @@ export function gradeMonitor(jump,message,remember) {
         const btn=document.createElement("button"), label=document.createElement("span");
         label.textContent=String(index+1).padStart(2,"0");
         btn.title=(s.layer.name||s.layer.id)+" · "+s.start.toFixed(2)+" s";
-        btn.onclick=()=>jump(Math.ceil(s.start*project.spec.meta.fps-1e-8)/project.spec.meta.fps);
+        btn.onclick=()=>jump(frameCount(s.start, project.spec.meta.fps)/project.spec.meta.fps);
         stripArt(btn,project.assets[s.layer.assetId],s.layer,s.end-s.start,s.start);
         btn.append(label);grid.append(btn);
       });

@@ -1,4 +1,5 @@
 """Regression tests for the editable colour stack. No GPU or external media required."""
+import gc
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -283,6 +284,69 @@ class ColorPipeline(unittest.TestCase):
         cube = cut_color.build(None,(0,)*7,None,0)
         result = cut_color.grade_image(image,cube).toarray(colorType=skia.kBGRA_8888_ColorType)
         np.testing.assert_allclose(result,data[:,:5],atol=1)
+
+    def test_grade_stream_lookup_exact_on_padded_frames_and_grade_changes(self):
+        pixels = np.random.default_rng(8).integers(0, 256, (333, 523, 4), dtype=np.uint8)[:, :519]
+        cube = cut_color.build(None, (.1, 4, -9, 8, 5, 3, 0), None, 0)
+        other = cut_color.build(None, (.1, 4, -8, 8, 5, 3, 0), None, 0)
+        lookup = cut_color.StreamLookup()
+        for _ in range(3):
+            self.assertIsNone(lookup.get(cube, 1 << 24))
+        original = pixels.copy()
+        expected = cut_color.grade_pixels(pixels, cube, opaque_bgra=True)
+        got = cut_color.grade_pixels(pixels, cube, opaque_bgra=True, lookup=lookup)
+        self.assertEqual(lookup.table.nbytes, 64 * 1024**2)
+        np.testing.assert_array_equal(expected, got)
+        np.testing.assert_array_equal(pixels, original)
+        # Straight RGBA retains its alpha even while the opaque table is cached.
+        np.testing.assert_array_equal(cut_color.grade_pixels(pixels, cube),
+                                      cut_color.grade_pixels(pixels, cube, lookup=lookup))
+        self.assertIsNone(lookup.get(other, 100))
+        self.assertIsNone(lookup.table)
+
+    def test_grade_paths_match_pillow_on_odd_padded_strips_and_alpha(self):
+        from PIL import Image
+        source = np.random.default_rng(99).integers(0, 256, (485, 1016, 4), dtype=np.uint8)
+        pixels = source[:, :1011]
+        curves = (("rgb", ((0, 0), (.33, .27), (.76, .82), (1, 1))),
+                  ("b", ((0, .08), (.5, .65), (1, 1))))
+        for saturation in (0, -35):
+            cube = cut_color.build(None, (.1, 7, saturation, 8, 4, 0, 0), None, 0, 1, curves)
+            self.assertEqual(cut_color._channel_maps(*cube) is None, bool(saturation))
+            expected = np.asarray(Image.fromarray(pixels).filter(cube[1]))
+            np.testing.assert_array_equal(cut_color.grade_pixels(pixels, cube), expected)
+            np.testing.assert_array_equal(expected[..., 3], pixels[..., 3])
+            bgra = cut_color.grade_pixels(pixels, cube, opaque_bgra=True)
+            opaque = Image.fromarray(pixels[..., 2::-1]).filter(cube[1]).convert("RGBA")
+            np.testing.assert_array_equal(bgra, np.asarray(opaque)[..., [2, 1, 0, 3]])
+
+    def test_cpu_video_grades_survive_cache_eviction_and_release(self):
+        rng = np.random.default_rng(717)
+        cube = cut_color.build(None, (.05, 0, -20, 0, 0, 0, 0), None, 0)
+        results = []
+        for i in range(16):
+            alpha = skia.kOpaque_AlphaType if i % 2 else skia.kUnpremul_AlphaType
+            pixels = rng.integers(0, 256, (67, 101, 4), dtype=np.uint8)
+            image = skia.Image.fromarray(pixels, colorType=skia.kBGRA_8888_ColorType, alphaType=alpha)
+            saved = cut_color.grade_image(image, cube, cpu_raster=True)
+            self.assertIs(saved, cut_color.grade_image(image, cube, cpu_raster=True))
+            copied = cut_color.grade_image(image, cube)
+            results.append((saved, np.array(copied)))
+        del image, pixels, saved, copied
+        gc.collect()
+        for saved, expected in results:
+            np.testing.assert_array_equal(np.asarray(saved), expected)
+
+    def test_off_axis_lut_does_not_take_channel_shortcut(self):
+        from PIL import ImageFilter
+        n = cut_color.SIZE
+        table = np.zeros((n, n, n, 3), np.uint8)
+        for c, coords in enumerate(((0, 1, 2), (0, 2, 1), (1, 2, 0))):
+            with self.subTest(channel=c):
+                table.fill(0)
+                table[(*coords, c)] = 1
+                cube = ImageFilter.Color3DLUT(n, table.reshape(-1, 3).astype("f") / 255)
+                self.assertIsNone(cut_color._channel_maps(table.tobytes(), cube))
 
     def test_nonstandard_cube_and_missing_original_rejected(self):
         path = self.root/"bad.cube"

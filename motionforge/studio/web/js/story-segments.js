@@ -1,3 +1,4 @@
+import { videoSeekTime } from "./media-time.js";
 // Each cut refers to the original recording. No preview or split rewrites media.
 export function segmentEditor({take,url,at,detect,save,comment,local=false,inline=null}){
   const panel=document.createElement(inline?"section":"dialog");
@@ -57,7 +58,7 @@ export function segmentEditor({take,url,at,detect,save,comment,local=false,inlin
     index=i;
     const part=segments[i];
     if(!part)return;
-    if(seek){video.pause();video.currentTime=part.start;}
+    if(seek){video.pause();video.currentTime = videoSeekTime(part.start,take.fps);}
     if(name.value!==part.title)name.value=part.title;
     start.value=part.start;end.value=part.end;
     for(const [k,button] of [...parts.children].entries())button.setAttribute("aria-pressed",String(i===k));
@@ -93,7 +94,7 @@ export function segmentEditor({take,url,at,detect,save,comment,local=false,inlin
     if(!Number.isFinite(duration)||duration<=0)return;
     if(!segments.length)create([]);
     const t=Math.min(at||0,duration);
-    if(Math.abs(video.currentTime-t)>.0001)video.currentTime=t;
+    if(Math.abs(video.currentTime-t)>.0001)video.currentTime = videoSeekTime(t,take.fps);
     lock(false);
     draw(indexAt(t),false);
     meter.textContent=t.toFixed(2)+" / "+duration.toFixed(2)+" 秒";

@@ -159,6 +159,12 @@ class PreviewSkiaPerfTests(unittest.TestCase):
         self.assertEqual((meta["width"], meta["height"]), (1280, 720))
         self.assertTrue(binary.startswith(b"\xff\xd8\xff"))
 
+        precise, pixels = viewport.frame(opaque_proj, 1, 0.5, 1.0, max_edge=1280, lossless=True)
+        self.assertEqual(precise["mime"], "image/png")
+        self.assertTrue(pixels.startswith(b"\x89PNG\r\n\x1a\n"))
+        # A quick drag at the same time and size must not use the lossless entry.
+        self.assertEqual(viewport.frame(opaque_proj, 1, 0.5, 1.0, max_edge=1280)[1], binary)
+
         trans_spec = json.loads(json.dumps(self.spec))
         trans_spec["meta"]["transparent"] = True
         trans_proj = self._project_from_spec(trans_spec)
@@ -221,6 +227,80 @@ class PreviewSkiaPerfTests(unittest.TestCase):
                         self.assertTrue(a.toarray().tobytes() == b.toarray().tobytes(), (scale, t))
             self.assertTrue(any(optimized.image_clips.values()))
 
+    def test_ram_preview_time_window_includes_last_frame_without_end(self):
+        app = create_app(self.spec_path, tasks=self.root)
+        endpoint = next(route.endpoint for route in app.routes if route.path == "/ws/viewport")
+        received = []
+
+        class Socket:
+            headers = query_params = {}
+            commands = [
+                dict(cmd="ram_preview", tStart=round(119 / 30, 9), requestId=1),
+                dict(cmd="ram_preview", tStart=117.1 / 30, tEnd=round(119 / 30, 9), requestId=2),
+            ]
+
+            async def accept(self):
+                pass
+
+            async def receive_json(self):
+                if self.commands:
+                    return self.commands.pop(0)
+                while sum(m.get("type") == "ram_done" for m in received) < 2:
+                    await asyncio.sleep(.005)
+                raise WebSocketDisconnect()
+
+            async def send_json(self, message):
+                received.append(message)
+
+            async def send_bytes(self, data):
+                pass
+
+        with patch.object(Viewport, "frame", return_value=({}, b"")) as draw:
+            asyncio.run(asyncio.wait_for(endpoint(Socket()), 5))
+        self.assertEqual([c.args[2] for c in draw.call_args_list], [119 / 30, 118 / 30])
+        self.assertEqual([m["frames"] for m in received if m.get("type") == "ram_done"], [1, 1])
+
+    def test_leaving_during_playback_stops_the_batch_and_discards_waiting_work(self):
+        app = create_app(self.spec_path, tasks=self.root)
+        endpoint = next(route.endpoint for route in app.routes if route.path == "/ws/viewport")
+        entered, dropped, finished = threading.Event(), threading.Event(), threading.Event()
+        received, started = [], []
+
+        def blocked(viewport, *args):
+            started.append(args[2])
+            entered.set()
+            dropped.wait(2)
+            finished.set()
+            return [({"type": "frame"}, b"image")] * 16
+
+        class Socket:
+            headers = query_params = {}
+            requests = 0
+
+            async def accept(self):
+                pass
+
+            async def receive_json(self):
+                self.requests += 1
+                if self.requests <= 2:
+                    start = 16 * (self.requests - 1)
+                    return dict(cmd="ram_preview", frameStart=start, frameEnd=start + 16, requestId=self.requests)
+                await asyncio.to_thread(entered.wait, 2)
+                dropped.set()
+                raise WebSocketDisconnect()
+
+            async def send_json(self, message):
+                received.append(message)
+
+            async def send_bytes(self, data):
+                received.append(data)
+
+        with patch.object(Viewport, "ram_batch", blocked):
+            asyncio.run(asyncio.wait_for(endpoint(Socket()), 6))
+        self.assertTrue(finished.is_set())
+        self.assertEqual(started, [0])
+        self.assertEqual(received, [])
+
     def test_interactive_seek_can_pass_pending_precache(self):
         app = create_app(self.spec_path, tasks=self.root)
         endpoint = next(route.endpoint for route in app.routes if route.path == "/ws/viewport")
@@ -263,6 +343,136 @@ class PreviewSkiaPerfTests(unittest.TestCase):
             asyncio.run(asyncio.wait_for(endpoint(Socket()), 7))
         self.assertEqual([msg["requestId"] for msg in received if isinstance(msg, dict)], [2, 1, 1, 1])
         self.assertTrue(all(data.startswith(b"\xff\xd8") for data in received[1::2]))
+
+    def test_scaled_video_retains_fine_detail_across_a_fade_and_respects_clip(self):
+        import numpy as np
+        from motionforge.renderer.layer_drawers import draw_media
+
+        # Every three-column group has one bright stripe. A nearest-neighbor
+        # path used to drop all stripes on just the fully opaque frame.
+        pixels = np.zeros((90, 144, 4), np.uint8)
+        pixels[:, ::3, :3] = 255
+        pixels[..., 3] = 255
+        info = skia.ImageInfo.Make(138, 90, skia.kBGRA_8888_ColorType, skia.kOpaque_AlphaType)
+        source = skia.Image.MakeRasterData(info, pixels, pixels.strides[0])
+        for alpha, clip in ((1, False), (.999, False), (.5, False), (1, True)):
+            surface = skia.Surface(46, 30)
+            canvas = surface.getCanvas()
+            canvas.clear(skia.ColorBLACK)
+            before = surface.makeImageSnapshot()
+            if clip:
+                canvas.clipRect(skia.Rect.MakeWH(20, 30))
+            canvas.scale(1/3, 1/3)
+            paint = None if alpha == 1 else skia.Paint(Alphaf=alpha)
+            draw_media(canvas, source, 138, 90, "cover", video=True, paint=paint)
+            out = surface.makeImageSnapshot().toarray()
+            np.testing.assert_array_equal(before.toarray()[:, :, :3], 0)
+            np.testing.assert_allclose(out[:, :20 if clip else 46, :3], round(85*alpha), atol=1)
+            np.testing.assert_array_equal(out[:, :, 3], 255)
+            if clip:
+                np.testing.assert_array_equal(out[:, 20:, :3], 0)
+
+    def test_nested_blends_preserve_backdrop_snapshots_and_parent_opacity(self):
+        from contextlib import contextmanager
+        import numpy as np
+        from motionforge.renderer.blend import blend_canvas
+
+        @contextmanager
+        def native(canvas, mode, frame):
+            count = canvas.saveLayer(None, skia.Paint(BlendMode=skia.BlendMode.kScreen))
+            try:
+                yield canvas
+            finally:
+                canvas.restoreToCount(count)
+
+        def draw(blend, scenario):
+            surface = skia.Surface(46, 32)
+            canvas = surface.getCanvas()
+            canvas.clear(skia.ColorSetARGB(255, 40, 18, 83))
+            canvas.save()
+            rect = skia.Rect.MakeLTRB(4, 5, 26, 28)
+            if scenario == "clip":
+                canvas.clipRect(rect)
+            if scenario == "mask":
+                path = skia.Path()
+                path.addCircle(18, 16, 12)
+                canvas.clipPath(path, True)
+            if scenario in ("layer", "bounded"):
+                canvas.saveLayer(rect if scenario == "bounded" else None, skia.Paint(Alphaf=.25))
+            frozen = surface.makeImageSnapshot()
+            with blend(canvas, "screen", 0) as dst:
+                dst.drawColor(skia.ColorSetARGB(210, 12, 85, 100))
+                if scenario == "nested":
+                    with blend(dst, "screen", 0) as child:
+                        child.drawRect(rect, skia.Paint(Color=skia.ColorSetARGB(195, 0, 40, 70)))
+            canvas.restoreToCount(1)
+            return surface.makeImageSnapshot().toarray(), frozen.toarray()
+
+        for name in ("plain", "clip", "mask", "nested", "layer", "bounded"):
+            with self.subTest(scenario=name):
+                current, before = draw(blend_canvas, name)
+                expected, snapshot = draw(native, name)
+                np.testing.assert_array_equal(before, snapshot)
+                np.testing.assert_allclose(current, expected, atol=1)
+
+    def test_collapsed_effect_group_uses_its_own_backdrop(self):
+        import numpy as np
+        size = dict(width=80, height=60)
+        spec = self.spec
+        spec["meta"].update(designCanvas=size, renderCanvas=size, backgroundColor="#315277")
+        group = dict(id="stack", type="precomp", compId="child", transform=dict(opacity=42))
+        overlay = dict(id="top", type="solid", fill="#613455", width=40, height=48)
+        spec["compositions"] = {
+            "main": dict(**size, duration=4, layers=[group]),
+            "child": dict(**size, duration=4, layers=[
+                dict(id="bottom", type="solid", fill="#A45020"), overlay])}
+
+        def draw(collapse):
+            group["collapse"] = collapse
+            with Renderer(self._project_from_spec(spec), self.project_dir) as renderer:
+                return np.frombuffer(renderer.rgba(0), np.uint8).astype(int)
+
+        for mode in ("screen", "subtract", "linear-light", "add", "multiply"):
+            with self.subTest(mode=mode):
+                overlay["blend"] = mode
+                np.testing.assert_allclose(draw(True), draw(False), atol=1)
+
+    def test_scaled_screen_video_matches_isolated_layer_and_retains_old_snapshot(self):
+        import numpy as np
+        from motionforge.renderer.blend import blend_canvas
+        from motionforge.renderer.layer_drawers import draw_media
+
+        pixels = np.random.default_rng(76).integers(0, 256, (78, 120, 4), dtype=np.uint8)
+        pixels[..., 3] = 255
+        source = skia.Image.fromarray(pixels, colorType=skia.kBGRA_8888_ColorType,
+                                      alphaType=skia.kOpaque_AlphaType)
+
+        def render(opacity, fast, clip=False):
+            surface = skia.Surface(80, 52)
+            canvas = surface.getCanvas()
+            canvas.clear(skia.ColorSetARGB(110, 161, 32, 90))
+            before = surface.makeImageSnapshot()
+            expected = before.toarray()
+            if clip:
+                canvas.clipRect(skia.Rect.MakeWH(21, 19))
+            canvas.scale(2/3, 2/3)
+            if fast:
+                done = draw_media(canvas, source, 120, 78, "cover", video=True, screen=opacity)
+                self.assertEqual(done, not clip)
+            else:
+                with blend_canvas(canvas, "screen", 0) as target:
+                    target.saveLayer(skia.Rect.MakeWH(120, 78), skia.Paint(Alphaf=opacity))
+                    draw_media(target, source, 120, 78, "cover", video=True)
+                    target.restore()
+            np.testing.assert_array_equal(before.toarray(), expected)
+            out = surface.makeImageSnapshot().toarray()
+            if clip:
+                np.testing.assert_array_equal(out, expected)
+            return out
+
+        for opacity in (.05, .33, .5, .88, .999, 1):
+            np.testing.assert_array_equal(render(opacity, True), render(opacity, False))
+        render(.5, True, clip=True)
 
     def test_screen_blend_matches_skia_within_1lsb(self):
         import numpy as np
@@ -364,6 +574,13 @@ class PreviewSkiaPerfTests(unittest.TestCase):
         self.assertFalse(needs_precision_preview(layers["masked-shape"]))
         self.assertFalse(needs_precision_preview(layers["masked-text"]))
         self.assertTrue(needs_precision_preview(layers["anim-fx"]))
+        from motionforge.schema.project import Layer
+        animated = Layer.model_validate(dict(type="shape", id="glow", path="M0 0H3V5Z",
+            fill={"k": [{"t": 0, "v": "#ff0000"}, {"t": 1, "v": "#2244cc"}]},
+            effects=[{"type": "glow", "radius": 4}]))
+        self.assertTrue(needs_precision_preview(animated))
+        animated.effects.clear()
+        self.assertFalse(needs_precision_preview(animated))
 
     def test_settled_plateau_and_static_effect_plate_cache(self):
         spec = json.loads(json.dumps(self.spec))

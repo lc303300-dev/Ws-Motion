@@ -1,13 +1,13 @@
 """Offline MediaPipe person mattes, tracked on the timing-locked edit proxy."""
 
 import hashlib
-import os
 from uuid import uuid4
 
 import av
 import cv2
 import numpy as np
 
+from motionforge.io import replace_file
 from .workflow import digest
 
 WIDTH, HEIGHT = 256, 144
@@ -156,5 +156,5 @@ def matte_cache(source, session, model_hash, folder, step=4):
             temp.unlink(missing_ok=True)
             raise
         del masks
-        os.replace(temp, path)
+        replace_file(temp, path)
     return np.load(path, mmap_mode="r", allow_pickle=False)

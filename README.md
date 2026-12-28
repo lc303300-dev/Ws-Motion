@@ -1,22 +1,24 @@
 # MotionForge
 
+[文档导航](docs/README.md) · [工程与素材](tasks/) · [交付记录](TASKS.md) · [Windows 部署](WINDOWS-DEPLOYMENT.md) · [性能与验收](docs/engineering/performance.md)
+
 [剧情画布](knowledge/guides/story-canvas.md)与 Motion、剪辑共用工程。按剧情看参考和候选，停在要改的一帧写意见，确认后把选中的版本同步到剪辑。
 
 MotionForge 在 Windows 上用 `spec.json` 驱动 Skia 渲染、Studio Lite 和原生 After Effects 工程。项目使用 Python 3.11、FFmpeg 和浏览器原生模块，画布渲染、编码和验帧均在本地运行。
 
-编写关键帧前可查阅[动画字段、预览模式与 AE 导出方式](ANIMATION-SUPPORT.md)。
+编写关键帧前可查阅[动画字段、预览模式与 AE 导出方式](docs/studio/ANIMATION-SUPPORT.md)。
 
 [参考片调色](knowledge/guides/agent-grading.md)使用 `python -m motionforge grade` 分析 SDR 视频，先生成对照图和参数，再将通过回读检查的调色素材写入命名版本。
 
 [Sony 原片分区调色](knowledge/guides/camera-grading.md)使用 `grade --finish` 从锁剪工程回到 10 位 S-Log3 原片，分区控制皮肤、服装和环境，支持光流跟踪、回读复测及失败后继续。
 
-三维镜头可从 [Three.js 独立脚本或 Studio 三维工作室](THREE-STUDIO.md) 制作。运行 `python -m motionforge render-3d` 可直接输出 MP4 或透明 ProRes 4444 MOV。
+三维镜头可从 [Three.js 独立脚本或 Studio 三维工作室](docs/studio/THREE-STUDIO.md) 制作。运行 `python -m motionforge render-3d` 可直接输出 MP4 或透明 ProRes 4444 MOV。
 
-[Blender 原生制作](BLENDER.md)为可选功能。通过 `python -m motionforge blender run` 调用本机 Blender 原生命令、工程和脚本。可直接交付 Blender 产物，也可将成片作为普通视频入轨。没有 Blender 的机器能接收视频并使用其余功能。
+[Blender 原生制作](docs/studio/BLENDER.md)为可选功能。通过 `python -m motionforge blender run` 调用本机 Blender 原生命令、工程和脚本。可直接交付 Blender 产物，也可将成片作为普通视频入轨。没有 Blender 的机器能接收视频并使用其余功能。
 
-[wsmotion-blender 技能](.agents/skills/wsmotion-blender/SKILL.md)支持本机 API 查询、场景检查、多视角预览、同帧对照和动态检查。[检查命令与示例](BLENDER.md#agent-检查与复验)中的 `motion` 可直接检查其他来源的视频。
+[wsmotion-blender 技能](.agents/skills/wsmotion-blender/SKILL.md)支持本机 API 查询、场景检查、多视角预览、同帧对照和动态检查。[检查命令与示例](docs/studio/BLENDER.md#agent-检查与复验)中的 `motion` 可直接检查其他来源的视频。
 
-复杂程序化镜头另有 [Cinema 离线渲染与声音合成](CINEMA.md)。可用 `python -m motionforge cinema` 渲染 Python + GLSL 场景，支持深度景深、多次时空采样、嵌套场景和 GPU 粒子。
+复杂程序化镜头另有 [Cinema 离线渲染与声音合成](docs/studio/CINEMA.md)。可用 `python -m motionforge cinema` 渲染 Python + GLSL 场景，支持深度景深、多次时空采样、嵌套场景和 GPU 粒子。
 
 ## Agent 按需查询
 
@@ -24,7 +26,15 @@ MotionForge 在 Windows 上用 `spec.json` 驱动 Skia 渲染、Studio Lite 和�
 
 ## 制作任务与版本管理
 
+在 Motion 或剪辑的版本列表里，点另一个版本旁的「对比」，可以查看从对照版到当前版新增、修改或移除的条目。点击时段可直接定位到对应版本。每版独立按自己的帧率定位。对比读取工程记录和引用关系，不播放或扫描原片。
+
+在 Motion、剪辑、剧情画布或审阅页点「连接 Agent」，选本工作区的 Codex 对话。连接不会发送消息。需要跨版本接力时勾选「本项目其他未单独绑定的版本也使用所选对话」。已单独绑定的版本保持原接收人。发送失败会保留输入，回执不确定时先核对对话再重试。
+
+如果同时开着两个 Studio，发给 Agent 的任务会注明非默认端口。两个窗口可能指向同一个工程文件，每个服务的撤销记录各自独立，请在同一个窗口继续剪辑。重新打开对话列表可以核对接收人，刷新列表不会重发消息。
+
 同一条片子的试剪、换配乐或调色稿都放在同一个项目下。左侧「版本」点选切换，顶部版本名可展开或收起列表。点「另存为新版本」可从当前稿继续试做。点击版本行右侧的垃圾桶并确认后，可从列表底部「已删除」恢复。主版本保留。删除版本只记录状态，保留源文件、素材和导出。各版本独立保存时间轴、导出记录和编辑历史，重启 Studio 后撤销历史清空。版本共用素材，替换时请用新文件名。
+
+项目库里的垃圾桶会将整组任务移到 `tasks/_trash/projects/`。在「回收站」可以跨重启恢复，原位置已有同名目录时会停止。只有在回收站点「永久删除」并再次确认才会真正清理。旧版删除中断的项目会标注「文件可能不全」，只能恢复现有文件。旧接口 `POST /api/projects/delete` 仍执行永久删除，项目库使用 `POST /api/projects/trash`。
 
 Agent 可用 `python -m motionforge version "<任务或版本 ID>"` 列出已有版本，加 `--create "木吉他版"` 从指定版本另存。主版保留 `project/spec.json`。新版本用同目录的 `spec.v-木吉他版.json`，默认输出到 `04-deliver/versions/v-木吉他版/`。后续用命令返回的 `path` 校验，用 `projectId` 接手或打开 Studio。
 
@@ -36,7 +46,7 @@ Agent 可用 `python -m motionforge version "<任务或版本 ID>"` 列出已有
 
 新片先核对资料，再在当前聊天调起一轮 [制作前选择题](knowledge/guides/production-workflow.md#2-制作前问答)，确认底图处理、时长、画幅、配乐和音效。用户提交选择后开始制作。
 
-从视频素材库选镜头时，先走[剪辑开工流程](VIDEO-INDEX.md#剪辑开工)。已有索引直接复用。需要全量预读时，主剪窗口会给出可转发的文字，默认交给其他 Agent（如 DSH），也可以在同一工作区另开窗口使用 Luna 级轻量模型。索引只保存可复核的视听事实。
+从视频素材库选镜头时，先走[剪辑开工流程](docs/studio/VIDEO-INDEX.md#剪辑开工)。已有索引直接复用。需要全量预读时，主剪窗口会给出可转发的文字，默认交给其他 Agent（如 DSH），也可以在同一工作区另开窗口使用 Luna 级轻量模型。索引只保存可复核的视听事实。
 
 制作任务默认交付可直接预览和编辑的 Studio Lite 项目链接。用户明确要求 MP4 或 AE 时，才从该项目导出对应文件。
 
@@ -44,7 +54,7 @@ Git 默认忽略制作任务、本机台账和归档。仓库跟踪引擎源码�
 
 ## 启动
 
-**更新已有工作区后**，重启 Studio，在项目库或编辑器顶部点击「配置 AI 增强」「AI 待验收」或「AI 环境」。旧版即使能三维渲染，也可能缺剪辑实时预览组件。按提示完成[部署与 GPU 验收](WINDOWS-DEPLOYMENT.md)，再从原片版本进入 [Agent 剪辑 → AI 增强](NEURAL-RENDERING.md)。普通剪辑可跳过。下方是基础安装。
+**更新已有工作区后**，重启 Studio，在项目库或编辑器顶部点击「配置 AI 增强」「AI 待验收」或「AI 环境」。旧版即使能三维渲染，也可能缺剪辑实时预览组件。按提示完成[部署与 GPU 验收](WINDOWS-DEPLOYMENT.md)，再从原片版本进入 [Agent 剪辑 → AI 增强](docs/studio/NEURAL-RENDERING.md)。普通剪辑可跳过。下方是基础安装。
 
 在仓库根目录运行 PowerShell。先用 Python Launcher 创建 Python 3.11 虚拟环境，再用版本库中的空白模板验收安装。
 
@@ -130,6 +140,12 @@ Studio 地址为 `http://127.0.0.1:8765`。点击编辑器顶部「返回首页�
 
 在「设置 → 本机应用」用每行右侧的开关授权 Agent。Blender 和 Ableton Live 默认关闭，WsMJ 保留已有状态。开关按本机工作区保存。关闭后 WsMotion 不再检测或调用对应应用，已经运行的任务和应用会保留。开启 Blender 会执行后台自检，开启 Live 只查询连接。
 
+### Codex CLI · 批量生图
+
+首次使用在「设置 → 本机应用」打开 **Codex CLI · 批量生图**。显示「已就绪」表示已检测到本机程序、ChatGPT 登录和可用的图片输入模型。检测不会生图。此开关默认关闭，单张内置生图和「发送给 Agent」始终可以独立使用。
+
+分镜和素材卡选中两张起自动显示批量入口，同一镜头的多个版本也计入总数。可从草稿点「去设置开启」，原页保留选择、画幅和文字。确认生成后使用 ChatGPT 额度，最多同时生成 20 张，无需绑定接收对话。「仅建任务」随时可用。关闭开关会停止未启动的任务，已开始的图片继续回填。重新开启不会补发旧任务，也不会自动切到付费 API。详见[生图批次流程](knowledge/guides/story-canvas.md#生图批次流程)。
+
 ### WsMJ · Midjourney
 
 Windows x64 上安装 Chrome，更新 WsMotion 并重启 Studio Lite，在「设置 → 本机应用 → WsMJ」点击「启用」。首次启用从 registry.npmjs.org 获取锁定版本的独立组件，校验完整性，在本机编译托盘并离线验证 MCP。无需另装 WsMJ、Node.js 或 npm。普通剪辑和其他本机应用不加载插件运行环境。
@@ -166,7 +182,7 @@ Windows x64 上安装 Chrome，更新 WsMotion 并重启 Studio Lite，在「设
 
 ## 本地 CLI
 
-实拍访谈见 [脚本核对、剪辑、调色和剪映交接](knowledge/guides/interview-edit.md)。`python -m motionforge interview <spec>` 检查脚本关键词和时间线。加 `--jianying` 生成本地链接草稿，需安装可选依赖 `jianying`。原片剪辑台支持完整原片引用、恒定变速和片段调色。Studio 可以打包剪映原片 ZIP，或导出供 Pr 导入的 XML。两者都要求先在时间线上关闭神经增强。
+实拍访谈见 [脚本核对、剪辑、调色和剪映交接](knowledge/guides/interview-edit.md)。`python -m motionforge interview <spec>` 检查脚本关键词和时间线。加 `--jianying` 生成本地链接草稿，需安装可选依赖 `jianying`。Studio 支持剪映原片 ZIP 和 Pr XML。时间线开着神经增强时，可勾选「仅本次交接未增强原片」，交接副本附带参数文件，工程设置保持不变。剪映 ZIP 会包含所引用原片的完整内容，分享前请核对范围。
 
 从仓库内的黄金样例规范复建含图片、视频和音频的验收工程。生成与导出前，用 `Get-Command ffmpeg,ffprobe` 确认两个程序都在客户端使用的 `PATH` 上。黄金样例的中文字族为微软雅黑（Microsoft YaHei），回退字族为 Noto Sans SC。
 
@@ -188,21 +204,61 @@ $demo = 'tasks/golden'
 
 ### 按需导出
 
-点击 Studio Lite 顶部「导出」进入独立页面，选择 MP4、透明 MOV 或 AEP，确认设置后点击「开始导出」。进度、取消和历史文件都在此页。点「返回编辑」回到原播放位置。帧率可跟随项目或选择常用档位。MP4 比特率提供低、默认、高三档，目标分别为 10、25、50 Mbps。透明 MOV 使用带 Alpha 的 ProRes 4444。设置按格式记忆，导出分辨率与帧率不会改写编辑工程。
+点击 Studio Lite 顶部「导出」，搜索项目或版本，核对标题和保存位置。视频可选 MP4、透明 MOV（ProRes 4444）和透明 WebM（VP9）。MP4 低、默认、高三档的目标比特率分别为 10、25、50 Mbps。透明视频可以只在本次导出隐藏底图。分辨率与帧率按格式记忆，原工程保持不变。
 
-AEP 的「导出引擎」默认使用 Python 直写。图像、视频、合成、基础变换和音轨可保留为 AE 图层。需要转换的图层会输出 PNG 序列并在导出状态中提示。选择「旧版（需要 After Effects）」可使用 ExtendScript 构建与 AE 对帧。Python 工程包在 `04-deliver/after-effects/direct/`，移交时复制 AEP 和同目录的素材。
+工程交接可选全量包、轻量包、AEP、剪映原片 ZIP 和 Pr XML。页面显示进度、取消按钮和历史文件。展开视频详情可查编码、帧率和关键帧间距。移入回收目录后，同一次 Studio 服务期间可在对应版本撤销，刷新页面后仍可恢复。点「返回」回到原播放位置。
 
-也可以按需要运行相应命令。命令行的 `export-ae` 使用旧版引擎。
+「分层 AEP」直接打开可编辑工程设置，确认后才写入。MP4 档位旁的体积按时长和目标码率估算，实际大小随画面和音轨变化。
+
+视频默认导出全片。只交付一个镜头时，在「导出范围」选对应图层或自填首末帧。帧号从 0 起，包含两端。例如在 24 fps 项目中，595 至 906 帧共 312 帧、13 秒。该时段的叠层、调色、转场和音频都会保留。勾选「静音」可另出一版无音轨视频。范围和静音只对当前导出页面有效，不会改动剪辑。
+
+交付无字画面时，展开「隐藏文字或指定图层」，点「隐藏全部文字层」。也可单独勾选要隐藏的字幕、标志或底图。相同子合成的所有引用都会生效，视频素材本身已有的文字保留。提交后图层选择恢复默认，不影响工程或下次导出。
+
+同一 Studio 会话内，MP4 切换静音、调整音轨或改名交付时，可以直接复制已通过质检的视频流。系统复核画面设置、选段、素材、字体、调色文件、原成片及报告，重新处理音轨，并对新文件完整质检。原成片移走或不一致时自动重新渲染。启用神经增强的导出不复用旧画面。
+
+有声版交付后，可从历史记录点开这份成片，选择「另存无声版」。这一步直接复制该文件的视频流，不受后续剪辑影响。仅支持带单条 AAC 音轨、短关键帧间隔的常规 SDR H.264 MP4，原件及原音轨保留。
+
+长片只改局部时，Studio 会检查已通过质检的同版 MP4。若能确认其他画面不受影响，只重绘改动区间覆盖的完整关键帧组。子合成在多处使用时，所有放置位置都会纳入。界面显示实际重绘的帧号。编码参数、图层结构或全局调色发生变化时，系统会整片渲染。每次交付都保留旧版并重新核验成片。
+
+点历史记录中的视频文件名，直接核对磁盘上的成片。MP4 和 WebM 使用浏览器播放，透明 MOV 在棋盘背景上按需读帧。左右方向键逐帧检查，Home 和 End 跳到首尾，Esc 关闭。系统播放器仍可通过右侧的「打开文件」使用。适合优化的旧 MP4 会在预览里提供另存副本的入口，只有明确点击后才写入新文件。
+
+AEP 默认「可编辑分层」，沿用原有合成和层级，保留文字、形状、遮罩、关键帧和独立音轨。循环素材的速度或源时间曲线可在图层效果控件中调整。工程里明确指定 `aeFallback: "bake_png"` 的图层会单独渲染，详见 `export-report.json` 的 `bakedLayers` 和 `notes`。可还原的调色会写入[原生曲线或通道混合器](docs/studio/ANIMATION-SUPPORT.md#默认的可编辑-aep)，对应图层列在 `nativeCurves` 和 `nativeMixers` 中。其他调色和 AI 参数随包交接，AE 不会自动应用。请将 AEP 与同目录的 `assets` 一起移交。需要复杂图层转素材时选「兼容模式」，有本机 AE 时还可选「After Effects 写入并对帧」。
+
+新导出的 MP4 采用 H.264、4:2:0 和前置索引，每约半秒或更短设置一个可独立解码的关键帧。`render` 先校验再交付，遇到同名文件自动编号，含 `-o` 指定的路径。查验时以命令实际返回路径为准。已有影片保持原编码。
+
+**旧片拖动慢**时，打开历史列表里的「视频信息」。系统检查索引和关键帧。符合条件的本地 H.264 SDR 影片可另存副本。只需前置索引时直接复制音视频。关键帧间隔过长时，视频会高质量重编码，画质可能略有变化，音频原样复制。副本会经过全片解码和时间戳检查，原片保持不变。
+
+部分 24 帧素材在 60 Hz 时钟上交替占用 3 和 2 个刻度。系统核对每帧时间戳后，预览、剪辑与渲染按 24 fps 取帧。AEP、剪映与 Pr 交接使用单独的 24 fps 副本，仅调整时间戳，不补帧、不重编码。剪映包附原片和 `aligned-sources.json`，Pr 在配套资源文件夹里保存副本。其他可变帧率素材沿用原时间戳。
 
 ```powershell
 & $py -m motionforge render "$demo/project" --format mp4
 & $py -m motionforge render "$demo/project" --format mov
 & $py -m motionforge render "$demo/project" --format webm
+& $py -m motionforge render "$demo/project" --format mp4 --frames 0 23 --mute
+& $py -m motionforge render "$demo/project" --format mp4 --frames 0 23 --hide-text --mute
 & $py -m motionforge verify "$demo/04-deliver/motion.mp4" --project "$demo/project" --json "$demo/04-deliver/motion.verify.json"
+& $py -m motionforge export-ae "$demo/project"
 & $py -m motionforge export-ae "$demo/project" --verify
 ```
 
-AE 脚本模式在空闲的独立本机 After Effects 进程中启动。默认优先 AE 2025，可用 `MOTIONFORGE_AE_SUPPORT` 指向该安装的 `Support Files`。导出保留源工程的原生预合成，并按图层的 `group` 分层路径（或扁平多幕工程的命名与 Z-order 连续区间）自动拆分为局部时间轴的分镜与组件预合成，同步整理 Project 文件夹、`Shy` 隐藏辅助控制层与语义色标（极简扁平工程仍兜底放入「主画面」预合成）。导出包在任务的 `04-deliver/after-effects/`，内含 AEP、同目录素材、原生图层审计及可选八点实拍报告。
+`export-ae` 默认可编辑分层。CLI 的输出以当前版本交付目录为起点，`-o` 指定工程包目录，重名会另建编号目录。Studio 使用页面选择的目录和标题。
+
+| 模式 | 默认输出 | 用途 |
+| --- | --- | --- |
+| 默认或 `--direct` | `after-effects/direct/project.aep` | 保留可编辑层与原始合成 |
+| `--compat` | `after-effects/direct/project.aep` | 允许复杂图层转为素材 |
+| `--legacy` 或 `--verify` | `after-effects/legacy/legacy.aep` | 用本机 AE 脚本写入并审计，`--verify` 另用 aerender 抽帧对比 |
+| `--compile-only` | `after-effects/compiled/manifest.json` | 收集脚本引擎的清单与素材 |
+
+仅脚本写入和实机对帧会启动本机 AE，默认优先 AE 2025。可用 `MOTIONFORGE_AE_SUPPORT` 指向安装目录中的 `Support Files`。含调色或 AI 效果的交接使用默认引擎。
+
+用 `python -m motionforge seek-copy "旧片.mp4" --inspect` 检查旧片。返回 `seekCopy` 时，按下表选择另存命令。缺少该字段表示无需处理或格式不支持。可加 `-o "副本.mp4"` 指定副本文件名。另有 `silentCopy: true` 时，可用 `python -m motionforge seek-copy "旧片.mp4" --mute` 无重编码另存无声版。
+
+| `seekCopy` | 命令 | 处理 |
+| --- | --- | --- |
+| `index` | `python -m motionforge seek-copy "旧片.mp4" --index-only` | 只前置索引 |
+| `encode` | `python -m motionforge seek-copy "旧片.mp4"` | 缩短关键帧间隔，音频原样复制 |
+| `align` | `python -m motionforge seek-copy "旧片.mp4" --align-24` | 明确选择后校正 24 fps 时间戳并缩短关键帧间隔，尾帧时长可能略变 |
 
 ## 资料迁移和片级批导
 
@@ -217,7 +273,7 @@ $task = 'tasks/golden'
 & $py -m motionforge inspire --query '建筑 地产 室内 镜头 横移' --dynamic --top 4 --json "$task/02-work/动态参考候选.json"
 ```
 
-观看后在任务 brief 记下可复查的案例时间段与实际借鉴点。Codex 可通过全局 OAR MCP 委派独立任务给 DSH，安装与验收见 [OAR 部署手册](OAR-DEPLOYMENT.md)。
+观看后在任务 brief 记下可复查的案例时间段与实际借鉴点。Codex 可通过全局 OAR MCP 委派独立任务给 DSH，安装与验收见 [OAR 部署手册](docs/operations/OAR-DEPLOYMENT.md)。
 
 ### 即梦 AI 视频提示词
 
@@ -273,7 +329,7 @@ $poster = 'tasks/20261204-1010-poster'
 
 ## 工作区验收
 
-- [Phase 0 环境与探针](probes/phase0/README.md)
-- [Phase 1–5 本机验收报告](ACCEPTANCE.md)
+- [Phase 0 环境与探针](scripts/probes/phase0/README.md)
+- [Phase 1–5 本机验收报告](docs/history/ACCEPTANCE.md)
 - [任务台账](TASKS.md) 和 [接力规范](AGENTS.md)
 - [分镜索引与配方来源](knowledge/NOTICE.md)

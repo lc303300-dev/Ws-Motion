@@ -427,9 +427,12 @@ class APISettings:
             connection.execute("INSERT OR REPLACE INTO settings VALUES (1, ?)", (json.dumps(doc, ensure_ascii=False),))
         return _public(doc, dreamina_executable(), studio=True)
 
-    def catalog(self) -> dict:
+    def catalog(self, pool=None) -> dict:
+        """Project an existing public snapshot when returning pool and catalog together."""
         by_category: dict[str, list[dict]] = {cat: [] for cat in CATEGORIES}
-        for row in self.read().get("pool", ()):
+        if pool is None:
+            pool = self.read().get("pool", ())
+        for row in pool:
             if not row.get("enabled") or not row.get("available"):
                 continue
             group = row.get("group") or ("cli" if row.get("kind") == "dreamina" else "api")

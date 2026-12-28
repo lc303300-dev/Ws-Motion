@@ -35,12 +35,12 @@
 - **内置生图**：单张留在当前对话，2 张及以上默认用本仓库 [Codex CLI 并行生图](knowledge/guides/story-canvas.md#生图批次流程)，同一镜多版也按总张数计算。使用已登录的 ChatGPT 账号，每批自动选择支持图片的轻量思考模型和最低可用推理档。图像用当时最佳内置模型、最高可用画质，保留原图。用户明确指定线路时从其选择。Studio 已接管的批次只跟进，禁止重复提交。
 - **API 池授权**：调用即梦 CLI、Atlas Cloud 或池中其他服务之前，先读取 API 池，限用用户已开启且可用的配置。关闭时提示用户在设置中开启，不自行修改开关或绕行。
 
-- **本机应用授权**：Blender、Ableton Live 和 WsMJ 仅在用户于 Studio 设置中开启对应开关后才能调用。关闭时提示用户开启，不自行更改开关或绕行外部命令。
+- **本机应用授权**：Blender、Ableton Live、WsMJ 和 Codex CLI 批量生图仅在用户于 Studio 设置中开启对应开关后才能调用。关闭时提示用户开启，不自行更改开关或绕行外部命令。Codex CLI 开关仅控制批量生图，单张内置生图与 Agent 消息独立。
 
-- **剪辑开工与素材预读**：从素材目录选镜前按 [VIDEO-INDEX.md](VIDEO-INDEX.md#剪辑开工) 运行只读 `python scripts/video_index.py intake "<素材根目录>" --mode visual|dialogue|mixed`（建筑/航拍/混剪默认 `visual`，访谈/口播用 `dialogue` 并加 `--audio`，混合片用 `mixed` + `--sound-key`）。缺索引时把返回的 `handoff` 原文交给用户转发给 DSH 或轻量模型窗口；主剪窗口不自动全量看片、不自动派单。索引只写可复核视听事实，严禁写入审美、评分或选段决策。
+- **剪辑开工与素材预读**：从素材目录选镜前按 [VIDEO-INDEX.md](docs/studio/VIDEO-INDEX.md#剪辑开工) 运行只读 `python scripts/video_index.py intake "<素材根目录>" --mode visual|dialogue|mixed`（建筑/航拍/混剪默认 `visual`，访谈/口播用 `dialogue` 并加 `--audio`，混合片用 `mixed` + `--sound-key`）。缺索引时把返回的 `handoff` 原文交给用户转发给 DSH 或轻量模型窗口；主剪窗口不自动全量看片、不自动派单。索引只写可复核视听事实，严禁写入审美、评分或选段决策。
 - **任务与接力**：一个视频任务只占一个项目标签，备选稿用 `python -m motionforge version "<ID>" --create "短版本名"` 在原项目内另存，共享素材不覆盖旧依赖。续作先跑 `python -m motionforge handoff "项目名称"`；首次制作复制 `tasks/_template/` 到 `tasks/<YYYYMMDD-HHMM-slug>/` 并登记台账。收工更新 `00-brief.md` 开头「当前接手状态」、`task.json` 的 `aliases` 和台账。
 - **新片制作前问答**：新片制作、衍生新片或「准备开始制作」时，先只读核对资料，再发一轮原生选择题确认底图处理、时长、画幅和配乐来源。视频默认同步生成音效、不生成音乐，不再单问音效；未收到用户实际答复前不得开工、上传或发起生成，确认结果写入 `02-work/intake.json`。完整题表与字段见 [production-workflow.md](knowledge/guides/production-workflow.md#2-制作前问答)。
-- **即梦与音画生成**：默认 **Seedance 2.6 Flash**（`seedance_2.6_flash`）+ **`720p`**；每批免询额度 **≤100 积分**，超限或报价不明整批暂停（禁拆单）；即梦主素材预排按 24 fps，收片以逐帧时间戳核验有效帧率，工程与分镜对齐。正常速度一律用原片，仅在已确定后期慢放时对该镜头去即梦生成补帧版，按[补帧规则](knowledge/guides/production-workflow.md#即梦生成额度模型与补帧)对比验收，保留时间轴帧率。审稿/改稿/提交前先跑 `python -m motionforge dreamina-guides ad`（人物戏 `drama`、补拍 `pickup`）。提示词末行默认加「备注：仅生成音效，不生成音乐」（静音改「不生成音效，不生成音乐」）。独立音频默认由 Agent 用 Sound 制作，详见下文。动态参考用 `inspire --dynamic --json`，不进浏览器点播。Blender 仅走原生模式（[BLENDER.md](BLENDER.md)）。
+- **即梦与音画生成**：默认 **Seedance 2.6 Flash**（`seedance_2.6_flash`）+ **`720p`**；每批免询额度 **≤100 积分**，超限或报价不明整批暂停（禁拆单）；即梦主素材预排按 24 fps，收片以逐帧时间戳核验有效帧率，工程与分镜对齐。正常速度一律用原片，仅在已确定后期慢放时对该镜头去即梦生成补帧版，按[补帧规则](knowledge/guides/production-workflow.md#即梦生成额度模型与补帧)对比验收，保留时间轴帧率。审稿/改稿/提交前先跑 `python -m motionforge dreamina-guides ad`（人物戏 `drama`、补拍 `pickup`）。提示词末行默认加「备注：仅生成音效，不生成音乐」（静音改「不生成音效，不生成音乐」）。独立音频默认由 Agent 用 Sound 制作，详见下文。动态参考用 `inspire --dynamic --json`，不进浏览器点播。Blender 仅走原生模式（[BLENDER.md](docs/studio/BLENDER.md)）。
 - **即梦生成时长**　每个独立任务至少 4 秒，仅支持整数秒。先合计同任务所需的连续素材时长，生成秒数取 `max(4, ceil(所需秒数))`。按生成时长核价和提交，保留剪辑净长与分镜内部帧级节拍，额外帧作为剪辑余量。
 - **默认交付与画布规范**：校验用 `validate` + `contact-sheet` + 启动 Studio 并确认 `/api/project`，直接交付 `http://127.0.0.1:8765/?project=<任务目录名>`；仅用户明确要求时才导 MP4/AE。多镜头与复杂组件必须标 `group` 分层路径。渲染画布默认最长边 **1920** 且两边偶数（`meta.designCanvas` 保留原坐标），即梦主素材预排 **24 fps**，其余原生默认 **25 fps**（包装/字幕沿用主片帧率）。
 
@@ -76,11 +76,11 @@
 | --- | --- |
 | 新片问答、即梦积分/补帧/提示词、配乐、动态参考、AI 增强细则、画布修复 | [knowledge/guides/production-workflow.md](knowledge/guides/production-workflow.md) |
 | Agent 原生剪辑、`wsmotion_cut` 与离线 `spec` 命令 | [knowledge/guides/agent-cut-workspace.md](knowledge/guides/agent-cut-workspace.md) |
-| 素材索引开工与 DSH 并行标注 | [VIDEO-INDEX.md](VIDEO-INDEX.md) |
-| Blender 原生三维与复原标准 | [BLENDER.md](BLENDER.md) |
+| 素材索引开工与 DSH 并行标注 | [VIDEO-INDEX.md](docs/studio/VIDEO-INDEX.md) |
+| Blender 原生三维与复原标准 | [BLENDER.md](docs/studio/BLENDER.md) |
 | 多段首尾帧串联与接点修复 | [knowledge/guides/首尾帧串联.md](knowledge/guides/首尾帧串联.md) |
 | AI 神经增强部署与 GPU 验收 | [WINDOWS-DEPLOYMENT.md](WINDOWS-DEPLOYMENT.md) |
-| 本机安装、CLI 与导出参数 | [README.md](README.md) · [probes/phase0/README.md](probes/phase0/README.md) |
+| 本机安装、CLI 与导出参数 | [README.md](README.md) · [scripts/probes/phase0/README.md](scripts/probes/phase0/README.md) |
 
 ## 即梦制作包开工检查
 
@@ -104,7 +104,7 @@
 - **短剧模式、诊断、台词、导演与执行脚本、短剧提示词**：优先按 [短剧制作](knowledge/guides/drama.md) 选对应章节。普通人物戏仍用 dreamina-drama。
 
 - **参考视频 + PDF 复刻**：读 `knowledge/guides/复刻指导-全模态输入规范.md`，新片仍须先过制作前问答。
-- **剪辑开工与素材索引**：按 `VIDEO-INDEX.md` 执行 `python scripts/video_index.py intake "<素材根目录>" --mode visual|dialogue|mixed`；缺索引转交 DSH 或轻量模型窗口。
+- **剪辑开工与素材索引**：按 `docs/studio/VIDEO-INDEX.md` 执行 `python scripts/video_index.py intake "<素材根目录>" --mode visual|dialogue|mixed`；缺索引转交 DSH 或轻量模型窗口。
 - **实拍访谈与剪映交接**：读 `knowledge/guides/interview-edit.md`；锁剪后跑 `python -m motionforge interview <spec>`（仅授权时加 `--jianying`）。
 - **参考调色与 S-Log3 分区**：读 `knowledge/guides/agent-grading.md` 与 `knowledge/guides/camera-grading.md`。
 - **首尾帧串联与接点修复**：读 `knowledge/guides/首尾帧串联.md`。

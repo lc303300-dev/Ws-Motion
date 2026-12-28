@@ -239,12 +239,12 @@ def thumbnail(spec, shot_index):
     return path
 
 
-def install_grade(app, workspace, web, library):
+def install_grade(app, workspace, ui, library):
     jobs = {}
 
     @app.get("/grade")
     def page():
-        return FileResponse(web / "grade.html", headers={"Cache-Control": "no-store"})
+        return ui.page("grade.html")
 
     @app.get("/api/grade")
     def manifest(project: str):

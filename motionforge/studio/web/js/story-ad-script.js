@@ -1,4 +1,5 @@
 import {icon} from "./actions.js";
+import {pendingReceipt} from "./story-receipt.js";
 import {adMedia,groupRows,seconds,confirmAdGeneration} from "./story-ad-media.js";
 import {scriptMentions} from "./story-drama-views.js";
 
@@ -40,7 +41,7 @@ export function adPaper(ctx){
   const dirtyRows=()=>!prompts&&JSON.stringify(rows)!==base;
   const current=read().shots.find(s=>s.id===ctx.openShot&&s.episode===name)?.unit||ctx.openShot;
   let target,disposed=false;
-  const active=()=>read().scriptRequests.filter(r=>r.episode===name&&["queued","sending"].includes(r.state));
+  const active=()=>read().scriptRequests.filter(r=>r.episode===name&&pendingReceipt(r));
   const draftPrompt=e=>e.field.value.trim()!==e.original||e.verified;
   const pending=()=>{
     if(!prompts){

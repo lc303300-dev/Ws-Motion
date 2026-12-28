@@ -49,3 +49,13 @@ nav [aria-pressed=true] { color: var(--accent); background: #233b40; border-colo
   .project-link strong { font-size: 14px; }
 }
 .confirm-message { white-space: pre-line; max-height: 45vh; overflow: auto; }
+.recycled { display: flex; flex-direction: column; gap: 9px; padding: 15px; overflow-wrap: anywhere; }
+.recycled strong { font-size: 15px; }
+.recycled .card-tools { margin: auto 0 0; padding-top: 8px; flex-wrap: wrap; }
+.recycled .warning { color: #f5c780; line-height: 1.5; }
+.recycled .purge { color: var(--danger); margin-left: auto; }
+@media (max-width: 520px) {
+  nav { flex-wrap: wrap; }
+  nav button { padding-inline: 8px; }
+  nav #count { font-size: 11px; }
+}

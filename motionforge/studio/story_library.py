@@ -1,15 +1,18 @@
 """Local production inbox. Read only explicit project families and known generation receipts."""
 import hashlib
 import json
+import os
 import re
 import shutil
 from functools import lru_cache
 from pathlib import Path
 from uuid import uuid4
 
+from motionforge.io import file_digest, publish_new
 from motionforge.schema.project import resolve_asset
 from motionforge.versions import split_key
 from .cut_edits import compile_edits
+from .media_cache import file_stamp
 from .media_import import import_name, probe_import
 
 
@@ -18,11 +21,25 @@ def identifier(text):
 
 
 @lru_cache(maxsize=1024)
-def receipt(path, stamp, size):
+def _digest(path, stamp):
+    value = file_digest(path)
+    if file_stamp(path) != stamp:
+        raise ValueError("读取时原始文件发生变化")
+    return value
+
+
+def fingerprint(path):
+    """Share full-file reads between provenance, dry runs and registration."""
+    return _digest(path, file_stamp(path))
+
+
+@lru_cache(maxsize=1024)
+def receipt(path, stamp, size, inode=None):
     if size>256000:
         return None
     try:
-        record=json.loads(path.read_text(encoding="utf-8-sig"))
+        raw = path.read_text(encoding="utf-8-sig")
+        record=json.loads(raw)
         if not isinstance(record,dict):
             return None
         task=record.get("submit") or record.get("submitId")
@@ -42,7 +59,7 @@ def receipt(path, stamp, size):
             for k in ("model","resolution","ratio"):
                 if isinstance(record.get(k),str):
                     result[k]=record[k][:120]
-        return result
+        return result, identifier(raw)
     except (ValueError,OSError):
         return None
 
@@ -82,7 +99,7 @@ def _canvas_batches(work):
                 text = raw.decode("utf-8-sig").strip()
                 if text:
                     yield sources[0], file.stat().st_mtime_ns, folder.name, dict(
-                        taskId=submit, prompt=text[:50000], label=sources[0].stem[:200])
+                        taskId=submit, prompt=text[:50000], label=sources[0].stem[:200]), identifier(text)
         except (OSError, ValueError, RuntimeError):
             continue
 
@@ -93,15 +110,26 @@ def _records(work):
     for folder in (work, work/"film", work/"video-backgrounds"):
         if not folder.is_dir() or folder.resolve() != folder:
             continue
-        for file in sorted(folder.glob("*.json")):
+        # Work folders often contain hundreds of plans and review reports. Pair
+        # same-stem files from a single directory listing before touching the disk.
+        try:
+            names = os.listdir(folder)
+        except OSError:
+            continue
+        available = {os.path.normcase(name) for name in names}
+        for name in sorted(names, key=os.path.normcase):
+            if name.startswith("spec") or not os.path.normcase(name).endswith(".json"):
+                continue
+            if folder.name != "video-backgrounds" and os.path.normcase(name[:-5] + ".mp4") not in available:
+                continue
+            file = folder / name
             try:
-                if file.name.startswith("spec") or (folder.name!="video-backgrounds" and not file.with_suffix(".mp4").is_file()):
-                    continue
                 if not file.is_file() or file.resolve() != file:
                     continue
                 info = file.stat()
-                meta = receipt(file, info.st_mtime_ns, info.st_size)
-                if meta:
+                parsed = receipt(file, info.st_mtime_ns, info.st_size, info.st_ino)
+                if parsed:
+                    meta, revision = parsed
                     path = file.with_suffix(".mp4")
                     if "storySource" in meta:
                         meta = dict(meta)
@@ -110,13 +138,13 @@ def _records(work):
                                 or ".." in rel.parts or rel.suffix.lower()!=".mp4" or ":" in str(rel)):
                             continue
                         path = work.parent/rel
-                    yield path, info.st_mtime_ns, folder.name, meta
+                    yield path, info.st_mtime_ns, folder.name, meta, revision
             except (OSError, RuntimeError):
                 continue
     yield from _canvas_batches(work)
 
 
-def historical(catalog, key):
+def historical(catalog, key, *, files=None):
     base = split_key(key)[0]
     seen = set()
     if base not in catalog.roots or base == ".":
@@ -125,7 +153,7 @@ def historical(catalog, key):
         if member in catalog.trashed:
             continue
         task = catalog.paths[member].parent.parent
-        for path, stamp, batch, meta in _records(task/"02-work"):
+        for path, stamp, batch, meta, receipt_id in _records(task/"02-work"):
             try:
                 if meta["taskId"] in seen or not path.is_file() or path.resolve() != path:
                     continue
@@ -133,9 +161,12 @@ def historical(catalog, key):
                 if not stat.st_size:
                     continue
                 token = identifier(f"{member}:{path}:{stamp}:{stat.st_mtime_ns}:{stat.st_size}:{meta['taskId']}")
+                revision = identifier(f"{token}:{stat.st_ino}:{receipt_id}")
                 seen.add(meta["taskId"])
+                if files is not None:
+                    files[token] = path, member, (stat.st_size, stat.st_mtime_ns, stat.st_ino), revision
                 yield token, path, dict(**meta, provider="即梦", kind="video", key=token, task=member,
-                                        batch=batch, stamp=stat.st_mtime)
+                                        batch=batch, stamp=stat.st_mtime, sourceRevision=revision)
             except (OSError, RuntimeError):
                 continue
 
@@ -146,26 +177,33 @@ class Inbox:
     def __init__(self):
         self.by_project = {}
 
-    def resolve(self, catalog, project, token):
+    def resolve(self, catalog, project, token, revision=""):
         hit = self.by_project.get(project, {}).get(token)
         if hit:
-            path, member, stamp = hit
+            path, member, stamp, current = hit
+            if revision and revision != current:
+                return None
             try:
                 base = split_key(project)[0]
                 if (base in catalog.roots and member in catalog.groups[catalog.roots[base]]
                         and member not in catalog.trashed and path.is_file()
-                        and path.resolve() == path and path.stat().st_mtime == stamp):
+                        and path.resolve() == path and file_stamp(path) == stamp):
                     return path
             except (OSError, RuntimeError):
                 return None
-        return next((path for key, path, _ in historical(catalog, project) if key == token), None)
+            return None
+        return next((path for key, path, row in historical(catalog, project)
+                     if key == token and (not revision or row["sourceRevision"] == revision)), None)
 
     def index(self, doc, catalog, key, digest, since):
-        entries = list(historical(catalog, key))
-        cursor = identifier(digest + "".join(token for token, _, _ in entries))
+        files = {}
+        entries = list(historical(catalog, key, files=files))
+        # Keep stable keys used in saved feedback. The polling cursor also
+        # changes for atomic replacements with preserved mtime and length.
+        cursor = identifier(digest + "".join(row["sourceRevision"] for _, _, row in entries))
+        self.by_project[key] = files
         if cursor == since:
             return {"unchanged": True}
-        self.by_project[key] = {token:(path, row["task"], row["stamp"]) for token, path, row in entries}
         rows = [dict(assetId=asset_id, kind=asset["type"], label=Path(asset["src"]).name,
                      duration=asset.get("duration")) for asset_id,asset in doc.get("assets",{}).items()]
         history = sorted((r for _, _, r in entries), key=lambda r:r["stamp"], reverse=True)
@@ -200,8 +238,7 @@ def prepare(doc, root, files, *, materials=None):
         if not source.is_file() or stat.st_size>1024**3:
             raise ValueError("素材需为 1 GB 以内的本地文件")
         _,kind=import_name(source.name)
-        with source.open("rb") as stream:
-            digest=hashlib.file_digest(stream,"sha256").hexdigest()
+        digest = fingerprint(source)
         asset_id="story-"+digest[:32]
         relative=f"assets/story/{digest}{source.suffix.lower()}"
         target=root/relative
@@ -224,23 +261,28 @@ def prepare(doc, root, files, *, materials=None):
 
 
 def copy_results(copies):
+    def verify(target, digest):
+        if target.resolve() != target or file_digest(target) != digest:
+            raise ValueError("已归档的素材内容发生变化")
+
     for target,(source,digest) in copies.items():
         target.parent.mkdir(parents=True,exist_ok=True)
         if target.resolve()!=target:
             raise ValueError("无效的素材目录")
         if target.exists():
-            with target.open("rb") as stream:
-                if hashlib.file_digest(stream,"sha256").hexdigest()!=digest:
-                    raise ValueError("已归档的素材内容发生变化")
+            verify(target, digest)
             continue
         temp=target.with_name(uuid4().hex+".part")
         try:
             with source.open("rb") as src,temp.open("xb") as dst:
                 shutil.copyfileobj(src,dst)
-            with temp.open("rb") as f:
-                if hashlib.file_digest(f,"sha256").hexdigest()!=digest:
-                    raise ValueError("复制时原始文件发生变化")
-            temp.replace(target)
+            if file_digest(temp) != digest:
+                raise ValueError("复制时原始文件发生变化")
+            try:
+                publish_new(temp, target)
+            except FileExistsError:
+                # Another version may have registered the same plate meanwhile.
+                verify(target, digest)
         finally:
             temp.unlink(missing_ok=True)
 

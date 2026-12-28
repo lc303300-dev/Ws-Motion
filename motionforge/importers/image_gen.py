@@ -10,6 +10,7 @@ from urllib.request import Request, build_opener
 
 from PIL import Image
 
+from motionforge.io import replace_file
 from motionforge.studio.api_settings import APISettings, SettingsError, _NoRedirect
 
 
@@ -87,7 +88,7 @@ def _save_image_atomic(output: Path, raw: bytes) -> tuple[int, int]:
     tmp = output.with_name(f".{output.name}.{os.getpid()}.tmp")
     try:
         tmp.write_bytes(raw)
-        os.replace(tmp, output)
+        replace_file(tmp, output)
     finally:
         tmp.unlink(missing_ok=True)
     return width, height

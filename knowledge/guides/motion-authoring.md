@@ -56,7 +56,7 @@
 
 - `{"op":"keyframe","target":"layer:title","path":"transform.scale","keys":[{"t":0,"v":[90,90],"ease":"ease-out"},{"t":0.6,"v":[100,100]}]}`。同一时刻合并，省略 v 或 ease 时保留旧值。可同时传 remove 秒数数组。不能清空整条轨道，转静态值用 set。静态转动画时记得写起点。
 - `{"op":"retimeKeys","target":["layer:title","layer:sub"],"path":"transform.scale","start":0,"end":0.6,"factor":0.8,"delta":0.1,"stagger":0.08}`。只改闭区间内的键。时间以 origin 为中心乘 factor，再加 delta 和 i 倍 stagger。origin 默认 start。拒绝交叉、重叠和负时间。两种手工操作遇到公式时仅在明确传 detach 为 true 后移除公式。
-- path 用工程字段，如 fill、transform.opacity、stroke.width、effects.0.blur、masks.0.path。组件需已存在，受[字段类型和拓扑规则](../../ANIMATION-SUPPORT.md)约束。调整运动轨迹用 retimeKeys，改变视频源播放速度用 speed。
+- path 用工程字段，如 fill、transform.opacity、stroke.width、effects.0.blur、masks.0.path。组件需已存在，受[字段类型和拓扑规则](../../docs/studio/ANIMATION-SUPPORT.md)约束。调整运动轨迹用 retimeKeys，改变视频源播放速度用 speed。
 
 ## 回读与验收
 

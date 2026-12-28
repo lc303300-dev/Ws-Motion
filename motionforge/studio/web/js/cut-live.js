@@ -1,3 +1,4 @@
+import { frameCount } from "./media-time.js";
 // Read complete JPEG packets as they arrive. A new seek supersedes the stream.
 export function liveFeed(cached,remember,paintCache,exact=false) {
   let job, retryAfter=0, repaint=0;
@@ -13,7 +14,7 @@ export function liveFeed(cached,remember,paintCache,exact=false) {
   async function fill(p,index,size,playing,onUnavailable){
     if(job||performance.now()<retryAfter)return;
     const fps=p.spec.meta.fps;
-    const end=Math.ceil(fps*p.spec.meta.duration-1e-7);
+    const end=frameCount(p.spec.meta.duration, fps);
     // Start the next batch before decoder setup at a cut can drain the queue.
     // Leave room in the 300-frame cache for both batches and recently played frames.
     const runway=Math.min(120,Math.ceil(fps*(playing?3.5:1)));

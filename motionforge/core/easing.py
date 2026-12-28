@@ -15,6 +15,7 @@ def cubic_coordinate(u, p1, p2):
     return u * (3 * (1 - u) ** 2 * p1 + u * (3 * (1 - u) * p2 + u))
 
 
+@lru_cache(maxsize=4096)
 def cubic_bezier(x, x1, y1, x2, y2):
     if x1 == y1 and x2 == y2:
         return x

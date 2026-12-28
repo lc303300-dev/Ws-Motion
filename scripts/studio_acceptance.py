@@ -5,6 +5,7 @@ import contextlib
 import hashlib
 import json
 import os
+import random
 import shutil
 import socket
 import statistics
@@ -91,7 +92,10 @@ class Browser:
         try:
             return until(lambda: self.js(condition), seconds)
         except TimeoutError as error:
-            state = self.js("[document.title,document.querySelector('#save-status')?.textContent,document.querySelector('#preview')?.dataset]")
+            state = self.js("""[document.title,document.querySelector('#save-status')?.textContent,
+                              {...document.querySelector('#preview')?.dataset},
+                              document.querySelector('#preview-engine')?.value,
+                              document.querySelector('#preview-quality')?.value]""")
             raise RuntimeError(f"{condition}: {state}, {self.errors}") from error
 
 
@@ -127,23 +131,85 @@ def populate(source, target):
 
 
 def browser_exports(browser):
-    results = {}
+    """Submit each actual form and check the resulting files, not a previous status."""
+    from py_aep import parse
+
     browser.click(browser.point("#export-link"))
     browser.wait("!!document.querySelector('#export:not(:disabled)')")
-    for kind, timeout in (("mp4", 60), ("aep", 155)):
-        browser.js(f"""(() => {{
-            const format = document.querySelector('#format');
-            format.value = {json.dumps(kind)};
-            format.dispatchEvent(new Event("change"));
-            if (format.value === 'aep') document.querySelector('#export-engine').value = 'legacy';
-        }})()""")
-        browser.click(browser.point("#export"))
+    latest = browser.js("location.origin + '/api/export/latest' + location.search")
+
+    def submit(selector, kind, field, timeout):
+        previous = (read_url(latest)["job"] or {}).get("jobId")
+        browser.click(browser.point(selector))
         browser.wait("!document.querySelector('#export').disabled", timeout)
-        summary = browser.js("document.querySelector('#export-message').textContent")
-        if not summary.startswith("质检通过"):
-            raise RuntimeError(f"{kind}: {summary}")
-        results["ae" if kind == "aep" else kind] = summary.removeprefix("质检通过 · ")
-    return results
+        job = read_url(latest)["job"]
+        if (not job or job["jobId"] == previous or job["format"] != kind or job["status"] != "done"
+                or not job["verification"]["pass"]):
+            raise RuntimeError(f"{kind}: " + browser.js("document.querySelector('#export-message').textContent"))
+        output = Path(job["render"][field])
+        if output.suffix.lower() != "." + kind or not output.is_file() or not output.stat().st_size:
+            raise RuntimeError(f"Missing {kind} output: {output}")
+        return job
+
+    movie = submit("#export", "mp4", "output", 60)
+    info = movie["verification"]["video"]
+    if not info["shortGop"] or not info["fastStart"]:
+        raise RuntimeError("MP4 is missing short keyframe intervals or the front index")
+    browser.click(browser.point("#export-aep"))
+    browser.wait("document.querySelector('#bundle-dialog').open && !document.querySelector('#bundle-ok').disabled")
+    if not browser.js("document.querySelector('#bundle-format').value === 'aep' && "
+                      "document.querySelector('#export-engine').value === 'direct'"):
+        raise RuntimeError("Editable AEP is not the default")
+    ae = submit("#bundle-ok", "aep", "aep", 155)["render"]
+    actual = parse(Path(ae["aep"])).project.compositions
+    retained = sum(ae["layers"].values()) - len(ae["bakedLayers"])
+    if (ae["engine"] != "direct" or not ae["editable"] or not actual
+            or sum(len(comp.layers) for comp in actual) < retained):
+        raise RuntimeError("AEP did not retain the editable layers")
+    return {"mp4": movie["render"]["output"], "ae": ae["aep"], "nativeLayers": retained,
+            "bakedLayers": ae["bakedLayers"], "keyframes": info["keyframes"]}
+
+
+def local_player(browser, movie):
+    """Use the exported file on disk, independent of Studio's preview and Range server."""
+    import av
+
+    with av.open(movie) as media:
+        stream = media.streams.video[0]
+        frames, fps = stream.frames, float(stream.average_rate)
+    # Use only the disposable full acceptance project for this local page.
+    page = movie.parent / "player.html"
+    page.write_text('<!doctype html><body><video width="480" muted preload="auto"></video>', encoding="utf-8")
+    browser.cdp("Page.navigate", url=page.as_uri())
+    browser.wait("location.protocol === 'file:' && !!document.querySelector('video')")
+    browser.js("window.v=document.querySelector('video'); v.src=" + json.dumps(movie.as_uri()))
+    browser.wait("v.readyState >= 2 || !!v.error")
+    if browser.js("!!v.error"):
+        raise RuntimeError(browser.js("v.error.message"))
+    positions = [frames - 1, 0, *random.Random(405).sample(range(1, frames - 1), min(22, frames - 2))]
+    browser.js("""window.seekFrame = (index, fps) => new Promise((resolve, reject) => {
+      const start = performance.now();
+      let ready, shown;
+      const timer = setTimeout(() => reject(Error('Missing seek or display at frame ' + index)), 8000);
+      function complete() {
+        if (ready == null || shown == null) return;
+        clearTimeout(timer);
+        resolve([ready, shown]);
+      }
+      function display(_, frame) {
+        if (Math.round(frame.mediaTime * fps) !== index) return v.requestVideoFrameCallback(display);
+        shown = performance.now() - start;
+        complete();
+      }
+      v.onseeked = () => { ready = performance.now() - start; complete(); };
+      v.requestVideoFrameCallback(display);
+      v.currentTime = (index + .2) / fps;
+    })""")
+    values = [browser.js(f"seekFrame({index},{fps})", wait=True) for index in positions]
+    ready, shown = zip(*values)
+    return {"seeks": len(values), "seekMedianMs": round(statistics.median(ready), 2),
+            "seekMaxMs": round(max(ready), 2), "displayMedianMs": round(statistics.median(shown), 2),
+            "displayMaxMs": round(max(shown), 2)}
 
 
 @contextlib.contextmanager
@@ -156,7 +222,8 @@ def controls_server(spec, port):
     from motionforge.studio.server import create_app
 
     app = create_app(spec, tasks=spec.parents[2])
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error",
+                                         ws="websockets-sansio", ws_per_message_deflate=False))
     def serve():
         # On Windows, a browser switching pages can reset the Proactor transport during shutdown.
         with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop if os.name == "nt" else None) as runner:
@@ -189,7 +256,8 @@ def check_workspace_header(browser, width):
                 buttons[i].contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)) &&
                 rects.slice(i+1).every(t=>t.left>=r.right-.5 || t.right<=r.left+.5 ||
                     t.top>=r.bottom-.5 || t.bottom<=r.top+.5));
-    })()"""), width
+    })()"""), (width, browser.js("""[...document.querySelectorAll('.toolbar button')].filter(b=>b.offsetWidth)
+       .map(b=>[b.id||b.getAttribute('aria-label'),b.offsetLeft,b.offsetTop,b.offsetWidth,b.offsetHeight])"""))
 
 
 def check_creation(browser, url, resize):
@@ -426,10 +494,42 @@ def check_controls(browser, url):
     return dict(cutWidths=widths, audioContrast=contrast, storyWidths=story_widths, browserErrors=browser.errors)
 
 
+def check_versions(browser, spec):
+    """Exercise version search and switch at the same playhead on a disposable project."""
+    from motionforge.versions import create_version
+
+    for name in ("交付 01", "交付 02", "配音调整", "竖版", "音乐调整"):
+        create_version(spec, name)
+    frame = browser.js("Number(document.querySelector('#preview').dataset.frame)")
+    browser.click(browser.point("#versions-link"))
+    browser.wait("document.querySelectorAll('#version-list .version-open').length === 6")
+    browser.js("""(() => {
+        const order = document.querySelector("#version-sort");
+        order.value = 'recent'; order.dispatchEvent(new Event("change"));
+    })()""")
+    assert browser.js("""Array.from(document.querySelectorAll('#version-list time'), t=>t.dateTime)
+        .every((t,i,all)=> !i || t <= all[i-1])""")
+    browser.click(browser.point("#version-filter"))
+    browser.cdp("Input.insertText", text="交付 02")
+    browser.wait("document.querySelectorAll('#version-list .version-open').length===1")
+    assert browser.js("document.querySelector('#version-list .version-open').title.startsWith('交付 02')")
+    browser.cdp("Input.dispatchKeyEvent", type="keyDown", key="Enter", code="Enter", windowsVirtualKeyCode=13)
+    browser.cdp("Input.dispatchKeyEvent", type="keyUp", key="Enter", code="Enter", windowsVirtualKeyCode=13)
+    browser.wait("document.querySelector('#current-version')?.textContent === '交付 02' && "
+                 f"Number(document.querySelector('#preview')?.dataset.frame) === {frame}")
+    assert browser.js("new URLSearchParams(location.search).get('project').endsWith('/versions/交付 02')")
+
+
 def edit_project(browser, spec, url, *, full):
     browser.cdp("Runtime.enable")
     browser.cdp("Page.enable")
-    browser.cdp("Emulation.setDeviceMetricsOverride", width=1440, height=940, deviceScaleFactor=1, mobile=False)
+    # A high-DPI preview requests the complete 1920px canvas. Explicitly select
+    # Skia for the pixel and RAM checks regardless of the default GPU preference.
+    browser.cdp("Emulation.setDeviceMetricsOverride", width=1440, height=940, deviceScaleFactor=3, mobile=False)
+    browser.cdp("Page.addScriptToEvaluateOnNewDocument", source="""
+        localStorage.setItem('motionforge.previewEngine','skia');
+        localStorage.setItem('motionforge.previewQuality','sharp');
+    """)
     browser.cdp("Page.navigate", url=url)
     browser.wait("document.querySelector('#preview')?.dataset.scale === '1'")
     doc = read_spec(spec)
@@ -501,8 +601,13 @@ def edit_project(browser, spec, url, *, full):
     changed["meta"]["title"] += " · 热重载"
     started = time.perf_counter()
     atomic_json(spec, changed)
-    browser.wait("document.querySelector('#project-name').textContent.endsWith('热重载') && document.querySelector('#preview').dataset.revision==='6'")
+    browser.wait("document.title.includes('热重载') && document.querySelector('#preview').dataset.revision==='6'")
     reload_ms = round((time.perf_counter() - started) * 1000, 2)
+    browser.js("""(() => {
+        const menu = document.querySelector('#preview-quality');
+        menu.value = 'quarter';
+        menu.dispatchEvent(new Event('change', {bubbles:true}));
+    })()""")
     browser.click(browser.point("#play"))
     browser.wait("document.querySelector('#ram-status').textContent === 'RAM 预览播放中'", 25)
     browser.wait(f"Number(document.querySelector('#preview').dataset.frame) > {ts + .15}"
@@ -517,12 +622,17 @@ def edit_project(browser, spec, url, *, full):
                  " && document.querySelector('#preview').dataset.scale === '0.5'"
                  " && document.querySelector('.ram-cache-range')?.getBoundingClientRect().width > 0", 10)
     browser.click(browser.point("#play"))
-    browser.wait("document.querySelector('#preview').dataset.scale === '1'")
+    browser.wait("document.querySelector('#play').dataset.icon === 'play' && document.querySelector('#preview').dataset.scale === '0.5'")
     assert browser.js("Boolean(document.querySelector('.ram-cache-range'))")
     changed["meta"]["title"] += " · 清缓存"
     atomic_json(spec, changed)
     browser.wait("document.querySelector('#preview').dataset.revision === '7'")
     assert browser.js("!document.querySelector('.ram-cache-range')")
+    check_versions(browser, spec)
+    report["versionSwitch"] = True
+    exports = browser_exports(browser)
+    report["localPlayer"] = local_player(browser, Path(exports["mp4"]))
+    report["exports"] = {k: v for k, v in exports.items() if k not in {"mp4", "ae"}}
     report.update(pixelExact=same, externalReloadMs=reload_ms, rareGlyphFallback=True, undoRedo=True,
                   ramPlayback=True, previewQualityAndCacheBar=True, ws=ws_metrics(url, doc["meta"]["duration"]),
                   browserErrors=browser.errors)
@@ -551,7 +661,7 @@ def main():
     engine = next(path for path in candidates if path.is_file())
     with tempfile.TemporaryDirectory(dir=cache, prefix="studio-", ignore_cleanup_errors=True) as td:
         directory = Path(td)
-        spec = args.project.resolve(strict=True) if args.handoff else directory / "project/spec.json"
+        spec = args.project.resolve(strict=True) if args.handoff else directory / "tasks/acceptance/project/spec.json"
         if args.controls:
             from PIL import Image
             from motionforge.studio.cut_edits import compile_edits
@@ -580,13 +690,9 @@ def main():
             port = sock.getsockname()[1]
         url = f"http://127.0.0.1:{port}"
         with (directory / "studio.log").open("w+", encoding="utf-8", errors="replace") as log, contextlib.ExitStack() as stack:
-            if args.controls:
-                stack.enter_context(controls_server(spec, port))
-            else:
-                studio = subprocess.Popen([sys.executable, "-m", "motionforge", "studio", str(spec), "--port", str(port)],
-                                          cwd=BASE, stdout=log, stderr=log, encoding="utf-8")
-                stack.callback(studio.wait, 10)
-                stack.callback(studio.terminate)
+            # Use an ephemeral app on a separate port. The Studio CLI is a
+            # user-facing process and intentionally requires a visible terminal.
+            stack.enter_context(controls_server(spec, port))
             profile = directory / "edge"
             edge_options = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "encoding": "utf-8"}
             if os.name == "nt":
@@ -611,7 +717,9 @@ def main():
                     finally:
                         with contextlib.suppress(ConnectionClosed):
                             browser.cdp("Browser.close")
-                    edge.wait(timeout=10)
+                # Disconnect DevTools before waiting for Chromium to release
+                # its private test profile. The stack owns only this child.
+                edge.wait(timeout=30)
             except (TimeoutError, RuntimeError, AssertionError) as error:
                 log.seek(0)
                 raise RuntimeError(f"{error}\n{log.read()[-4500:]}") from error

@@ -34,7 +34,6 @@ import hashlib
 import json
 import os
 import shutil
-import subprocess
 import sys
 
 from fontTools import subset
@@ -269,7 +268,6 @@ def embed_full(src_path, want, dst_path, flavor=None):
     单 face 文件且不转格式时直接 copy（最快）；ttc 或要求 woff2 时导出目标 face。
     返回结构与 subset_once 一致，上层可无差别使用。
     """
-    import shutil
     import time
     t0 = time.time()
     face = pick_face(src_path, want)

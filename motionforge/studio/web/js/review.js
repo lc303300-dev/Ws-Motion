@@ -1,10 +1,10 @@
 import {action as styleAction} from "./actions.js";
 import { confirmDelete } from "./confirm.js";
-import { composeSize } from "./compose-size.js?v=1";
-import { valueAt } from "./timeline_eval.js?v=2";
-import { reviewStrip } from "./review-strip.js?v=3";
-import { chatImport } from "./review-chat.js?v=11";
-import { awaitingReply, chatView, inFlight, messageCount, noteSummary, renderRounds, sentKeys } from "./review-rounds.js?v=15";
+import { composeSize } from "./compose-size.js";
+import { valueAt } from "./timeline_eval.js";
+import { reviewStrip } from "./review-strip.js";
+import { chatImport } from "./review-chat.js";
+import { awaitingReply, chatView, inFlight, messageCount, noteSummary, renderRounds, sentKeys } from "./review-rounds.js";
 
 const $ = id => document.getElementById(id);
 const wantsReview = () => new URLSearchParams(location.search).get("review") === "1";
@@ -333,9 +333,10 @@ export function reviewMode(player) {
       sheet = data;
       const receipt = sheet.rounds?.find(r => r.id === submitted);
       if (receipt && !inFlight(receipt)) {
-        if (receipt.state !== "queued") submitted = null;
+        if (receipt.state !== "queued" && !receipt.deliveryUncertain) submitted = null;
         if (receipt.state === "received") tell("Agent 已回复，请打开轮次核对清单。", true);
         else if (receipt.state === "queued") tell(receipt.acknowledged ? "Agent 已收到 ✓" : "已入队，等待 Agent 回执。", true);
+        else if (receipt.deliveryUncertain) tell("等待确认是否入队，请勿重复发送。");
         else tell("未送达，意见已保留。可查看轮次详情后重试。");
       }
       render();
@@ -509,12 +510,16 @@ export function reviewMode(player) {
     if (chat.open) return;
     const ids = selected().map(n => n.id);
     if (!ids.length || !active || busy || sheet.projectId !== project().projectId) return;
+    const versions = new Map(selected().map(n => [n.id, n.updatedAt]));
+    const retryUnconfirmed = sheet.rounds.some(r => r.deliveryUncertain &&
+      r.notes.some(n => versions.get(n.id) === n.updatedAt));
+    if (retryUnconfirmed && !window.confirm("上次提交的部分意见可能已入队。已核对接收对话并确认需要重发吗？")) return;
     busy = true;
     ++generation;
     controls();
     tell(sheet.destination ? "正在发送到绑定对话…" : "正在提交给本机只读 Agent…");
     try {
-      const result = await player.api("review/send", { ids, revision: sheet.revision,
+      const result = await player.api("review/send", { ids, revision: sheet.revision, ...(retryUnconfirmed && {retryUnconfirmed}),
         fingerprint: sheet.fingerprint, destination: sheet.destination || "" }, sheet.projectId);
       submitted = result.id;
       if (active) {
@@ -665,6 +670,7 @@ export function reviewMode(player) {
 
   return {
     get active() { return active; },
+    refresh,
     position,
     hydrate(initial) {
       if (initial && wantsReview()) toggle(true, false, true);

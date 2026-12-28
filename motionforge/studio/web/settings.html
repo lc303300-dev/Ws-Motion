@@ -4,12 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>设置 · MotionForge</title>
-  <link rel="stylesheet" href="/static/style.css?v=2">
-  <link rel="stylesheet" href="/static/settings.css?v=10">
-  <link rel="stylesheet" href="/static/navigation.css?v=5">
-  <link rel="stylesheet" href="/static/actions.css?v=1">
-  <script type="module" src="/static/js/navigation.js?v=5"></script>
-  <script type="module" src="/static/js/settings.js?v=15"></script>
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/settings.css">
+  <link rel="stylesheet" href="/static/navigation.css">
+  <link rel="stylesheet" href="/static/actions.css">
+  <script type="module" src="/static/js/navigation.js"></script>
+  <script type="module" src="/static/js/settings.js"></script>
 </head>
 <body>
   <header class="toolbar">
@@ -25,6 +25,12 @@
         <button id="check-apps" type="button" data-icon="sync">重新检测</button>
       </div>
       <p class="minor">开启后允许 Agent 调用。关闭后阻止新调用，已运行的应用和任务会保留。</p>
+      <div class="provider-row" id="codex" role="group" aria-labelledby="codex-label">
+        <div><strong id="codex-label">Codex CLI · 批量生图</strong><span id="codex-detail" class="minor"></span></div>
+        <button class="app-switch" type="button" role="switch" aria-label="允许 Codex CLI 批量生图"
+                aria-describedby="codex-detail" aria-checked="false" disabled></button>
+        <b aria-live="polite">等待检测</b>
+      </div>
       <div class="provider-row" id="blender" role="group">
         <div><strong>Blender</strong><span class="minor"></span></div>
         <button class="app-switch" type="button" role="switch" aria-label="允许 Agent 调用 Blender" aria-checked="false" disabled></button>

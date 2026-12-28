@@ -13,6 +13,8 @@ import av
 import moderngl as gl
 import numpy as np
 
+from motionforge.io import replace_file
+from motionforge.core.encoding import mp4_options, sdr_yuv
 from motionforge.export import dlss5
 
 SCREEN = """#version 430
@@ -208,9 +210,9 @@ def _encode(a, stage, tmp: Path, output: Path):
                if a.codec == 'h264_nvenc' else ['-preset', 'fast', '-crf', '15'])
     cmd = ['ffmpeg', '-nostdin', '-v', 'error', '-f', 'rawvideo', '-pix_fmt', 'rgb24',
            '-s', f'{a.width}x{a.height}', '-r', str(a.fps), '-i', 'pipe:0', '-an',
-           '-vf', 'scale=out_color_matrix=bt709:out_range=tv,format=yuv420p',
+           '-vf', sdr_yuv("yuv420p"),
            '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
-           '-c:v', a.codec, *options, '-g', str(a.fps), '-movflags', '+faststart', str(tmp)]
+           '-c:v', a.codec, *options, *mp4_options(a.fps), str(tmp)]
     start = time.monotonic()
     enabled = getattr(a, "dlss5", None)
     plan = dict(width=a.width, height=a.height, frames=count,
@@ -235,7 +237,7 @@ def _encode(a, stage, tmp: Path, output: Path):
                     or stream.average_rate != a.fps or next(video.decode(video=0), None) is None):
                 raise RuntimeError("Invalid encoded plate")
         if a.replace:
-            os.replace(tmp, output)
+            replace_file(tmp, output)
         else:
             os.link(tmp, output)
     finally:

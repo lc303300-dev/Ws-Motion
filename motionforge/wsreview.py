@@ -14,16 +14,15 @@ from urllib.parse import quote
 from PIL import Image, ImageOps
 from pydantic import BaseModel, ConfigDict
 from motionforge.io import atomic_json
+from motionforge.review_cli import ACTIONS, TEMPLATES
 from motionforge.studio.review import writer_lock
 
 ROOT = Path(__file__).resolve().parents[1]
 STORE = ROOT / "tasks/_reviews"
 WEB = ROOT / "motionforge/studio/web"
 BASE = "http://127.0.0.1:8786"
-TEMPLATES = ("image-selection", "image-compare", "storyboard", "video-selection", "proposal", "film")
 IMAGES = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif"}
 VIDEOS = {".mp4", ".webm", ".mov", ".m4v"}
-ACTIONS = ("create", "update", "status", "results")
 
 
 class Item(BaseModel):
@@ -351,30 +350,6 @@ def tool_specs():
         yield dict(name="wsmotion_review_" + action, description=description,
                    inputSchema=dict(type="object", properties=props, additionalProperties=False,
                                     required=["board"] if action == "update" else []))
-
-
-def add_command(commands):
-    cmd = commands.add_parser("review", help="WsReview local review boards")
-    cmd.add_argument("action", choices=ACTIONS)
-    cmd.add_argument("board", nargs="?")
-    cmd.add_argument("--template", choices=TEMPLATES)
-    cmd.add_argument("--source")
-    cmd.add_argument("--project")
-    cmd.add_argument("--title")
-    cmd.add_argument("--group-by", dest="groupBy", choices=["none", "shot", "folder"])
-    cmd.add_argument("--selection", choices=["single", "multiple"])
-    cmd.add_argument("--compare", action="store_true", default=None)
-    cmd.add_argument("--config", type=Path, help="UTF-8 JSON request")
-    cmd.set_defaults(handler=run)
-
-
-def run(args):
-    from motionforge.__main__ import report
-    options = read(args.config) if args.config else {}
-    for key in ("board", "source", "project", "title", "template", "groupBy", "selection", "compare"):
-        if getattr(args, key) is not None:
-            options[key] = getattr(args, key)
-    report(execute(args.action, **options))
 
 
 if __name__ == "__main__":

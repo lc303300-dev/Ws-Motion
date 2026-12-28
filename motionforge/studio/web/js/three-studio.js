@@ -1,6 +1,7 @@
+import { frameCount } from "./media-time.js";
 import {sample,header} from "./three-sync.js";
 import * as T from "three";
-import { api, projectId } from "./ws.js?v=7";
+import { api, projectId } from "./ws.js";
 import { Stage, poseAt } from "./three-render.js";
 
 const $ = id => document.getElementById(id);
@@ -29,7 +30,7 @@ let doc, stage, scene, id, index=0, fps, width, height, frame=0, dirty=false, bu
 let playStart=null, socket=null, drag=null, queued=false, settle;
 const current = () => scene.objects[index];
 const seconds = () => frame/fps;
-const count = () => Math.max(1,Math.ceil(scene.duration*fps-1e-9));
+const count = () => Math.max(1,frameCount(scene.duration, fps));
 const channel = () => $("channel").value==="camera" ? scene.camera : current();
 const localKey = (obj=channel()) => obj?.keys.find(k => Math.round(k.t*fps)===frame);
 const uuid = () => crypto.randomUUID();

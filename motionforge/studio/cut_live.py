@@ -12,7 +12,6 @@ import av
 import cv2
 import numpy as np
 import skia
-from PIL import Image
 
 from motionforge.core import cut_color
 from motionforge.core.animation import source_time
@@ -136,9 +135,7 @@ def source(project, root, layer, edge):
 def prepare(clip, layer, t, cube):
     raw = clip.at(source_time(layer,t,clip.duration,clip.rate))
     pixels = raw.toarray(colorType=skia.kRGBA_8888_ColorType)
-    if cube:
-        pixels = np.asarray(Image.fromarray(pixels).filter(cube[1]))
-    return raw,pixels
+    return raw,cut_color.grade_pixels(pixels, cube)
 
 
 def plate(pixels):

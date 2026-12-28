@@ -9,17 +9,19 @@ from pathlib import Path
 import skia
 from PIL import Image
 
-from motionforge.core.animation import animation_end, curves, needs_sampling, sample_content, source_time, tracks
+from motionforge.core.animation import animation_end, needs_sampling, sample_content, source_time, tracks
+from motionforge.core.render_plan import blended_comps, static_layer_count
 from motionforge.core.font_registry import FontRegistry
 from motionforge.core.media_video import VideoClip, probe_video_size
 from motionforge.core import cut_color
 from motionforge.core.paths import skia_path
 from motionforge.core.text_shaper import TextShaper, blob_for, ink_bounds
-from motionforge.core.timeline import evaluate
-from motionforge.renderer.blend import blend_canvas
+from motionforge.core.timeline import Timeline, evaluate
+from motionforge.renderer.blend import at_base_layer, blend_canvas
 from motionforge.renderer.fx import color, image_filter, overlay, sample_effect
 from motionforge.renderer.hit_test import hit_box
 from motionforge.renderer.layer_drawers import SAMPLING, draw_media, draw_shape, draw_text
+from motionforge.core.raster_cache import RasterCache
 from motionforge.schema.project import Project, resolve_asset
 
 
@@ -46,7 +48,7 @@ def saved(canvas):
 
 class Renderer:
     def __init__(self, project: Project, root: Path, *, proxy_paths=None, preview=False, playback_edge=None,
-                 shared_images=None):
+                 shared_images=None, streaming=False):
         self.project = project
         self.root = root
         self.registry = FontRegistry(project, root)
@@ -57,29 +59,32 @@ class Renderer:
         self.playback_edge = playback_edge
         self.shared_images = shared_images
         self.videos = OrderedDict()
+        # Camera decoders can pin hundreds of MiB each. Forward-only workers
+        # release a shot after the cut. Seeking retains one neighboring shot.
+        self.idle_video_limit = 0 if streaming else (1 if preview else 6)
+        self.grade_lookup = cut_color.StreamLookup() if streaming else None
         self.enhanced = {}
         self._enhanced_still = (None, None)
         self.monitor_stills = {}
-        self._refresh_lut_targets()
+        self._reset_timeline()
         self.source_video_sizes = {}
         self.images = OrderedDict()
         self.image_bytes = 0
         self.image_clips = {}
         self.active_images = set()
         self.active_clips = set()
-        self.scaled_images = OrderedDict()
+        self.scaled_images = RasterCache(128 * 1024**2)
         self._current_target_edge = None
-        self.filtered_images = {}
+        self.filtered_images = RasterCache(128 * 1024**2)
+        self.solid_tiles = RasterCache(40 * 1024**2)
         self.effect_keys = {}
         self.filters = {}
-        self.sample_ids = {id(l) for c in project.compositions.values() for l in c.layers if needs_sampling(l)}
         self.buffers = {}
         self.static_prefix = {}
-        self.playback_plates = OrderedDict()
+        self.playback_plates = RasterCache(64 * 1024**2, max_items=12)
         self.tail_start = self._still_tail()
         self.tail_frames = {}
         self.last_bgra_key = None
-        self.last_bgra_bytes = None
 
     def __enter__(self):
         return self
@@ -91,11 +96,45 @@ class Renderer:
         for clip in self.videos.values():
             clip.close()
         self.videos.clear()
+        self.grade_lookup = None
+
+    def _retire_videos(self):
+        limit = len(self.active_clips) + self.idle_video_limit
+        if len(self.videos) > limit:
+            for key in tuple(self.videos):
+                if key not in self.active_clips:
+                    self.videos.pop(key).close()
+                    if len(self.videos) <= limit:
+                        break
 
     def _refresh_lut_targets(self):
         has_lut = any(a.kind == "lut" and a.enabled and a.amount for a in self.project.adjustments)
         self.still_lut = has_lut and cut_color.still_lane(self.project)
         self.lut_cards = cut_color.solid_cards(self.project) if has_lut else set()
+
+    def _reset_timeline(self):
+        self.timelines = {}
+        comp = self.project.compositions["main"]
+        self.has_video = any(l.enabled and l.type == "video" for l in comp.layers)
+        self.direct_frames = self.has_video and static_layer_count(comp) == 0
+        self.blended = blended_comps(self.project)
+        self.normal_blends = "main" not in self.blended
+        self.sample_ids = {id(l) for c in self.project.compositions.values() for l in c.layers if needs_sampling(l)}
+        self._refresh_lut_targets()
+
+    def _states(self, cid, comp, t):
+        if comp is not self.project.compositions[cid]:
+            return evaluate(comp, t)  # temporary static-prefix composition
+        if cid not in self.timelines:
+            self.timelines[cid] = Timeline(comp)
+        return self.timelines[cid].at(t)
+
+    def _bottom(self, comp, t):
+        if not self.has_video:
+            return None
+        for state in self._states("main", comp, t):
+            if state.layer.type != "null":
+                return state
 
     def replace_project(self, project):
         if self.project is project:
@@ -119,20 +158,18 @@ class Renderer:
             self.buffers.clear()
         fonts_changed = self.project.fonts != project.fonts
         self.project = project
-        self._refresh_lut_targets()
+        self._reset_timeline()
         if fonts_changed:
             self.registry = FontRegistry(project, self.root)
             self.shaper = TextShaper(self.registry)
         self.filters.clear()
         self.effect_keys.clear()
-        self.sample_ids = {id(l) for c in project.compositions.values() for l in c.layers if needs_sampling(l)}
         self.shaper.layouts.clear()
         self.static_prefix.clear()
         self.playback_plates.clear()
         self.tail_start = self._still_tail()
         self.tail_frames.clear()
         self.last_bgra_key = None
-        self.last_bgra_bytes = None
 
     def size(self, scale=1.0):
         size = self.project.meta.renderCanvas
@@ -179,7 +216,7 @@ class Renderer:
             key = composition, width, height
             prefix, plated, prefix_boxes = self.static_prefix.get(key, (None, None, None))
             if prefix is None:
-                prefix = self._static_layers(comp)
+                prefix = static_layer_count(comp)
                 if prefix:
                     prefix_boxes = []
                     canvas.clear(clear)
@@ -206,6 +243,7 @@ class Renderer:
         if not skip and not (composition == "main" and self._video_covers(comp, t, width, height)):
             canvas.clear(clear)
         if skip == len(comp.layers):
+            self._retire_videos()
             return surface, boxes
         prev_edge = self._current_target_edge
         self._current_target_edge = max(width, height)
@@ -221,18 +259,7 @@ class Renderer:
             return surface, boxes
         finally:
             self._current_target_edge = prev_edge
-
-    @staticmethod
-    def _static_layers(comp):
-        parents = set()
-        for index, layer in enumerate(comp.layers):
-            if (layer.blend == "dancing-dissolve" or layer.type in {"video", "precomp"}
-                    or layer.textAnimator or next(curves(layer), None) is not None
-                    or layer.start != 0 or (layer.out or comp.duration) < comp.duration
-                    or layer.parent is not None and layer.parent not in parents):
-                return index
-            parents.add(layer.id)
-        return len(comp.layers)
+            self._retire_videos()
 
     def rgba(self, t, *, alpha=False, scale=1.0):
         return self._pixels(t, alpha, scale, None)
@@ -244,18 +271,21 @@ class Renderer:
             raise ValueError("Expected one tightly packed BGRA frame")
         # A full-rate video changes on virtually every output frame. Render it
         # straight into the pipe slot rather than caching and reading it back.
-        # A video at the bottom also guarantees no static-prefix snapshot can
-        # outlive the borrowed slot. Alpha output still needs unpremultiplication
-        # unless the caller explicitly requests premultiplied pixels (e.g. FFmpeg).
+        # Never create a static-prefix snapshot from a borrowed slot. For
+        # transparent movies FFmpeg handles unpremultiplication at the pipe.
         comp = self.project.compositions["main"]
-        first = comp.layers[0] if comp.layers else None
-        if (not alpha and first and first.type == "video" and first.enabled
-                and first.start <= t < (first.out or comp.duration) and first.playbackRate == 1
-                and not first.timeRemap and (self.project.assets[first.assetId].fps or 0) >= self.project.meta.fps):
-            info = skia.ImageInfo.Make(width, height, BGRA, skia.kOpaque_AlphaType)
+        direct = premul if alpha else self.direct_frames
+        bottom = self._bottom(comp, t) if direct else None
+        first = bottom.layer if bottom is not None else None
+        rate = 0
+        if (first and first.type == "video" and first.playbackRate == 1 and not first.timeRemap
+                and first.id not in self.monitor_stills and first.id not in self.enhanced):
+            rate = self.project.assets[first.assetId].fps or self.clip(first, ("main", first.id)).rate
+        if rate >= self.project.meta.fps:
+            info = skia.ImageInfo.Make(width, height, BGRA, PREMUL if alpha else skia.kOpaque_AlphaType)
             surface = skia.Surface.MakeRasterDirect(info, destination, width * 4)
             if surface is not None:
-                self._draw_frame(surface, t, False, False, "main")
+                self._draw_frame(surface, t, alpha, False, "main")
                 return
         self._pixels(t, alpha, 1.0, destination, premul=premul)
 
@@ -268,7 +298,7 @@ class Renderer:
         key = scale, alpha, want_premul, destination is None
         if tail and key in self.tail_frames:
             if destination is not None:
-                destination[:] = self.tail_frames[key]
+                memoryview(destination)[:] = self.tail_frames[key]
                 return
             return self.tail_frames[key]
         if tail:
@@ -280,12 +310,12 @@ class Renderer:
         # A lower-rate plate can span several output frames. Only skip drawing
         # when all visible layers and actual decoded source frames agree.
         signature = self.frame_key(t) if destination is not None and not tail else None
-        cache_key = (alpha, want_premul, signature)
-        if signature is not None and self.last_bgra_key == cache_key and self.last_bgra_bytes is not None:
-            destination[:] = self.last_bgra_bytes
-            return
+        cache_key = (scale, alpha, want_premul, signature)
         surface, _, output_info = self.surface(scale, alpha, want_premul)
-        self._draw_frame(surface, t, alpha, False, "main")
+        # The raster is already owned by this renderer. Re-read it on a hold
+        # instead of allocating another full copy on every advancing frame.
+        if signature is None or self.last_bgra_key != cache_key:
+            self._draw_frame(surface, t, alpha, False, "main")
         width, height = surface.width(), surface.height()
         row_bytes = width * 4
         buffer = bytearray(row_bytes * height) if destination is None else destination
@@ -294,7 +324,6 @@ class Renderer:
         if destination is not None:
             if signature is not None:
                 self.last_bgra_key = cache_key
-                self.last_bgra_bytes = bytes(buffer)
             if tail:
                 self.tail_frames[key] = bytes(buffer)
             return
@@ -306,15 +335,14 @@ class Renderer:
     @staticmethod
     def _bgra_to_rgba(buffer):
         """Return RGBA bytes with the alpha channel unchanged."""
+        import cv2
         import numpy as np
 
-        array = np.frombuffer(buffer, dtype=np.uint8).reshape(-1, 4)
-        out = np.empty_like(array)
-        out[:, 0] = array[:, 2]
-        out[:, 1] = array[:, 1]
-        out[:, 2] = array[:, 0]
-        out[:, 3] = array[:, 3]
-        return bytearray(out.tobytes())
+        result = bytearray(len(buffer))
+        source = np.frombuffer(buffer, np.uint8).reshape(1, -1, 4)
+        dest = np.frombuffer(result, np.uint8).reshape(source.shape)
+        cv2.cvtColor(source, cv2.COLOR_BGRA2RGBA, dst=dest)
+        return result
 
     def _still_tail(self):
         """Verification windows must never change the rendered frames."""
@@ -337,16 +365,17 @@ class Renderer:
         """Skip a full-frame clear only if the first draw overwrites every pixel."""
         if not comp.layers or width * comp.height != height * comp.width:
             return False
-        layer = comp.layers[0]
+        state = self._bottom(comp, t)
+        if state is None:
+            return False
+        layer = state.layer
         if (layer.type != "video" or layer.blend != "normal" or layer.masks or layer.effects
                 or layer.fit == "native" or (layer.width or comp.width) != comp.width
-                or (layer.height or comp.height) != comp.height or not layer.enabled
-                or not layer.start <= t < (layer.out or comp.duration)):
+                or (layer.height or comp.height) != comp.height):
             return False
-        state = next(evaluate(comp, t))
         if state.opacity != 1 or state.matrix != (1, 0, 0, 1, 0, 0):
             return False
-        if layer.id in self.monitor_stills:
+        if layer.id in self.monitor_stills or layer.id in self.enhanced:
             return False
         clip = self.clip(layer, ("main", layer.id))
         image = clip.at(source_time(layer, t, clip.duration, clip.rate))
@@ -354,7 +383,7 @@ class Renderer:
 
     def opaque_plate_covers(self, t, scale):
         comp = self.project.compositions["main"]
-        if any(layer.blend != "normal" for layer in comp.layers):
+        if not self.normal_blends:
             return False
         return self._video_covers(comp, t, *self.size(scale))
 
@@ -416,12 +445,11 @@ class Renderer:
             key = (asset_id, cap)
             if shared is not None:
                 with shared["lock"]:
-                    if shared["assets"] == self.project.assets and key in shared["scaled"]:
-                        shared["scaled"].move_to_end(key)
-                        return shared["scaled"][key]
-            elif key in self.scaled_images:
-                self.scaled_images.move_to_end(key)
-                return self.scaled_images[key]
+                    cached = shared["scaled"].get(key) if shared["assets"] == self.project.assets else None
+            else:
+                cached = self.scaled_images.get(key)
+            if cached is not None:
+                return cached
         full = self.image(asset_id)
         original = (full.width(), full.height())
         if self.preview and target_edge:
@@ -438,18 +466,16 @@ class Renderer:
                 if shared is not None:
                     with shared["lock"]:
                         if shared["assets"] == self.project.assets:
-                            shared["scaled"][key] = result
-                            shared["scaled"].move_to_end(key)
-                            if len(shared["scaled"]) > 256:
-                                shared["scaled"].popitem(last=False)
+                            shared["scaled"].put(key, *result)
                 else:
-                    self.scaled_images[key] = result
-                    if len(self.scaled_images) > 256:
-                        self.scaled_images.popitem(last=False)
+                    self.scaled_images.put(key, *result)
                 return result
         return full, original
 
     def clip(self, layer, layer_path, prepared=None):
+        # A patch can replace a layer's asset without changing its stable ID
+        # or the asset table. Decoders must follow the new source.
+        layer_path = layer_path, layer.assetId, prepared
         self.active_clips.add(layer_path)
         if layer_path not in self.videos:
             asset = self.project.assets[layer.assetId]
@@ -457,9 +483,8 @@ class Renderer:
             is_proxy = layer.assetId in self.proxy_paths
             cache_size = 0 if self.playback else (120 if is_proxy else (8 if self.preview else 0))
             self.videos[layer_path] = VideoClip(source, random_access=is_proxy or self.playback, cache_size=cache_size,
-                                                max_edge=self.playback_edge,
-                                                interactive=self.preview and not is_proxy and (
-                                                    not self.playback or self.playback_edge >= 1440))
+                                                max_edge=self.playback_edge, cpu_raster=True,
+                                                interactive=self.preview and not is_proxy)
         else:
             self.videos.move_to_end(layer_path)
         while len(self.videos) > 6 and next(iter(self.videos)) not in self.active_clips:
@@ -495,7 +520,7 @@ class Renderer:
             return None
         self.active_clips.clear()
         key = []
-        for state in evaluate(self.project.compositions["main"], t):
+        for state in self._states("main", self.project.compositions["main"], t):
             layer = state.layer
             if layer.type == "null" or state.opacity <= 0 and not layer.blend.startswith("stencil-"):
                 continue
@@ -512,7 +537,7 @@ class Renderer:
 
     def _playback_composition(self, canvas, cid, comp, t, width, height):
         # Bake adjacent settled image layers into a transparent preview-sized plate.
-        states = (state for state in evaluate(comp, t) if state.layer.type != "null"
+        states = (state for state in self._states(cid, comp, t) if state.layer.type != "null"
                   and (state.opacity > 0 or state.layer.blend.startswith("stencil-")))
         for settled, group in groupby(states, key=lambda state: self._settled_image(state.layer, t)):
             layers = list(group)
@@ -527,18 +552,14 @@ class Renderer:
                 target.clear(skia.ColorTRANSPARENT)
                 target.setMatrix(canvas.getTotalMatrix())
                 self._composition(target, cid, comp, t, None, (cid,), states=layers)
-                image = self.playback_plates[key] = plate.makeImageSnapshot()
-                if len(self.playback_plates) > 12:
-                    self.playback_plates.popitem(last=False)
-            else:
-                self.playback_plates.move_to_end(key)
+                image = self.playback_plates.put(key, plate.makeImageSnapshot())
             with saved(canvas):
                 canvas.resetMatrix()
                 canvas.drawImage(image, 0, 0)
 
     def _composition(self, target, cid, comp, t, boxes, instance, *, skip=0, states=None):
         skipped = {layer.id for layer in comp.layers[:skip]}
-        for state in evaluate(comp, t) if states is None else states:
+        for state in self._states(cid, comp, t) if states is None else states:
             layer = state.layer
             if layer.type == "null" or layer.id in skipped:
                 continue
@@ -578,6 +599,12 @@ class Renderer:
                         media_paint = skia.Paint(Alphaf=state.opacity) if state.opacity < 0.999999 else None
                         content(target, media_paint)
                 continue
+            if (layer.type == "video" and layer.blend == "screen" and not layer.masks
+                    and image_effect is None and not has_fill):
+                with saved(target):
+                    target.concat(matrix_to_skia(state.matrix))
+                    if content(target, screen=state.opacity):
+                        continue
             with blend_canvas(target, layer.blend, int(t * self.project.meta.fps)) as canvas:
                 canvas.concat(matrix_to_skia(state.matrix))
                 if layer.type == "image" and layer.blend == "normal" and not layer.effects and not layer.masks:
@@ -670,7 +697,8 @@ class Renderer:
                     filt_scale = step
                     break
         key = (layer.assetId, bounds, layer.fit, eff_sig, filt_scale)
-        if key not in self.filtered_images:
+        cached = self.filtered_images.get(key)
+        if cached is None:
             margin = 2 + math.ceil(sum(2 * (effect.radius if effect.radius is not None else effect.blur)
                                        + abs(effect.distance) for effect in layer.effects))
             l, t, r, b = bounds
@@ -691,8 +719,33 @@ class Renderer:
             for effect in layer.effects:
                 overlay(canvas, effect)
             canvas.restore()
-            self.filtered_images[key] = surface.makeImageSnapshot(), left, top, right, bottom
-        return self.filtered_images[key]
+            cached = self.filtered_images.put(key, surface.makeImageSnapshot(), left, top, right, bottom)
+        return cached
+
+    def _solid(self, canvas, width, height, argb):
+        """Use Skia's native image blitter for axis-aligned translucent fills."""
+        rect = skia.Rect.MakeWH(width, height)
+        if 0 < skia.ColorGetA(argb) < 255:
+            matrix = canvas.getTotalMatrix()
+            if matrix.rectStaysRect() and canvas.isClipRect():
+                # Non-antialiased drawRect rounds in device coordinates. Clip
+                # before allocating so oversized/off-screen layers stay cheap.
+                bounds = matrix.mapRect(rect).round()
+                if not bounds.intersect(canvas.getDeviceClipBounds()):
+                    return
+                w, h = bounds.width(), bounds.height()
+                if 0 < w * h * 4 <= self.solid_tiles.max_bytes:
+                    key = w, h, argb
+                    tile = self.solid_tiles.get(key)
+                    if tile is None:
+                        surface = skia.Surface(w, h)
+                        surface.getCanvas().clear(argb)
+                        tile = self.solid_tiles.put(key, surface.makeImageSnapshot())
+                    with saved(canvas):
+                        canvas.resetMatrix()
+                        canvas.drawImage(tile, bounds.left(), bounds.top())
+                    return
+        canvas.drawRect(rect, skia.Paint(Color=argb))
 
     def _content(self, layer, comp, t, layer_path):
         kind = layer.type
@@ -702,7 +755,7 @@ class Renderer:
             if layer.id in self.lut_cards and layer_path == ("main", layer.id):
                 fill = cut_color.grade_fill(fill, cut_color.card_recipe(self.project, self.root, t))
             def draw_solid(canvas, opacity=1.0):
-                canvas.drawRect(skia.Rect.MakeWH(width, height), skia.Paint(Color=color(fill, opacity)))
+                self._solid(canvas, width, height, color(fill, opacity))
             return (0, 0, width, height), draw_solid
         if kind in {"image", "video"}:
             fit = layer.fit or ("cover" if kind == "video" else "native")
@@ -733,9 +786,12 @@ class Renderer:
                     clip = self.clip(layer, layer_path)
                     image = clip.at(source_time(layer, t, clip.duration, clip.rate))
                     if main:
-                        image = cut_color.grade_image(image, cut_color.recipe(self.project, self.root, layer, t))
+                        image = cut_color.grade_image(image, cut_color.recipe(self.project, self.root, layer, t),
+                                                      cpu_raster=True, lookup=self.grade_lookup)
                 original = (image.width(), image.height())
-                if layer.assetId in self.proxy_paths:
+                # Cover/contain/stretch sizes are defined by the layer box. Only
+                # an unboxed native layer needs dimensions from the full original.
+                if fit == "native" and (not layer.width or not layer.height) and layer.assetId in self.proxy_paths:
                     if layer.assetId not in self.source_video_sizes:
                         source_path = resolve_asset(self.root, self.project.assets[layer.assetId].src)
                         design = self.project.meta.designCanvas
@@ -747,7 +803,8 @@ class Renderer:
             height = layer.height or (original[1] if fit == "native" else comp.height)
             draft_video = kind == "video" and self.playback and self.playback_edge <= 960
             sampling = DRAFT_SAMPLING if draft_video else SAMPLING
-            return (0, 0, width, height), lambda canvas, paint=None: draw_media(canvas, image, width, height, fit, sampling=sampling, paint=paint)
+            return (0, 0, width, height), lambda canvas, paint=None, screen=None: draw_media(
+                canvas, image, width, height, fit, sampling=sampling, paint=paint, video=kind == "video", screen=screen)
         if kind == "shape":
             rect = skia_path(layer.path, layer.fillRule).computeTightBounds()
             spread = layer.stroke.width / 2 if layer.stroke else 0
@@ -774,11 +831,22 @@ class Renderer:
             if not layer.collapse:
                 canvas.clipRect(skia.Rect.MakeWH(sub.width, sub.height), True)
             if local_time < sub.duration:
-                if any(child.blend != "normal" for child in sub.layers) and not layer.collapse:
+                if layer.compId in self.blended and not layer.collapse:
                     # A precomp has its own backdrop; a stencil must not punch through its parent.
                     plate = skia.Surface(sub.width, sub.height)
                     self._composition(plate.getCanvas(), layer.compId, sub, local_time, None, layer_path)
                     canvas.drawImage(plate.makeImageSnapshot(), 0, 0, SAMPLING)
+                elif layer.compId in self.blended and not at_base_layer(canvas):
+                    # Inside saveLayer the surface snapshot is the parent, not
+                    # the group's backdrop. Keep collapse in device coordinates,
+                    # then apply the outer clip, opacity and effects exactly once.
+                    size = canvas.getBaseLayerSize()
+                    plate = skia.Surface(size.width(), size.height())
+                    plate.getCanvas().setMatrix(canvas.getTotalMatrix())
+                    self._composition(plate.getCanvas(), layer.compId, sub, local_time, None, layer_path)
+                    with saved(canvas):
+                        canvas.resetMatrix()
+                        canvas.drawImage(plate.makeImageSnapshot(), 0, 0)
                 else:
                     self._composition(canvas, layer.compId, sub, local_time, None, layer_path)
 
@@ -810,23 +878,24 @@ class Renderer:
                 canvas.restore()
         canvas.restore()
 
-    def bake_layer_sprite(self, composition: str, layer_id: str, *, scale: float = 1.0,
+    def bake_layer_sprite(self, composition: str, layer_id: str, *, scale: float = 1.0, at: float | None = None,
                           apply_masks: bool = False, fast_png: bool = False) -> tuple[bytes, tuple[float, float, float, float]]:
         comp = self.project.compositions[composition]
         layer = next((item for item in comp.layers if item.id == layer_id), None)
         if layer is None:
             raise KeyError(layer_id)
-        if needs_sampling(layer) or any(e.tracks for e in layer.effects):
+        if needs_sampling(layer, content_only=True) or any(e.tracks for e in layer.effects):
             raise ValueError("Animated content requires per-frame Skia rendering")
+        moment = layer.start if at is None else at
         if layer.type == "text" and not (layer.sourceInk and layer.source_positions and not layer.textAnimator and not layer.shimmer):
             layout = self.shaper.layout(layer)
             sx_g, sy_g = layer.glyphScale
             l, top, r, bottom = layout.bounds
             bounds = (l * sx_g, top * sy_g, r * sx_g, bottom * sy_g)
             base_layer = layer.model_copy(update={"shimmer": None, "textAnimator": None}) if (layer.shimmer or layer.textAnimator) else layer
-            content = lambda canvas: draw_text(canvas, base_layer, layout, layer.start)
+            content = lambda canvas: draw_text(canvas, base_layer, layout, moment)
         else:
-            bounds, content = self._content(layer, comp, layer.start, (composition, layer.id))
+            bounds, content = self._content(layer, comp, moment, (composition, layer.id))
         margin = (2 + math.ceil(sum(2 * (e.radius if e.radius is not None else e.blur) + abs(e.distance)
                                     for e in layer.effects))) if layer.effects else 2
         l, t, r, b = bounds

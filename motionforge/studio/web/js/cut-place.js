@@ -1,5 +1,6 @@
-import {stripArt,releaseStrip} from "./strip.js?v=3";
-import {binAsset} from "./bin-folders.js?v=4";
+import { videoSeekTime } from "./media-time.js";
+import {stripArt,releaseStrip} from "./strip.js";
+import {binAsset} from "./bin-folders.js";
 import {speedPoints,average,timedLayer} from "./cut-retime.js";
 
 const $=id=>document.getElementById(id);
@@ -79,7 +80,7 @@ function replaceClip({asset,source,layer,length,save}){
     if(!dialog.open||video.paused)return;
     if(video.currentTime>=end()){
       video.pause();
-      video.currentTime=Math.max(start,end()-1/fps);
+      video.currentTime = videoSeekTime(Math.max(start,end()-1/fps),fps);
     }
     clock(video.currentTime);
     if(!video.paused)raf=requestAnimationFrame(tick);
@@ -87,7 +88,7 @@ function replaceClip({asset,source,layer,length,save}){
   function toggle(){
     flushSeek();
     if(!video.paused){video.pause();return;}
-    if(video.currentTime<start||video.currentTime>=end()-1/fps-.0001)video.currentTime=start;
+    if(video.currentTime<start||video.currentTime>=end()-1/fps-.0001)video.currentTime = videoSeekTime(start,fps);
     video.play().catch(err=>{
       if(dialog.open&&err.name!=="AbortError")note.textContent="无法播放预览，请检查素材。";
     });
@@ -154,7 +155,7 @@ function replaceClip({asset,source,layer,length,save}){
     cancelAnimationFrame(seekFrame);
     seekFrame=0;
     if(requested!==undefined){
-      video.currentTime=requested;
+      video.currentTime = videoSeekTime(requested,fps);
       requested=undefined;
     }
   }

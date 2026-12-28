@@ -1,4 +1,4 @@
-import { uploadAsset } from "./ws.js?v=8";
+import { uploadAsset } from "./ws.js";
 
 const $ = id => document.getElementById(id);
 const label = asset => asset.src.split("/").at(-1);

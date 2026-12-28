@@ -1,3 +1,4 @@
+import { CUT_EPSILON } from "./media-time.js";
 export const IDENTITY = [1, 0, 0, 1, 0, 0];
 
 const CSS_EASING = {
@@ -140,10 +141,51 @@ export function layerMatrix(layer, t, override = null) {
   return multiply(multiply(linear, [1, 0, 0, 1, -ax, -ay]), layer.baseMatrix || IDENTITY);
 }
 
-export function evaluateComp(comp, t, overrides = null) {
+// Only GPUPlayer's immutable project snapshots opt in. Interactive callers
+// can still evaluate a mutable composition without holding a stale index.
+export function compileComp(comp) {
   const layers = comp.layers || [];
-  const index = new Map();
-  for (const layer of layers) index.set(layer.id, layer);
+  const index = new Map(layers.map(layer => [layer.id, layer]));
+  const plain = { index, at: () => layers };
+  if (layers.length <= 16) return plain;
+  const events = new Map();
+  function edge(t, index) {
+    if (!events.has(t)) events.set(t, []);
+    events.get(t).push(index);
+  }
+  layers.forEach((layer, i) => {
+    const a = layer.in ?? 0, b = layer.out ?? comp.duration;
+    if (layer.enabled === false || a >= b) return;
+    edge(a, i);
+    edge(b, ~i);
+  });
+  const cuts = [...events.keys()].sort((a, b) => a - b);
+  const windows = [], active = new Set();
+  let budget = Math.max(1024, layers.length * 8);
+  for (const t of cuts) {
+    for (const i of events.get(t)) {
+      if (i < 0) active.delete(~i);
+      else active.add(i);
+    }
+    // Dense staggered overlays should never expand into a quadratic cache.
+    budget -= active.size;
+    if (budget < 0) return plain;
+    windows.push([...active].sort((a, b) => a - b).map(i => layers[i]));
+  }
+  return { index, at(t) {
+    let lo = 0, hi = cuts.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (cuts[mid] <= t + CUT_EPSILON) lo = mid + 1;
+      else hi = mid;
+    }
+    return windows[lo - 1] || [];
+  }};
+}
+
+export function evaluateComp(comp, t, overrides = null, compiled = null) {
+  const layers = compiled ? compiled.at(t) : comp.layers || [];
+  const index = compiled?.index ?? new Map(layers.map(layer => [layer.id, layer]));
   const matrices = new Map();
 
   const frameMatrix = layer => {
@@ -162,7 +204,7 @@ export function evaluateComp(comp, t, overrides = null) {
   for (const layer of layers) {
     const start = layer.in ?? 0;
     const out = layer.out ?? comp.duration;
-    if (layer.enabled !== false && start <= t && t < out) {
+    if (layer.enabled !== false && start <= t + CUT_EPSILON && t + CUT_EPSILON < out) {
       const [matrix, parentMatrix, override] = frameMatrix(layer);
       const transform = layer.transform || {};
       const opacityRaw = override?.opacity !== undefined ? override.opacity : valueAt(transform.opacity, t, 100);

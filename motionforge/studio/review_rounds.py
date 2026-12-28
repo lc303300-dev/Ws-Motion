@@ -1,7 +1,5 @@
 """Durable review submissions. Only an explicit local POST starts a read-only analysis."""
 import json
-import os
-import shutil
 import subprocess
 import tempfile
 from datetime import datetime, timezone
@@ -12,7 +10,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from motionforge.io import atomic_json
-from motionforge.studio import review, review_images, review_thread
+from motionforge.studio import codex_queue, review, review_images, review_thread
 
 
 class Submission(BaseModel):
@@ -21,6 +19,7 @@ class Submission(BaseModel):
     fingerprint: str
     ids: list[str] = Field(min_length=1, max_length=500)
     destination: str = ""
+    retryUnconfirmed: bool = False
 
 
 def motion_note(store, key, body, now):
@@ -57,16 +56,16 @@ def reserve(store, tasks, key, body, *, motion=False, make_note=motion_note, loc
         if (store.external_error or (not motion and sheet.revision != body.revision)
                 or review.fingerprint(store.document) != body.fingerprint):
             raise HTTPException(409, "版本或意见已变化，请刷新核对。")
-        if ((motion and not body.destination and not local_images) or
-                review_thread.tag(review_thread.bound_thread(tasks, key)) != body.destination):
+        if not local_images and ((motion and not body.destination) or
+                                 review_thread.tag(review_thread.bound_thread(tasks, key)) != body.destination):
             raise HTTPException(409, "接收对话已变化，请刷新意见后核对。")
         now = datetime.now(timezone.utc)
         request_id = getattr(body, "requestId", None)
-        if request_id and any(r.notes and r.notes[0].id == request_id for r in sheet.rounds):
+        if request_id and any(r.id == request_id or (r.notes and r.notes[0].id == request_id) for r in sheet.rounds):
             raise HTTPException(409, "该意见已有记录，请查看回执。")
         for item in sheet.rounds:
             data=item.motion or {}
-            if (item.state=="queued" and data.get("kind")=="drama"
+            if (item.in_progress(now) and data.get("kind")=="drama"
                     and data.get("episode")==getattr(body,"episode",None)):
                 plan = getattr(body, "prepare", None)
                 if plan and set(plan.kinds).intersection((data.get("prepare") or {}).get("kinds", [])):
@@ -76,9 +75,7 @@ def reserve(store, tasks, key, body, *, motion=False, make_note=motion_note, loc
                 if getattr(body,"draw",None) and any(j["card"] in body.draw.cards for j in data.get("draw",[])):
                     raise HTTPException(409,"所选资料卡已有生图请求，请先查看回执。")
             if item.state == "sending":
-                if (now - datetime.fromisoformat(item.createdAt)).total_seconds() < 360:
-                    raise HTTPException(409, "上一轮正在处理。")
-                item.state, item.reply = "failed", "上次发送中断，请核对后重试。"
+                raise HTTPException(409, "上一轮正在处理。")
         context = None
         if motion:
             notes, context = make_note(store, key, body, now)
@@ -89,11 +86,18 @@ def reserve(store, tasks, key, body, *, motion=False, make_note=motion_note, loc
                      and (n.id, n.updatedAt) not in sent]
             if len(notes) != len(body.ids):
                 raise HTTPException(409, "所选意见已发送、重复或不再待处理。")
+            if not body.retryUnconfirmed:
+                uncertain = {(n.id, n.updatedAt) for r in sheet.rounds if r.deliveryUncertain for n in r.notes}
+                if any((n.id, n.updatedAt) in uncertain for n in notes):
+                    raise HTTPException(409, "所选意见上次送达情况不明，请先核对接收对话。")
         if local_images:
             from .codex_images import PERMISSION
             if not motion or (context.get("drawing") or {}).get("permission") != PERMISSION:
                 raise HTTPException(422, "需要明确确认的 Codex CLI 生图请求。")
-        item = review.Round(id=uuid4().hex, createdAt=now.isoformat(), notes=notes,
+        # Motion can recover the receipt after a dropped POST response or a page reload.
+        # Story/drama already use a separate request ID on their first note.
+        receipt = request_id if motion and request_id and make_note is motion_note else uuid4().hex
+        item = review.Round(id=receipt, createdAt=now.isoformat(), notes=notes,
                             fingerprint=body.fingerprint, state="queued" if local_images else "sending",
                             thread="" if local_images else body.destination, acknowledged=local_images, motion=context)
         sheet.rounds.append(item)
@@ -103,8 +107,8 @@ def reserve(store, tasks, key, body, *, motion=False, make_note=motion_note, loc
 
 
 def analyze(path, key, item):
-    exe = os.environ.get("CODEX_APP_RUNTIME_CLI_PATH") or shutil.which("codex.exe" if os.name == "nt" else "codex")
-    if not exe or not Path(exe).is_file():
+    exe = codex_queue.executable()
+    if not exe:
         raise RuntimeError("找不到本机 Codex，请检查安装或使用备用复制。")
     root = Path(__file__).resolve().parents[2]
     records = []
@@ -150,20 +154,23 @@ def analyze(path, key, item):
 
 def deliver(path, key, item, tasks=None, bridge=None):
     state = "failed"
+    uncertain = False
     try:
         if item.thread:
             thread = review_thread.bound_thread(tasks, key)
             if not thread or review_thread.tag(thread) != item.thread:
                 raise RuntimeError("接收对话已变化，未发送。")
-            review_thread.queue(thread, key, item, bridge)
-            state, reply = "queued", ""
+            notice = review_thread.queue(thread, key, item, bridge)
+            state, reply = "queued", notice if isinstance(notice, str) else ""
         else:
             reply = analyze(path, key, item)
             state = "received"
+    except (subprocess.TimeoutExpired, codex_queue.UnconfirmedSubmission):
+        uncertain = bool(item.thread)
+        reply = ("尚未确认是否入队，请先检查接收对话，避免重复发送。" if uncertain
+                 else "只读审阅超时，已保留意见。")
     except RuntimeError as error:
         reply = str(error)
-    except subprocess.TimeoutExpired:
-        reply = "发送超时，请先检查对话队列，避免重复发送。"
     except (OSError, subprocess.SubprocessError, ValueError):
         reply = "Agent 启动失败或超时，意见已保留。"
     with review.writer_lock(path):
@@ -171,6 +178,18 @@ def deliver(path, key, item, tasks=None, bridge=None):
         target = next(r for r in sheet.rounds if r.id == item.id)
         if target.state == "sending":
             target.state, target.reply = state, reply
+            target.deliveryUncertain = uncertain
             sheet.revision += 1
             atomic_json(path, sheet.model_dump())
         return target
+
+
+def queue_receipt(path, key, item, tasks, bridge):
+    """One delivery contract for messages, story reviews and script requests."""
+    result = deliver(path, key, item, tasks, bridge)
+    if result.state == "failed":
+        raise HTTPException(504 if result.deliveryUncertain else 503, result.reply)
+    response = {"queued": True, "receipt": result.id}
+    if result.state == "queued" and result.reply:
+        response["notice"] = result.reply
+    return response

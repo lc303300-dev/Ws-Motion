@@ -14,9 +14,6 @@ import sys
 import tempfile
 import threading
 
-import cv2
-import numpy as np
-
 ROOT = Path(__file__).resolve().parents[2]
 INSTALL = ROOT / ".motionforge" / "dlss5"
 RUNTIME_HASH = "a8a237a967469c455a84654932b513ab656fbaa1e0c44504b1e1bf0890f902b8"
@@ -115,6 +112,8 @@ class Frames:
     """A single writer, one frame in flight. The process owns temporal state."""
 
     def __init__(self, proc, log, width, height, *, passes=False):
+        import cv2
+
         self.proc, self.log = proc, log
         self.width, self.height = width, height
         self.flow = None if passes else cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_FAST)
@@ -127,6 +126,9 @@ class Frames:
         return ValueError(f"DLSS 5 第 {self.count + 1} 帧失败。可关闭增强后重试。{detail}")
 
     def apply(self, pixels, channels=4):
+        import cv2
+        import numpy as np
+
         if self.flow is None:
             raise ValueError("多通道模式需要显式提供深度和运动向量")
         w, h = self.width, self.height
@@ -147,6 +149,8 @@ class Frames:
         return self._exchange(rgba, motion, channels)
 
     def apply_passes(self, rgba, depth, motion):
+        import numpy as np
+
         h, w = self.height, self.width
         if self.flow is not None:
             raise ValueError("当前工作进程不接收原生通道")
@@ -159,6 +163,9 @@ class Frames:
         return self._exchange(rgba, motion, 4, depth)
 
     def _exchange(self, rgba, motion, channels, depth=None):
+        import cv2
+        import numpy as np
+
         w, h = self.width, self.height
         # Bound blocking pipe I/O too, not only the GPU fence in the child.
         timeout = threading.Timer(90, self.proc.kill)

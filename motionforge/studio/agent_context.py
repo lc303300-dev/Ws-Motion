@@ -1,8 +1,8 @@
 """Version-local, content-addressed outlines. No media, secrets or chat history."""
 import json
-import math
 import re
 
+from motionforge.core.timebase import frame_count
 from motionforge.io import atomic_json
 from motionforge.schema import read_spec
 from .cut_edits import rows
@@ -159,7 +159,7 @@ def affected_times(path, doc, since, count):
     if diff["sections"] or (not diff["rows"] and old["fingerprint"] != new["fingerprint"]):
         return None  # Cannot localize changes in global settings, assets or precomps.
     fps, duration = doc["meta"]["fps"], doc["meta"]["duration"]
-    last = math.ceil(fps*duration - 1e-8) - 1
+    last = frame_count(duration, fps) - 1
     frames = set()
     for key in diff["rows"]:
         if key.startswith("audio:"):
@@ -167,7 +167,7 @@ def affected_times(path, doc, since, count):
         for data in (old, new):
             if key in data["rows"]:
                 _, start, end, _ = data["rows"][key]
-                a, b = max(0, math.ceil(start*fps-1e-8)), min(last, math.ceil(end*fps-1e-8)-1)
+                a, b = max(0, frame_count(start, fps)), min(last, frame_count(end, fps)-1)
                 if a <= b:
                     frames.update((a, (a+b)//2, b))
     selected = sorted(frames)

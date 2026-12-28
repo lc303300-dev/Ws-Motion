@@ -24,15 +24,17 @@ $id = '20261220-2211-zhonghuan-talk/versions/灰片可编'
 | 视图控制 | control | 模拟 WS 实测定位、选区、面板、缩放、播放拒绝、暂停、刷新、超时和重复请求 |
 | 选区编辑 | extendSelected、undo | 临时工程实测 25 fps 延长 12 帧、提交一次、刷新回执、撤销、改选冲突 |
 | 无页面编辑 | inspect、edit、undo、redo、listen | 实测版本隔离、带片段输入 LUT 试算与 WAV 试听 |
-| 版本与审阅 | versions、saveVersion、review、reviewChange | 实测另存、列表、意见新增、读取与旧 revision 拒绝 |
+| 版本与审阅 | versions、compareVersion、saveVersion、review、reviewChange | 实测另存、列表、跨帧率对比、意见新增、读取与旧 revision 拒绝 |
 | 共享素材 | bin、binImport、binEdit | 素材接口实测移除、恢复。移除应先向用户确认，保留原文件和时间线引用 |
-| 导出 | export、exports、exportStatus、cancelExport | 实测未知任务返回 404。实际取消运行中任务仅核对代码。导出须用户明确要求，神经增强与原生可编辑导出的限制照旧 |
+| 导出 | export、exports、exportStatus、cancelExport | 导出须用户明确要求。可交付[视频选段或未增强原片](interview-edit.md#agent-调用-studio-导出)，提交时同时检查版本和指纹 |
 | 仅 HTTP 或页面 | /api/versions/delete、/api/versions/restore、/api/exports/pick-folder | 仅核对路由。目录选择需本机交互授权。未开放通用请求转发 |
 | 仅页面 | 框选拖拽、系统弹窗、浏览器媒体权限 | 未做真实浏览器交互、焦点或有声播放验收 |
 
 ## 读取和控制
 
 MCP 示例使用完整版本 ID。CLI 的 `--request` 只传其中的 request 对象。可选端口在外层传 port，CLI 用 `--port`。
+
+核对改动时先用 `versions` 取同一项目下的版本 ID，再用 `{"action":"compareVersion","versionId":"项目/versions/对照稿"}`。`before` 是对照版，`after` 是当前版。`items` 按稳定 ID 比较主时间线，`sections` 汇总素材库、分镜等其他变化。复用子合成会定位到每次使用它的主时间线片段。两侧的首末帧都包含在内，各自使用本版帧率。默认返回 12 项，`limit` 最大 100。翻页时用 `offset`，沿用首批返回的 `fingerprint` 并将 `before.fingerprint` 作为 `referenceFingerprint`，避免混入新修改。只对比工程记录，不读素材内容。
 
 ```json
 {"project":"20261220-2211-zhonghuan-talk/versions/灰片可编","request":{"action":"sessions"}}

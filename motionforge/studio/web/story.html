@@ -4,8 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>剧情画布 · MotionForge</title>
-  <link rel="stylesheet" href="/static/style.css?v=24">
-  <link rel="stylesheet" href="/static/navigation.css?v=5">
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/conversation.css">
+  <link rel="stylesheet" href="/static/navigation.css">
   <link rel="stylesheet" href="/static/story.css">
   <link rel="stylesheet" href="/static/production.css">
   <link rel="stylesheet" href="/static/story-screen.css">
@@ -14,8 +15,8 @@
   <link rel="stylesheet" href="/static/story-references.css">
   <link rel="stylesheet" href="/static/story-source-list.css">
   <link rel="stylesheet" href="/static/story-ad.css">
-  <link rel="stylesheet" href="/static/actions.css?v=1">
-  <script type="module" src="/static/js/navigation.js?v=5"></script>
+  <link rel="stylesheet" href="/static/actions.css">
+  <script type="module" src="/static/js/navigation.js"></script>
 </head>
 <body>
   <header class="toolbar">
@@ -31,6 +32,7 @@
       <button id="cut-mode" aria-pressed="false" title="剪辑" aria-label="剪辑"><svg viewBox="0 0 20 20"><path d="M3 5h5v10H3zM12 5h5v10h-5zM10 2v16"/></svg>剪辑</button>
     </div>
     <div class="workspace-actions">
+      <button data-agent-connect type="button" disabled aria-haspopup="dialog">连接 Agent</button>
       <span id="version"></span>
       <button id="review-link" type="button">审阅</button>
     </div>

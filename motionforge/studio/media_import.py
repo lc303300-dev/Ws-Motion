@@ -7,6 +7,8 @@ from pathlib import Path, PureWindowsPath
 import av
 import skia
 
+from motionforge.core.cadence import cadence_24
+from motionforge.core.media_video import decode_video, stream_duration
 from motionforge.schema.project import Asset
 
 
@@ -45,12 +47,14 @@ def probe_import(path: Path, kind: str, source: str) -> Asset:
             if not streams or (kind == "video" and streams[0].disposition & streams[0].disposition.attached_pic):
                 raise ValueError("文件中没有匹配的媒体轨道。")
             stream = streams[0]
-            if next(container.decode(stream), None) is None:
+            frames = decode_video(container, stream) if kind == "video" else container.decode(stream)
+            if next(frames, None) is None:
                 raise ValueError("媒体文件没有可解码的帧。")
-            duration = float(stream.duration * stream.time_base) if stream.duration and stream.time_base else None
-            if not duration and container.duration:
-                duration = container.duration / av.time_base
+            frames.close()
+            duration = stream_duration(container, stream)
             fps = float(stream.average_rate) if kind == "video" and stream.average_rate else None
+            if kind == "video" and cadence_24(path, stream):
+                fps, duration = 24.0, stream.frames / 24
             return Asset(type=kind, src=source, duration=duration if duration and duration > 0 else None, fps=fps)
     except av.FFmpegError as error:
         raise ValueError("无法解码此媒体文件。") from error

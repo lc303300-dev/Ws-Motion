@@ -109,15 +109,32 @@ class AgentCut(unittest.TestCase):
             atomic_json(spec, self.original)
             routes = {r.path: r.endpoint for r in server.create_app(spec).routes if hasattr(r, "endpoint")}
 
-            def call(client, route, data=None):
+            def call(client, route, data=None, **query):
                 if data is None:
-                    return routes["/api/"+route]()
+                    return routes["/api/"+route](**query)
+                if route == "export":
+                    return server.Export(**data).model_dump()
                 model = server.Patch if route == "spec/patch" else server.Revision
                 return routes["/api/"+route](model(**data))
 
             with patch.object(cut_agent.Studio, "call", call), patch("motionforge.__main__._port_open", return_value=True):
                 def run(action, **params):
                     return cut_agent.execute(str(spec), dict(action=action, **params))
+                for options in [dict(format="mov", firstFrame=0, lastFrame=11, mute=True, neural=False,
+                                     alphaOverrides={"main": {"one": True}}),
+                                dict(format="mp4", hideText=True, hiddenLayers={"main": ["one"]}),
+                                dict(format="premiere", originalsOnly=True)]:
+                    result = run("export", revision=0, options=options)
+                    self.assertEqual(result["fingerprint"], routes["/api/project"]()["fingerprint"])
+                    self.assertEqual({k: result[k] for k in options}, options)
+                old = cut_agent.Studio(str(spec), 8765, scope="header")
+                old.state.pop("movieOptions", None)
+                for options in [dict(mute=True), dict(firstFrame=0, lastFrame=1), dict(hideText=True)]:
+                    with self.assertRaisesRegex(ValueError, "新版 Studio"):
+                        old.run(dict(action="export", revision=0, options={"format": "mp4", **options}))
+                for bad in [[], {}, dict(format="mp4", revision=5), dict(format="mp4", fingerprint="bad")]:
+                    with self.assertRaises(ValueError):
+                        run("export", revision=0, options=bad)
                 edits = [dict(op="speed", target="layer:one", rate=2),
                          dict(op="set", target="audio:bg", values={"enabled": False})]
                 self.assertTrue(run("edit", edits=edits, revision=0, dryRun=True)["dryRun"])

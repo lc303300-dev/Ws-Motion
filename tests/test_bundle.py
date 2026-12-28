@@ -348,6 +348,24 @@ class BundleTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             unpack_bundle(link_zip, dest_root=self.dst_tasks)
 
+        for problem in ("invalid", "duplicate", "missing-version", "wrong-media"):
+            broken = self.out_dir / f"{problem}.zip"
+            with zipfile.ZipFile(broken, "w") as archive:
+                manifest = dict(format=BUNDLE_FORMAT, version="1.0", mode="full",
+                                taskId=problem, specs=[dict(path="project/spec.json")])
+                if problem == "wrong-media":
+                    manifest["originals"] = [dict(bundledPath="originals/test.mov", size=123)]
+                    archive.writestr("originals/test.mov", b"invalid")
+                if problem != "missing-version":
+                    archive.writestr("project/spec.json", "{}")
+                if problem == "duplicate":
+                    archive.writestr("project/SPEC.json", "{}")
+                archive.writestr("bundle-manifest.json", json.dumps(manifest))
+            with self.assertRaises(ValueError):
+                unpack_bundle(broken, dest_root=self.dst_tasks)
+            self.assertFalse((self.dst_tasks / problem).exists())
+        self.assertFalse(list(self.dst_tasks.glob(".mf-unpack-*")))
+
         # Duplicate name auto-numbering vs explicit name conflict
         _, spec_path, _, _, _, ext_font = self._build_full_task(task_name="dup-task")
         from motionforge.core.font_registry import Face
@@ -399,6 +417,68 @@ class BundleTests(unittest.TestCase):
         relink_data = json.loads(res_relink.stdout)
         self.assertEqual(len(relink_data["matched"]), 1)
         self.assertEqual(relink_data["missing"], [])
+
+    def test_queued_export_keeps_main_and_named_revisions_and_detects_replacement(self):
+        _, spec, *_ = self._build_full_task()
+        short = spec.parent / "spec.v-short.json"
+        routes = {route.path: route.endpoint for route in server.create_app(spec, tasks=self.src_tasks).routes
+                  if getattr(route, "methods", None)}
+        original = {p.name: json.loads(p.read_text(encoding="utf-8"))["meta"]["title"] for p in (spec, short)}
+        with patch.object(server.ThreadPoolExecutor, "submit") as queue:
+            ids = [routes["/api/export"](server.Export(format=fmt, revision=0), "demo-film")["jobId"]
+                   for fmt in ("bundle_full", "bundle_light", "mp4", "jianying", "premiere", "aep")]
+        for path in (spec, short):
+            doc = json.loads(path.read_text(encoding="utf-8"))
+            doc["meta"]["title"] = "排队期间修改"
+            atomic_json(path, doc)
+        create_version(spec, "after")
+        for i, job_id in enumerate(ids):
+            if i == 1:
+                (spec.parent / "assets" / "bg.png").write_bytes(b"replaced")
+            call = queue.call_args_list[i]
+            run, *args = call.args
+            # Replay the same immutable snapshot and options the worker received.
+            run(*args, **call.kwargs)
+            state = routes["/api/export/{job_id}"](job_id, "demo-film")
+            if i:
+                self.assertEqual(state["status"], "failed")
+                self.assertIn("素材已变化", state["error"])
+                continue
+            self.assertEqual(state["status"], "done", state.get("error"))
+            with zipfile.ZipFile(state["render"]["output"]) as archive:
+                self.assertNotIn("project/spec.v-after.json", archive.namelist())
+                for file, title in original.items():
+                    self.assertEqual(json.loads(archive.read(f"project/{file}"))["meta"]["title"], title)
+
+    def test_pack_rejects_late_media_change_and_cleans_partial_output(self):
+        _, spec, *_ = self._build_full_task()
+        target = self.out_dir / "changed.zip"
+        def replace(phase, *args):
+            if phase == "finalizing":
+                (spec.parent / "assets" / "proxy.mp4").write_bytes(b"replacement")
+        with self.assertRaisesRegex(ValueError, "素材已变化"):
+            pack_bundle(spec, target, progress=replace)
+        self.assertFalse(target.exists())
+        self.assertFalse(list(self.out_dir.glob(".mf-bundle-*")))
+
+    def test_local_original_with_a_proxy_survives_light_transfer(self):
+        task, spec, *_ = self._build_full_task()
+        key = "a" * 24
+        clip = spec.parent / "assets" / "bin" / key / "local.mp4"
+        clip.parent.mkdir(parents=True)
+        _make_tiny_mp4(clip)
+        atomic_json(task / "02-work" / "source-bin.json", {"imports": {key: clip.name}})
+        doc = json.loads(spec.read_text(encoding="utf-8"))
+        doc["assets"]["clip"]["sourceKey"] = key
+        atomic_json(spec, doc)
+        target = self.out_dir / "local.zip"
+        result = pack_bundle(spec, target, mode="light", all_versions=False)
+        self.assertFalse(any(key in w for w in result["warnings"]))
+        restored = unpack_bundle(target, dest_root=self.dst_tasks)
+        root = Path(restored["taskDir"]) / "project"
+        asset = load_project(root / "spec.json").assets["clip"]
+        self.assertEqual(cut_color.original(root, asset).read_bytes(), clip.read_bytes())
+        self.assertEqual(restored["missingOriginals"], [])
 
     def test_studio_api_export_and_list_exports(self):
         _, spec_path, _, _, _, _ = self._build_full_task(task_name="studio-task")

@@ -1,6 +1,5 @@
 """Prepare graded source ranges for VE. Never modify the source, title layers or audio."""
 import json
-import math
 import re
 import subprocess
 import tempfile
@@ -12,56 +11,21 @@ from pathlib import Path
 from threading import Lock
 
 import av
+import cv2
+import numpy as np
 import skia
 
+from motionforge.io import replace_file
 from motionforge.core import cut_color
 from motionforge.core.animation import source_time
-from motionforge.core.media_video import VideoClip
+from motionforge.core.encoding import mp4_options, seek_interval
+from motionforge.core.media_video import VideoClip, _stream_has_alpha
+from motionforge.core.timebase import frame_count
 from motionforge.export import neural
+from motionforge.export.process import run_checked
 
 _gpu = Lock()
 _PCT = re.compile(r"(\d+(?:\.\d+)?)%")
-
-
-def _run_checked(cmd, cancel, cwd):
-    if cancel:
-        cancel()
-    with subprocess.Popen(
-        [str(arg) for arg in cmd],
-        cwd=cwd,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        encoding="utf-8",
-        errors="replace",
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    ) as proc:
-        out_parts, err_parts = [], []
-        t_out = threading.Thread(target=lambda: out_parts.append(proc.stdout.read()), daemon=True)
-        t_err = threading.Thread(target=lambda: err_parts.append(proc.stderr.read()), daemon=True)
-        t_out.start()
-        t_err.start()
-        deadline = time.monotonic() + 21600
-        try:
-            while proc.poll() is None:
-                if cancel:
-                    cancel()
-                if time.monotonic() > deadline:
-                    raise RuntimeError("处理超时")
-                time.sleep(0.1)
-        except BaseException:
-            if proc.poll() is None:
-                proc.kill()
-                proc.wait()
-            raise
-        finally:
-            t_out.join(timeout=5)
-            t_err.join(timeout=5)
-        out = "".join(out_parts)
-        err = "".join(err_parts)
-        if proc.returncode:
-            raise RuntimeError((err.strip() or out.strip() or f"退出码 {proc.returncode}")[-800:])
-        return out
 
 
 def _run_ve_with_progress(cmd, cancel, cwd, on_progress=None):
@@ -148,15 +112,46 @@ def _needs_color_pass(project, root, layer, start, end):
     return False
 
 
+def _on_grid(container, stream, fps, first, count, cancel):
+    """Only bypass the timeline sampler for a proven one-to-one frame span."""
+    if (stream.start_time != 0 or stream.average_rate != fps or not stream.time_base
+            or not stream.frames or not 0 < count <= stream.frames - first or first < 0):
+        return False
+    unit = 1 / (stream.time_base * fps)
+    if unit.denominator != 1:
+        return False
+    step = int(unit)
+    start, stop = first * step, (first + count) * step
+    seen = bytearray(count)
+    # Demux just this span. PTS values can arrive out of order with B frames.
+    container.seek(start, stream=stream)
+    for index, packet in enumerate(container.demux(stream)):
+        if cancel and not index % 64:
+            cancel()
+        if not packet.size:
+            continue
+        if packet.dts is not None and packet.dts >= stop:
+            break
+        if packet.pts is None or packet.is_corrupt:
+            return False
+        if start <= packet.pts < stop:
+            number, remainder = divmod(packet.pts - start, step)
+            if remainder or seen[number]:
+                return False
+            seen[number] = 1
+    return 0 not in seen
+
+
 def _verify_output(path, dims, count, cancel):
     with av.open(str(path)) as container:
         stream = container.streams.video[0]
         if stream.width != dims[0] or stream.height != dims[1]:
             raise ValueError("增强结果与剪辑区间尺寸不一致")
-        if stream.frames and stream.frames > 0:
+        if stream.frames:
             if stream.frames != count:
                 raise ValueError("增强结果与剪辑区间帧数不一致")
-            return
+            if _on_grid(container, stream, dims[2], 0, count, cancel):
+                return
     stop = threading.Event()
     if cancel:
         cancel()
@@ -167,7 +162,7 @@ def _verify_output(path, dims, count, cancel):
 def ranges(project, first=0, stop=None):
     fps = project.meta.fps
     def frame(t):
-        return math.ceil(t * fps - 1e-8)
+        return frame_count(t, fps)
 
     layers = project.compositions["main"].layers
     # Match the picture lane in cut.js. Never treat overlays in video edits as plates.
@@ -197,13 +192,15 @@ def ranges(project, first=0, stop=None):
 def write_input(project, root, layer, start, end, path, edge, cancel, capture=None, *, delivery=False, on_progress=None):
     fps = Fraction(project.meta.fps).limit_denominator(100000)
     asset = project.assets[layer.assetId]
-    clip = VideoClip(cut_color.original(root, asset), max_edge=edge)
+    clip = VideoClip(cut_color.original(root, asset), max_edge=edge, cpu_raster=True)
+    lookup = cut_color.StreamLookup() if delivery else None
     try:
         if not clip.opaque or clip.stream.codec_context.color_trc in (16, 18):
             raise ValueError("AI 效果条仅支持不透明 SDR 视频")
         total = max(1, end - start)
-        with av.open(str(path), "w") as out:
+        with av.open(str(path), "w", options={"movflags": "+faststart"}) as out:
             stream = out.add_stream("libx264", rate=fps)
+            stream.codec_context.gop_size = seek_interval(fps)
             stream.pix_fmt = "yuv420p"
             stream.options = {"preset": "veryfast", "crf": "14" if delivery else "0", "threads": "8" if delivery else "4"}
             for i in range(start, end):
@@ -211,10 +208,16 @@ def write_input(project, root, layer, start, end, path, edge, cancel, capture=No
                     cancel()
                 t = i / project.meta.fps
                 image = clip.at(source_time(layer, t, clip.duration, clip.rate))
+                pixmap = skia.Pixmap()
+                if not image.peekPixels(pixmap) or not image.isOpaque():
+                    raise ValueError("AI 效果条仅支持不透明 SDR 视频")
+                pixels = np.asarray(pixmap)
                 if capture is not None:
-                    capture.append(image.toarray(colorType=skia.kRGBA_8888_ColorType)[:, :, :3].copy())
-                image = cut_color.grade_image(image, cut_color.recipe(project, root, layer, t))
-                frame = av.VideoFrame.from_ndarray(image.toarray(colorType=skia.kRGBA_8888_ColorType), format="rgba")
+                    capture.append(cv2.cvtColor(pixels, cv2.COLOR_BGRA2RGB))
+                bgra = cut_color.grade_pixels(pixels, cut_color.recipe(project, root, layer, t),
+                                              opaque_bgra=True, lookup=lookup)
+                # Encoding converts BGRA to YUV while the decoder image is pinned.
+                frame = av.VideoFrame.from_numpy_buffer(bgra, format="bgra")
                 # Only the temporary yuv420 preview requires even dimensions.
                 # The monitor composites back to the exact viewport (e.g. 240 x 135).
                 if edge is not None and (frame.width % 2 or frame.height % 2):
@@ -235,56 +238,74 @@ def write_input(project, root, layer, start, end, path, edge, cancel, capture=No
         clip.close()
 
 
+def _trim_input(src, path, first, count, dims, cancel):
+    from motionforge.export.ffmpeg_pipe import _hardware_failure, _nvenc_available
+
+    fps = dims[2]
+    # Seek between frames, avoiding rounding the first timestamp forward at
+    # the microsecond precision of FFmpeg's command line.
+    args = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+            "-ss", f"{max(0, first - .25) / float(fps):.9f}", "-i", src,
+            "-map", "0:v:0", "-frames:v", str(count), "-vf", "setpts=PTS-STARTPTS",
+            "-r", str(fps), "-an", "-pix_fmt", "yuv420p"]
+    nvenc = ["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "14", "-b:v", "0"]
+    x264 = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "14", "-threads", "8"]
+    tail = [*mp4_options(fps), path]
+    hardware = 146 <= dims[0] <= 4096 and 50 <= dims[1] <= 4096 and _nvenc_available()
+    try:
+        run_checked([*args, *(nvenc if hardware else x264), *tail], cancel, path.parent)
+    except RuntimeError as exc:
+        if not hardware or not _hardware_failure(str(exc)):
+            raise
+        run_checked([*args, *x264, *tail], cancel, path.parent)
+    _verify_output(path, dims, count, cancel)
+
+
+def _native_input(project, root, layer, start, end, path, cancel):
+    asset = project.assets[layer.assetId]
+    src = cut_color.original(root, asset).resolve()
+    fps = Fraction(project.meta.fps).limit_denominator(100000)
+    count = end - start
+    with av.open(str(src)) as container:
+        stream = container.streams.video[0]
+        if stream.codec_context.color_trc in (16, 18) or _stream_has_alpha(stream.pix_fmt, stream.metadata):
+            raise ValueError("AI 效果条仅支持不透明 SDR 视频")
+        if stream.width % 2 or stream.height % 2:
+            raise ValueError("AI 效果条要求偶数画幅")
+        if not stream.time_base or stream.average_rate != fps:
+            return None
+        first_frame = next(container.decode(stream), None)
+        if first_frame is None:
+            raise ValueError("未解码出视频帧")
+        if any(c.is_alpha for c in first_frame.format.components):
+            raise ValueError("AI 效果条仅支持不透明 SDR 视频")
+        if first_frame.rotation:
+            return None
+        seconds = source_time(layer, start / project.meta.fps, 0, float(fps))
+        tolerance = min(.0005, float(stream.time_base) / 2) + 1e-7
+        first = int((seconds + tolerance) * fps)
+        if not _on_grid(container, stream, fps, first, count, cancel):
+            return None
+        dims = stream.width, stream.height, fps
+        if first == 0 and count == stream.frames:
+            return *dims, src
+    _trim_input(src, path, first, count, dims, cancel)
+    return *dims, path
+
+
 def prepare_input(project, root, layer, start, end, path, edge, cancel, *, delivery=False, on_progress=None):
-    """Fast-path ungraded SDR full-size clips via direct pass-through or FFmpeg trim."""
-    if (edge is None and not _needs_color_pass(project, root, layer, start, end)
-            and not layer.timeRemap and not layer.loop and layer.playbackRate == 1):
-        asset = project.assets[layer.assetId]
-        src = cut_color.original(root, asset).resolve()
-        path = Path(path).resolve()
-        fps = Fraction(project.meta.fps).limit_denominator(100000)
-        with av.open(str(src)) as container:
-            stream = container.streams.video[0]
-            if stream.codec_context.color_trc in (16, 18):
-                raise ValueError("AI 效果条仅支持不透明 SDR 视频")
-            if stream.width % 2 or stream.height % 2:
-                raise ValueError("AI 效果条要求偶数画幅")
-            src_rate = stream.average_rate or stream.guessed_rate
-            src_frames = stream.frames
-            first_frame = next(container.decode(stream), None)
-            if first_frame is None:
-                raise ValueError("未解码出视频帧")
-            if any(c.is_alpha for c in first_frame.format.components):
-                raise ValueError("AI 效果条仅支持不透明 SDR 视频")
-            same_rate = src_rate is not None and abs(float(src_rate) - float(fps)) < 1e-3
-            full_clip = (
-                same_rate and layer.start == 0 and layer.mediaStart == 0
-                and start == 0 and src_frames > 0 and end == src_frames
-            )
-            if full_clip:
-                if on_progress:
-                    on_progress(1.0)
-                return stream.width, stream.height, fps, src
-            from motionforge.export.ffmpeg_pipe import _nvenc_available
-            src_start_s = layer.mediaStart + (start / project.meta.fps - layer.start)
-            count = end - start
-            codec_args = (
-                ["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "14", "-b:v", "0"]
-                if _nvenc_available()
-                else ["-c:v", "libx264", "-preset", "veryfast", "-crf", "14", "-threads", "8"]
-            )
-            cmd = [
-                "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-                "-ss", f"{max(0.0, src_start_s):.6f}", "-i", str(src),
-                "-frames:v", str(count), "-r", str(fps), "-an",
-                "-pix_fmt", "yuv420p", *codec_args, str(path),
-            ]
-            _run_checked(cmd, cancel, path.parent)
+    """Use an ungraded source span only if its PTS already match the editor."""
+    if (edge is None and not layer.timeRemap and not layer.loop and layer.playbackRate == 1
+            and not _needs_color_pass(project, root, layer, start, end)):
+        if cancel:
+            cancel()
+        native = _native_input(project, root, layer, start, end, Path(path).resolve(), cancel)
+        if native is not None:
             if on_progress:
                 on_progress(1.0)
-            return stream.width, stream.height, fps, path
+            return native
     dims = write_input(project, root, layer, start, end, path, edge, cancel, delivery=delivery, on_progress=on_progress)
-    return (*dims, path)
+    return *dims, path
 
 
 def enhance(work, source, dest, settings, amount, dims, count, cancel, on_progress=None):
@@ -302,24 +323,23 @@ def enhance(work, source, dest, settings, amount, dims, count, cancel, on_progre
     with _gpu:
         if cancel:
             cancel()
-        neural.check_plan(json.loads(_run_checked([*cmd, "--dry-run"], cancel, work)), *dims)
+        neural.check_plan(json.loads(run_checked([*cmd, "--dry-run"], cancel, work)), *dims)
         result = json.loads(_run_ve_with_progress(cmd, cancel, work, on_progress=on_progress))
     if not result.get("ok") or result.get("completed") != 1:
         raise ValueError("神经渲染失败")
     weight = amount * (1-settings.original)
     if weight == 1:
-        raw.replace(dest)
+        replace_file(raw, dest)
     else:
-        _run_checked(["ffmpeg", "-nostdin", "-v", "error", "-i", source, "-i", raw,
+        run_checked(["ffmpeg", "-nostdin", "-v", "error", "-i", source, "-i", raw,
                       "-filter_complex", f"[0:v][1:v]blend=all_expr=A*{1-weight}+B*{weight}:shortest=1",
-                      "-c:v", "libx264", "-preset", "veryfast", "-crf", "12", "-threads", "8", dest], cancel, work)
+                      "-c:v", "libx264", "-preset", "veryfast", "-crf", "12", "-threads", "8",
+                      *mp4_options(dims[2]), dest], cancel, work)
     _verify_output(dest, dims, count, cancel)
 
 
 def still_plates(project, root, layer, fx, t, edge, cancel=None):
     """Enhance once per source span, before the animated transform and masks."""
-    import cv2
-    import numpy as np
     from PIL import Image
     from motionforge.schema.project import resolve_asset
     from motionforge.studio import cut_live
@@ -330,7 +350,7 @@ def still_plates(project, root, layer, fx, t, edge, cancel=None):
             image.thumbnail((edge, edge), Image.Resampling.LANCZOS)
         raw = np.asarray(image)
         cube = cut_color.recipe(project, root, layer, t)
-        original = np.asarray(image.filter(cube[1])) if cube else raw
+        original = cut_color.grade_pixels(raw, cube)
     if not fx:
         return raw, original, None
     full = fx.model_copy(update={"amount": 1, "settings": fx.settings.model_copy(update={"original": 0})})
@@ -347,8 +367,12 @@ def still_plates(project, root, layer, fx, t, edge, cancel=None):
 
 
 @contextmanager
-def prepared(project, root, *, frame=None, count=1, cancel=None, progress=None, preview_edge=1280):
-    spans = list(ranges(project, frame or 0, None if frame is None else frame+count))
+def prepared(project, root, *, frame=None, count=1, cancel=None, progress=None, preview_edge=1280,
+             frame_range=None):
+    if frame_range is not None and frame is not None:
+        raise ValueError("Cannot combine a delivery range with a preview frame")
+    first, stop = frame_range or (frame or 0, None if frame is None else frame+count)
+    spans = list(ranges(project, first, stop))
     if not spans:
         yield {}
         return

@@ -1,4 +1,4 @@
-import { conversation } from "./review-chat.js?v=11";
+import { conversation } from "./review-chat.js";
 
 const $ = id => document.getElementById(id);
 function element(tag, text, cls = "") {
@@ -19,7 +19,8 @@ export function chatView(note, project) {
 }
 
 export const inFlight = r => r.state === "sending" && Date.now() - Date.parse(r.createdAt) < 360000;
-export const awaitingReply = r => r.state === "queued" && Date.now() - Date.parse(r.createdAt) < 900000;
+export const awaitingReply = r => (r.state === "queued" || r.deliveryUncertain) &&
+  Date.now() - Date.parse(r.createdAt) < 900000;
 
 export function messageCount(note) {
   if (note.seconds !== null || note.messageCount > 1) return note.messageCount || 1;
@@ -95,7 +96,7 @@ export function renderRounds(list, sheet, player, update, start = 0) {
     const chatCount = chats.reduce((sum, n) => sum + messageCount(n), 0);
     const done = round.notes.every(n => current.get(n.id)?.status === "resolved");
     const status = round.state === "queued" ? (round.acknowledged ? "Agent 已收到 ✓" : "已入队 · 等待回执") :
-      inFlight(round) ? "提交中" : round.state !== "received" ? "未送达" :
+      inFlight(round) ? "提交中" : round.deliveryUncertain ? "待确认送达" : round.state !== "received" ? "未送达" :
       done ? "已解决" : "已回复";
     const title = "第 " + (index + 1) + " 轮";
     const story = round.motion?.kind === "story";

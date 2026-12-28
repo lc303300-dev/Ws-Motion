@@ -1,4 +1,5 @@
 """On-demand checks for local production tools."""
+from concurrent.futures import Future
 import json
 import os
 from pathlib import Path
@@ -8,13 +9,17 @@ import threading
 import sys
 import time
 
+from motionforge.io import file_version, regular_file
+
 
 APP_DIR = Path(__file__).resolve().parents[2] / ".motionforge/apps"
-NATIVE = {"blender": "Blender", "ableton": "Ableton Live 12 Suite"}
+NATIVE = {"blender": "Blender", "ableton": "Ableton Live 12 Suite", "codex": "Codex CLI"}
+SWITCH = ("enable", "disable")
+APP_ACTIONS = {"blender": SWITCH, "codex": SWITCH, "ableton": (*SWITCH, "start"), "wsmj": (*SWITCH, "start")}
 
 
 def require_enabled(name):
-    if not (APP_DIR / name).is_file():
+    if not permission(name):
         raise ValueError(f"请先在设置 → 本机应用中开启 {NATIVE[name]}，允许 Agent 调用。")
 
 
@@ -142,37 +147,91 @@ def mj_command(args):
     return 0 if result["status"] in ("已连接", "已就绪", "未启用") else 1
 
 
-_locks = {name: threading.Lock() for name in ("blender", "ableton", "wsmj")}
+_locks = {name: threading.Lock() for name in APP_ACTIONS}
+_probes = {}
+
+
+def codex_status():
+    from . import codex_images
+    try:
+        worker = codex_images.preflight()
+    except codex_images.ImageError as exc:
+        return exc.status, str(exc)
+    return "已就绪", (f"已登录 ChatGPT · 最多同时生成 {codex_images.PARALLEL} 张 · "
+                   f"{worker.model} · 使用 ChatGPT 额度")
+
+
+def permission(name):
+    try:
+        info = (APP_DIR / name).lstat()
+    except OSError:
+        return ""
+    return file_version(info) if regular_file(info) else ""
+
+
+def _off(name):
+    detail = ("开启后可批量生图，使用 ChatGPT 额度。单张生图和发送给 Agent 不受影响。"
+              if name == "codex" else "开启后允许 Agent 调用。")
+    return {"enabled": False, "status": "未启用", "detail": detail}
+
+
+def _native(name, action, start):
+    """Join a simultaneous check, but never hold a switch hostage to an external program."""
+    lock, marker = _locks[name], APP_DIR / name
+    with lock:
+        if action == "enable" and not marker.is_file():
+            APP_DIR.mkdir(parents=True, exist_ok=True)
+            marker.touch(exist_ok=False)
+        elif action == "disable":
+            marker.unlink(missing_ok=True)
+        token = permission(name)
+        if not token:
+            return _off(name)
+        key = (name, token, start)
+        pending = _probes.get(key)
+        if pending is None:
+            _probes[key] = future = Future()
+    if pending is not None:
+        return pending.result()
+    try:
+        if name == "blender":
+            status, detail = blender_status()
+        elif name == "codex":
+            status, detail = codex_status()
+        else:
+            status, detail = ensure_live() if start else live_status()
+        with lock:
+            current = permission(name)
+            if current != token:
+                status, detail = "授权已变化", "请重新检测当前状态。"
+            result = dict(enabled=True, status=status, detail=detail) if current else _off(name)
+            future.set_result(result)
+            return result
+    except BaseException as exc:
+        future.set_exception(exc)
+        raise
+    finally:
+        with lock:
+            _probes.pop(key, None)
 
 
 def check_app(name, *, start=False, action="status"):
-    lock = _locks[name]
-    if not lock.acquire(blocking=False):
-        return {"status": "正在检测", "detail": "另一项检测尚未结束，请稍后重试。"}
     try:
         if name in NATIVE:
-            marker = APP_DIR / name
-            if action == "enable":
-                APP_DIR.mkdir(parents=True, exist_ok=True)
-                marker.touch()
-            elif action == "disable":
-                marker.unlink(missing_ok=True)
-            if not marker.is_file():
-                return {"enabled": False, "status": "未启用", "detail": "开启后允许 Agent 调用。"}
-        if name == "blender":
-            status, detail = blender_status()
-        elif name == "wsmj":
+            return _native(name, action, start)
+        lock = _locks[name]
+        if not lock.acquire(blocking=False):
+            return {"status": "正在检测", "detail": "另一项检测尚未结束，请稍后重试。"}
+        try:
             try:
                 from plugins.wsmj.controller import manage
             except ImportError:
                 return {"status": "未安装", "detail": "缺少 WsMJ 插件，请更新 WsMotion。"}
             return manage("start" if start else action)
-        else:
-            status, detail = ensure_live() if start else live_status()
+        finally:
+            lock.release()
     except subprocess.TimeoutExpired:
         status, detail = "检测超时", "请稍后重新检测。"
     except (OSError, ValueError, KeyError, AttributeError):
         status, detail = "检测失败", "请检查本机程序和接入工具是否正常。"
-    finally:
-        lock.release()
     return {"status": status, "detail": detail, "enabled": (APP_DIR / name).is_file()}

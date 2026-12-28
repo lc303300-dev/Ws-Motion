@@ -1,4 +1,4 @@
-import { api } from "./ws.js?v=10";
+import { api } from "./ws.js";
 
 const make=(tag,text)=>{
   const node=document.createElement(tag);

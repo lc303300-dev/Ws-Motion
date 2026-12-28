@@ -2,25 +2,30 @@
 
 import json
 import math
-import os
-import shutil
+from contextlib import nullcontext, suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-from py_aep import AlphaMode, BlendingMode, FootageItem, ImportOptions, KeyframeEase, KeyframeInterpolationType as Interpolation, new, parse
+from py_aep import AlphaMode, BlendingMode, FootageItem, ImportOptions, KeyframeInterpolationType as Interpolation, new, parse
 
+from motionforge.ae import color_curves, color_mixer, editable_tracks, native
+from motionforge.ae.handoff import collect_color, needs_sidecar
+from motionforge.ae.native import apply_track
+from motionforge.ae.package import stage_assets
 from motionforge.ae.spec2ae import Compiler, _layer_local_content_is_static, basis
-from motionforge.core.animation import source_time
+from motionforge.ae.timing import layer_span, source_timing
+from motionforge.core.animation import needs_sampling, source_time
 from motionforge.core.camera_sync import Capture
-from motionforge.export.ffmpeg_pipe import frame_count
-from motionforge.io import project_delivery_directory
+from motionforge.core.timebase import frame_count
+from motionforge.io import atomic_json, project_delivery_directory, publish_with_reports
 
 
 class DirectCompiler(Compiler):
-    def __init__(self, project, root, output):
-        super().__init__(project, root, output)
+    def __init__(self, project, root, output, *, editable=True):
+        super().__init__(project, root, output, editable=editable)
         self.baked = []
+        self.color_layers = set()
         self.bake_run = uuid4().hex
         self.synced_comps = {
             cid for cid, comp in self.project.compositions.items()
@@ -56,8 +61,22 @@ class DirectCompiler(Compiler):
 
     def layer(self, layer, comp, comp_cid, nodes):
         native_nodes = []
-        entry = super().layer(layer, comp, comp_cid, native_nodes)
+        animated = self.editable and needs_sampling(layer) and layer.id not in self._bake_ids[comp_cid]
+        basic = editable_tracks.initial(layer) if animated else layer
+        entry = super().layer(basic, comp, comp_cid, native_nodes)
         records = [*native_nodes, entry] if entry else native_nodes
+        if self.editable:
+            if (entry and comp_cid == "main" and entry["t"] in {"image", "video"}
+                    and layer.id not in self._bake_ids[comp_cid] and not entry.get("cameraSync")
+                    and layer.finishMix is None):
+                self.color_layers.add(layer.id)
+            if animated and entry:
+                editable_tracks.animated_content(entry, layer, self.fps, comp.duration, self.native_text)
+            for record in records:
+                editable_tracks.set_loop_duration(record, comp.duration)
+            if not entry or not entry.get("cameraSync"):
+                nodes.extend(native_nodes)
+                return entry
         unsupported = any(record.get(key) for record in records
                           for key in ("masks", "motionEffects", "soft", "fds", "blur", "shearPart"))
         unsupported |= any(track.get("loop") or any(len(key) > 2 and isinstance(key[2], dict) and key[2].get("fx")
@@ -65,7 +84,7 @@ class DirectCompiler(Compiler):
                            for record in records for name in ("px", "py", "scale", "rot", "op")
                            if (track := record.get(name)))
         if entry and entry.get("cameraSync"):
-            if unsupported:
+            if unsupported and not self.editable:
                 raise ValueError(f"「{entry['label']}」的遮罩、效果或复杂变换需要 After Effects 写入才能保留摄像机。")
             # Retime the enclosing shot, never the rendered plate alone.
             if (layer.timeRemap or layer.loop or layer.playbackRate != 1 or layer.mediaStart or layer.reverseTrim
@@ -104,46 +123,15 @@ class DirectCompiler(Compiler):
         return entry
 
 
-def apply_track(prop, track, fps, factors):
-    def convert(values):
-        mapped = [value * factor for value, factor in zip(values, factors, strict=True)]
-        if len(factors) == 1:
-            return mapped[0]
-        return mapped + list(initial)[len(mapped):]
-
-    initial = prop.value
-    if "v" in track:
-        prop.value = convert(track["v"])
-        return
-    for frame, values, *_ in track["k"]:
-        prop.set_value_at_time(frame / fps, convert(values))
-    for start, end in zip(track["k"], track["k"][1:]):
-        if len(start) < 3:
-            continue
-        start_frame, first, curve = start
-        end_frame, last = end[:2]
-        left, right = prop.nearest_key(start_frame / fps), prop.nearest_key(end_frame / fps)
-        if isinstance(curve, dict):
-            if curve.get("hold"):
-                left.out_interpolation_type = Interpolation.HOLD
-            continue
-        outgoing, incoming = [], []
-        easing = [*curve, *([curve[-1]] * (len(left.out_temporal_ease) - len(curve)))]
-        for x1, y1, x2, y2 in easing:
-            x1, x2 = max(.001, x1), min(.999, x2)
-            index = len(outgoing)
-            delta = (last[index] - first[index]) * factors[index] if index < len(factors) else 0
-            slope = delta * fps / (end_frame - start_frame)
-            outgoing.append(KeyframeEase(slope * y1 / x1, x1 * 100))
-            incoming.append(KeyframeEase(slope * (1 - y2) / (1 - x2), (1 - x2) * 100))
-        left.out_interpolation_type = right.in_interpolation_type = Interpolation.BEZIER
-        left.out_temporal_ease, right.in_temporal_ease = outgoing, incoming
-
-
 def apply_transform(layer, entry, fps, multiplier=(1, 1), offset=(0, 0)):
     transform = layer.transform
-    anchor = [(position + shift) / scale for position, shift, scale in zip(entry["org"], offset, multiplier)]
-    apply_track(transform.anchor_point, {"v": anchor}, fps, (1, 1))
+    anchor = entry["org"]
+    if isinstance(anchor, dict):
+        anchor = {**anchor, "k": [[t, [v + d for v, d in zip(values, offset)], *curve]
+                                 for t, values, *curve in anchor["k"]]}
+    else:
+        anchor = {"v": [v + d for v, d in zip(anchor, offset)]}
+    apply_track(transform.anchor_point, anchor, fps, tuple(1 / s for s in multiplier))
     px, py = entry["px"], entry["py"]
     if "v" in px and "v" in py:
         apply_track(transform.position, {"v": [px["v"][0], py["v"][0]]}, fps, (1, 1))
@@ -153,46 +141,7 @@ def apply_transform(layer, entry, fps, multiplier=(1, 1), offset=(0, 0)):
         apply_track(transform.position.get_separation_follower(1), py, fps, (1,))
     apply_track(transform.scale, entry["scale"], fps, multiplier)
     apply_track(transform.rotation, entry["rot"], fps, (1,))
-    apply_track(transform.opacity, entry["op"], fps, (1,))
-
-
-def apply_time_remap(layer, entry, fps, source_duration, source_fps=None):
-    remap = entry.get("timeRemap")
-    loop = bool(entry.get("loop"))
-    rate = entry.get("rate", 1)
-    if not remap and not loop and rate >= 0:
-        return
-    src_fps = source_fps or fps
-    end_t = max(0.0, (source_duration or 0.0) - 1.0 / src_fps) if source_duration else 0.0
-    layer.time_remap_enabled = True
-    prop = layer.property("ADBE Time Remapping")
-    prop.remove_all_keys()
-    if remap:
-        layer.start_time = 0
-        apply_track(prop, remap, fps, (1,))
-        return
-    in_t = round(entry["inF"], 6) / fps
-    out_t = round(entry["outF"], 6) / fps
-    media_start = entry.get("mediaStart", 0.0)
-    if rate < 0 and not media_start and source_duration:
-        media_start = end_t
-    start_val = max(0.0, min(end_t, media_start)) if source_duration else max(0.0, media_start)
-    end_val = start_val + (out_t - in_t) * rate
-    if loop and source_duration:
-        prop.set_value_at_time(in_t, start_val)
-        prop.set_value_at_time(out_t, end_val)
-        prop.expression = (
-            f"var m = {start_val} + (time - {in_t}) * {rate};\n"
-            f"m - Math.floor(m / {source_duration}) * {source_duration};"
-        )
-    else:
-        clamped = max(0.0, min(end_t, end_val)) if source_duration else max(0.0, end_val)
-        prop.set_value_at_time(in_t, start_val)
-        prop.set_value_at_time(out_t, clamped)
-        prop.expression = (
-            f"var m = {start_val} + (time - {in_t}) * {rate};\n"
-            f"Math.max(0, Math.min(m, {end_t}));"
-        )
+    apply_track(transform.opacity, entry["op"], fps, (entry.get("doc0", {}).get("alpha", 1),))
 
 
 def hold_keys(prop, times, values):
@@ -268,15 +217,51 @@ def verify_shots(shots, readback):
             check_track(a.transform.position, b.transform.position)
 
 
-def write_aep(manifest, compiled, output, progress, before_publish=None):
+def _verify_layers(comps, readback):
+    """Verify layer identities, sources, ordering and controls after binary serialization."""
+    saved = {comp.id: comp for comp in readback.compositions}
+    if len(saved) != len(comps):
+        raise RuntimeError("AEP 合成数量回读失败。")
+
+    def identity(layer):
+        ref = getattr(layer, "source", None)
+        return (type(layer).__name__, layer.id, layer.name, getattr(ref, "id", None),
+                getattr(layer.parent, "id", None), layer.enabled, layer.audio_enabled,
+                layer.time_remap_enabled, layer.effects.num_properties, layer.masks.num_properties)
+
+    def controls(layer):
+        tr = layer.transform
+        props = [tr.anchor_point, tr.position, tr.scale, tr.rotation, tr.opacity]
+        if tr.position.dimensions_separated:
+            props.extend(tr.position.get_separation_follower(i) for i in (0, 1))
+        if layer.time_remap_enabled:
+            props.append(layer.property("ADBE Time Remapping"))
+        return [len(p.keyframes) for p in props]
+
+    for comp in comps:
+        other = saved.get(comp.id)
+        if (not other or (comp.name, comp.width, comp.height, len(comp.layers)) !=
+                (other.name, other.width, other.height, len(other.layers))):
+            raise RuntimeError(f"AEP 合成「{comp.name}」回读失败。")
+        if comp.camera_layers:
+            continue  # verify_shots checks the camera, 3D anchor tracks and plate.
+        for a, b in zip(comp.layers, other.layers, strict=True):
+            if (identity(a) != identity(b) or controls(a) != controls(b)
+                    or abs(a.in_point-b.in_point) > .001 or abs(a.out_point-b.out_point) > .001):
+                raise RuntimeError(f"AEP 图层「{comp.name} / {a.name}」的素材、层级、时间或属性回读不符。")
+
+
+def write_aep(manifest, compiled, output, progress, before_publish=None, *, filename="project.aep",
+              report, exclusive, curves, mixers):
     project = new(version="25.6x101", platform="windows").project
     fps = manifest["fps"]
     root = project.root_folder
     folders = {key: root.add_folder(name) for key, name in
                (("master", "01_Master"), ("scenes", "02_Scenes"), ("components", "03_Components"))}
     media_folder = root.add_folder("04_Assets")
+    fonts = {entry["css"]: entry for entry in manifest["fonts"]}
     comps, media = {}, {}
-    shots = []
+    shots, text_sources, graded = [], [], {}
     documents = {entry["cid"]: json.loads((compiled / entry["file"]).read_text(encoding="utf-8"))
                  for entry in manifest["comps"]}
     total = (len(documents) * 2 + len(manifest["audio"]) + 1
@@ -316,7 +301,7 @@ def write_aep(manifest, compiled, output, progress, before_publish=None):
             color = [int(value) / 255 for value in meta["bg"][4:-1].split(",")]
             comp.add_solid(color, "Background", comp.width, comp.height, 1, comp.duration).locked = True
         contents = documents[meta["cid"]]
-        layers = {}
+        layers, mattes = {}, {}
         nodes = contents.get("nodes", [])
         for entry in contents["layers"]:
             kind = entry["t"]
@@ -324,14 +309,7 @@ def write_aep(manifest, compiled, output, progress, before_publish=None):
             if kind == "comp":
                 layer = comp.add(comps[entry["cid"]])
                 layer.collapse_transformation = entry["collapse"]
-                rate = entry.get("rate", 1)
-                if entry.get("timeRemap") or entry.get("loop") or rate < 0:
-                    layer.start_time = entry["startF"] / fps
-                    apply_time_remap(layer, entry, fps, comps[entry["cid"]].duration, fps)
-                else:
-                    if rate != 1:
-                        layer.stretch = 100.0 / rate
-                    layer.start_time = entry["startF"] / fps - entry.get("mediaStart", 0) / rate
+                source_timing(layer, entry, fps, comps[entry["cid"]].duration, fps)
             elif kind in {"image", "video"}:
                 source = footage(entry["src"], entry["assetName"], video=kind == "video",
                                  premul=bool(entry.get("premulAlpha")))
@@ -358,15 +336,17 @@ def write_aep(manifest, compiled, output, progress, before_publish=None):
                         hold_keys(prop, [t for t, _ in mapping], [v for _, v in mapping])
                     layer.audio_enabled = False
                 elif kind == "video":
-                    rate = entry.get("rate", 1)
-                    if entry.get("timeRemap") or entry.get("loop") or rate < 0:
-                        layer.start_time = entry["inF"] / fps
-                        apply_time_remap(layer, entry, fps, entry.get("sourceDuration", 0), entry.get("sourceFps"))
-                    else:
-                        if rate != 1:
-                            layer.stretch = 100.0 / rate
-                        layer.start_time = entry["inF"] / fps - entry["mediaStart"] / rate
+                    source_timing(layer, entry, fps, entry.get("sourceDuration"), entry.get("sourceFps"))
                     layer.audio_enabled = False
+            elif kind == "text" and entry.get("motionEffects"):
+                source, offset = native.text_effect_source(folders["components"], entry, fonts, comp.duration, fps)
+                text_sources.append(source)
+                layer = comp.add(source)
+                layer.comment = "双击编辑文字。效果、蒙版和运动保留在当前图层。"
+            elif kind == "text":
+                layer = native.text_layer(comp, entry, fonts, fps)
+            elif kind == "vsvg":
+                layer = native.shape_layer(comp, entry, fps)
             elif kind == "box":
                 width, height = entry["size"]["v"]
                 layer = comp.add_solid(entry["bg"]["v"][:3], entry["label"], round(width), round(height), 1, comp.duration)
@@ -380,26 +360,44 @@ def write_aep(manifest, compiled, output, progress, before_publish=None):
                     layer.start_time = entry["startF"] / fps
             else:
                 raise ValueError(f"「{entry['label']}」需要 After Effects 写入。")
-            layer.in_point = round(entry["inF"], 6) / fps
-            layer.out_point = round(entry["outF"], 6) / fps
+            layer_span(layer, entry, fps)
             layer.enabled = entry.get("enabled", True)
             if entry.get("blend", "normal") != "normal":
                 mode = entry["blend"].upper().replace("-", "_")
                 layer.blending_mode = BlendingMode["SILHOUETE_ALPHA" if mode == "SILHOUETTE_ALPHA" else mode]
             layer.name, layer.label = entry["label"], entry["labelColor"]
+            if entry.get("group"):
+                layer.comment = (entry["group"] + "  " + (layer.comment or "")).strip()
             layers[entry["k"]] = layer
             apply_transform(layer, entry, fps, multiplier, offset)
+            native.masks(layer, entry, multiplier, offset, fps)
+            if meta["cid"] == "main" and entry["k"] in curves:
+                color_curves.apply(layer, curves[entry["k"]])
+                graded[layer.id] = color_curves, curves[entry["k"]]
+            elif meta["cid"] == "main" and entry["k"] in mixers:
+                color_mixer.apply(layer, mixers[entry["k"]])
+                graded[layer.id] = color_mixer, mixers[entry["k"]]
+            native.effects(layer, entry, fps, multiplier, offset)
+            if entry.get("shimmer") and not entry.get("motionEffects"):
+                mattes[entry["k"]] = native.shimmer(comp, layer, entry, fps)
             advance()
         for entry in nodes:
             layer = comp.add_null(comp.duration)
+            if "inF" in entry:
+                layer_span(layer, entry, fps)
+                layer.enabled = entry.get("enabled", True)
             layer.name, layer.shy = entry["label"], entry.get("shy", False)
             layer.label = entry["labelColor"]
             layers[entry["k"]] = layer
             apply_transform(layer, entry, fps)
+            if entry.get("shearPart"):
+                native.shear(layer, entry, fps)
             advance()
         for entry in contents["layers"] + nodes:
             if entry.get("parent"):
                 layers[entry["k"]].set_parent_with_jump(layers[entry["parent"]])
+                if matte := mattes.get(entry["k"]):
+                    matte.set_parent_with_jump(layers[entry["parent"]])
         comp.hide_shy_layers = True
         advance()
     comp = comps[manifest["root"]]
@@ -415,12 +413,13 @@ def write_aep(manifest, compiled, output, progress, before_publish=None):
         if entry["fadeIn"] or entry["fadeOut"]:
             levels.expression = (
                 f"var f={entry['fadeIn']}, g={entry['fadeOut']};\n"
-                "var a=Math.min(1,f?(time-inPoint)/f:1,g?(outPoint-time)/g:1);\n"
+                f"var end={entry['start']+entry['dur']};\n"
+                "var a=Math.min(1,f?(time-inPoint)/f:1)*Math.min(1,g?(end-time)/g:1);\n"
                 "var d=20*Math.log(Math.max(1e-5,a))/Math.LN10; [value[0]+d,value[1]+d];"
             )
         layer.move_to_end()
         advance()
-    path = output / "project.aep"
+    path = output / filename
     temporary = output / f".python-{uuid4().hex}.aep"
     try:
         project.save(temporary)
@@ -428,42 +427,77 @@ def write_aep(manifest, compiled, output, progress, before_publish=None):
         progress("checking-aep")
         readback = parse(temporary).project
         verify_shots(shots, readback)
-        if sorted((comp.name, len(comp.layers)) for comp in readback.compositions) != sorted(
-            (comp.name, len(comp.layers)) for comp in [*comps.values(), *shots]
-        ):
-            raise RuntimeError("AEP 合成回读校验失败。")
+        _verify_layers([*comps.values(), *shots, *text_sources], readback)
+        if graded:
+            main = next(comp for comp in readback.compositions if comp.id == comps["main"].id)
+            for layer in main.layers:
+                if layer.id in graded:
+                    effect, settings = graded.pop(layer.id)
+                    effect.verify(layer, settings)
+            if graded:
+                raise RuntimeError("AE 工程缺少调色效果。")
         referenced = [Path(item.file) for item in readback.items.values() if isinstance(item, FootageItem) and item.file]
         if len(referenced) != len(media) or any(not file.is_file() for file in referenced):
             raise RuntimeError("AEP 素材回读校验失败。")
+        report.update(compositions=len(comps) + len(shots) + len(text_sources), media=len(media))
+        atomic_json(compiled / "export-report.json", report)
+        reports = [(compiled / "export-report.json", output / "export-report.json")]
+        sidecar = "assets/color/handoff.json"
+        if (compiled / sidecar).is_file():
+            reports.append((compiled / sidecar, output / sidecar))
         if before_publish:
             before_publish()
-        os.replace(temporary, path)
+        publish_with_reports(temporary, path, reports, replace=not exclusive)
     finally:
         temporary.unlink(missing_ok=True)
-    return path, len(comps) + len(shots), len(media)
+    return path
 
 
-def export_direct(project, root: Path, *, progress, before_publish=None, delivery=None, output_dir=None):
+def export_direct(project, root: Path, *, progress, before_publish=None, delivery=None, output_dir=None,
+                  editable=True, filename="project.aep", exclusive=False):
+    if not editable and needs_sidecar(project):
+        raise ValueError("调色或 AI 效果需要附带交接文件，请选择可编辑分层。")
     output = output_dir or (delivery or project_delivery_directory(root)) / "after-effects" / "direct"
-    cache = root / ".cache"
-    cache.mkdir(exist_ok=True)
-    with TemporaryDirectory(prefix="aep-", dir=cache) as temporary:
+    if Path(filename).name != filename or Path(filename).suffix.lower() != ".aep":
+        raise ValueError("AE 文件名无效")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    if exclusive and output.exists():
+        raise FileExistsError(f"导出目录已存在：{output.name}")
+    # Stage on the destination volume so a large media handoff needs no
+    # second copy, even if the project and the delivery use different drives.
+    with TemporaryDirectory(prefix=".studio-aep-", dir=output.parent) as temporary:
         compiled = Path(temporary)
         progress("packaging")
-        compiler = DirectCompiler(project, root, compiled)
+        compiler = DirectCompiler(project, root, compiled, editable=editable)
+        compiler.previous_assets = None if exclusive else output / "assets"
         manifest = compiler.compile(progress=lambda done, total: progress("packaging", done, total))
-        assets = output / "assets"
-        assets.mkdir(parents=True, exist_ok=True)
-        sources = list((compiled / "assets").iterdir())
-        for index, source in enumerate(sources, start=1):
-            target = assets / source.name
-            if not target.exists():
-                try:
-                    os.replace(source, target)
-                except OSError:
-                    shutil.move(str(source), str(target))
-            progress("packaging", index, len(sources))
-        progress("writing-aep")
-        path, comp_count, media_count = write_aep(manifest, compiled, output, progress, before_publish)
-    return {"aep": str(path), "engine": "direct", "compositions": comp_count, "media": media_count,
-            "bakedLayers": compiler.baked}
+        curves, mixers = {}, {}
+        sidecar = collect_color(project, root, compiled, color_layers=compiler.color_layers,
+                                curves=curves, mixers=mixers)
+        if not sidecar and not exclusive:
+            # A CLI re-export can remove the last grade. Clear the previous
+            # program-generated instructions as part of the same publication.
+            previous = output / "assets/color/handoff.json"
+            if previous.is_file() and not previous.is_symlink() and previous.stat().st_size < 16 * 1024**2:
+                with suppress(OSError, ValueError, AttributeError):
+                    prior = json.loads(previous.read_text(encoding="utf-8"))
+                    if str(prior.get("note", "")).startswith("AE 使用独立原片。"):
+                        atomic_json(compiled / "assets/color/handoff.json",
+                                    {"note": "本次导出没有额外调色或 AI 处理。", "layers": [], "adjustments": []})
+        counts = {}
+        for comp in compiler.project.compositions.values():
+            for layer in comp.layers:
+                counts[layer.type] = counts.get(layer.type, 0) + 1
+        aligned = [dict(assetId=k, original=m["originalSrc"], file=m["src"], fps=24)
+                   for k, m in compiler.media.items() if "originalSrc" in m]
+        report = {"engine": "direct" if editable else "compat", "editable": editable, "colorSidecar": sidecar,
+                  "alignedSources": aligned, "nativeCurves": list(curves), "nativeMixers": list(mixers),
+                  "layers": counts, "audioTracks": len(manifest["audio"]),
+                  "bakedLayers": compiler.baked, "notes": list(dict.fromkeys(compiler.notes))}
+        with stage_assets(compiled, output, progress, exclusive=exclusive):
+            progress("writing-aep")
+            faces = compiler.registry.postscript.values()
+            with native.font_index(faces) if manifest["fonts"] else nullcontext():
+                path = write_aep(manifest, compiled, output, progress, before_publish,
+                                 filename=filename, report=report, exclusive=exclusive, curves=curves, mixers=mixers)
+    return {"aep": str(path), **report}

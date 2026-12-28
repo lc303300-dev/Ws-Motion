@@ -142,7 +142,7 @@ MotionForgeWork\
 ├── AGENTS.md                       # 跨 Agent 唯一总宪法（Antigravity/Codex/DSH 通用）
 ├── CLAUDE.md / CODEX.md            # 薄入口文件（仅指向 AGENTS.md，防不同宿主漏读）
 ├── TASKS.md                        # 全局活跃/归档任务总账
-├── TASKS.template.md               # 空白台账模板
+├── docs/operations/TASKS.template.md               # 空白台账模板
 ├── pyproject.toml                  # Python 依赖声明（uv/pip 一键复现）
 ├── fonts\                          # 工作区级完整中英文字库池 + registry.json（避开子集缺字）
 │

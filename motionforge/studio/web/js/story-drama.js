@@ -1,4 +1,6 @@
+import {pendingReceipt,receiptLabel as status} from "./story-receipt.js";
 import {cliPermission} from "./story-image-route.js";
+import {draftRecipient,noteDraft} from "./conversation.js";
 // A single writing surface. Only three documents are exposed to the author.
 import {cardShelf,scriptMentions} from "./story-drama-views.js";
 import {cardWorkshop} from "./story-card-workshop.js";
@@ -16,7 +18,7 @@ const nextPage={brief:"execution",novel:"execution",execution:"prompts"};
 const pageFor=k=>({outline:"novel",dialogue:"novel",diagnosis:"novel",director:"execution",
   groups:"execution",style:"prompts",delivery:"prompts"}[k]||k);
 const empty=name=>({name,pages:{},materials:[],warnings:{},batch:""});
-const status=r=>r.state==="failed"?"未送达":r.state==="received"?"已回复":r.acknowledged?"已接收":"已发送";
+
 // A verified source used by the displayed cut is visible without a silent project import.
 function includeArchive(model,state,firstEpisode){
   const byId=new Map(model.materials.map(c=>[c.id,c]));
@@ -189,7 +191,9 @@ export function dramaDesk({root,activity,api,read,version,token,storage,el,butto
       if(value!==name){
         for(const section of Object.keys(pages))for(const kind of ["draft","ask"]){
           const old=key(kind,section),next=key(kind,section,value);
-          if(storage(old)){storage(next,storage(old));storage(old,null);}
+          for(const suffix of kind==="ask"?["",".recipient"]:[""]){
+            if(storage(old+suffix)!=null){storage(next+suffix,storage(old+suffix));storage(old+suffix,null);}
+          }
         }
         if(localNames().includes(name)){keepName(name,false);keepName(value,true);}
         name=value;model.name=name;remember();render();
@@ -463,7 +467,7 @@ export function dramaDesk({root,activity,api,read,version,token,storage,el,butto
     const all=conversations();
     activity.hidden=!all.length;
     activity.textContent="沟通";
-    const pending=all.filter(r=>["sending","queued"].includes(r.state));
+    const pending=all.filter(r=>pendingReceipt(r));
     activity.classList.toggle("active",!!pending.length);
     const view=sheet.querySelector(".d-last");
     if(!view)return;
@@ -498,22 +502,31 @@ export function dramaDesk({root,activity,api,read,version,token,storage,el,butto
     const workshop=pop.open&&pop.dataset.work;
     if(pop.open&&!workshop)pop.close();
     if(!destination&&options.draw?.permission!==cliPermission){
-      if(options.draw||options.generate||options.prepare)return message("请在当前 Agent 对话中说「把这个对话关联到 Studio 工程 "+read().project+"」。",true);
+      if(options.draw||options.generate||options.prepare)return message("接收对话已断开，请点「连接 Agent」核对后再提交。",true);
       return copy("请按 knowledge/guides/"+(ad?"ad":"drama")+".md 读取 WsMotion 工程 "+JSON.stringify(read().project)+
         " 的 "+JSON.stringify(name)+"，只回填 "+pages[focus][0]+"（"+focus+"）。只写脚本，不生成媒体。\n"+note);
     }
     lock(true);
     try{
-      const result=await api(apiPath+"/request",{...stamp,destination,episode:name,stage:focus,
-        requestId:token(),text:note,...options});
+      const requestId=token();
+      let result;
+      try {
+        result=await api(apiPath+"/request",{...stamp,destination,episode:name,stage:focus,
+          requestId,text:note,...options});
+      } catch(error) {
+        // The server may have committed a receipt before the response was lost.
+        await refresh(true);
+        const receipt=read().scriptRequests.find(r=>r.requestId===requestId&&r.episode===sourceName);
+        if(!receipt||receipt.deliveryUncertain||!["received","queued"].includes(receipt.state))throw error;
+        result={receipt:receipt.id,notice:"已核对本次回执，"+status(receipt)+"，未重复提交。"};
+      }
       await refresh(true);
       lock(false);
-      if(focus===stage&&!options.generate)storage(key("ask",focus),null);
       if(valid(focus))choose(focus,ad?openShot:"",result.receipt);
       else if(workshop)await load(true);
       else render(true);
       if(workshop)return result;
-      show(options.draw?"生图请求已发送，结果回到卡片里":options.generate?"请求已发送，成片可在即梦选片查看":ad?"已交给 Agent，结果会回到镜头卡":"已交给 Agent，结果会写回这份脚本");
+      show(result.notice||(options.draw?"生图请求已发送，结果回到卡片里":options.generate?"请求已发送，成片可在即梦选片查看":ad?"已交给 Agent，结果会回到镜头卡":"已交给 Agent，结果会写回这份脚本"));
       return result;
     }catch(e){
       await refresh(true);message(e.message,true);
@@ -522,14 +535,22 @@ export function dramaDesk({root,activity,api,read,version,token,storage,el,butto
   function feedback(code=""){
     const target=ad&&typeof code==="string"&&code?"镜 "+code+" · ":"";
     const fields=modal(target+"改写"+pages[stage][0]),note=el("textarea");
-    note.rows=4;note.maxLength=3600;note.placeholder="你想怎么改？";note.value=storage(key("ask"))||"";
+    note.rows=4;note.maxLength=3600;note.placeholder="你想怎么改？";
     const focus=stage;
-    const send=button(read().destination?"发给 Agent":"复制任务",()=>{
-      if(note.value.trim())request(focus,"请根据已有内容改写"+pages[focus][0]+"。"+(target?"只改"+target+"保留其余镜头。":"")+"我的要求如下。\n"+note.value.trim());
+    const draft=noteDraft(read,storage,key("ask",focus),note,()=>{
+      send.title=send.textContent=recipient.target?"发给 Agent":"复制任务";
+      note.focus();
+    });
+    const {recipient}=draft;
+    const send=button(recipient.target?"发给 Agent":"复制任务",async()=>{
+      if(!recipient.check())return message("接收对话已变化，请核对。",true);
+      if(!note.value.trim())return;
+      draft.save();
+      if(await request(focus,"请根据已有内容改写"+pages[focus][0]+"。"+(target?"只改"+target+"保留其余镜头。":"")+"我的要求如下。\n"+note.value.trim()))draft.clear();
     },"primary");
-    note.oninput=()=>{send.disabled=!note.value.trim();storage(key("ask"),note.value);};
+    note.oninput=()=>{send.disabled=!note.value.trim();};
     note.oninput();
-    fields.append(note,rowButtons(button("取消",()=>pop.close()),send));note.focus();
+    fields.append(note,rowButtons(button("取消",()=>pop.close()),recipient.button,send));note.focus();
   }
   async function next(){
     if(stage==="prompts"){
@@ -560,10 +581,7 @@ export function dramaDesk({root,activity,api,read,version,token,storage,el,butto
   }
   function generate(){
     const fields=modal(name+" · 即梦视频生成");
-    if(!read().destination){
-      fields.append(el("p","","请在要使用的 Agent 对话里说「关联到 Studio 工程 "+read().project+"」。关联后才能提交。"));
-      return;
-    }
+    const recipient=draftRecipient(read,()=>{ok.disabled=!recipient.target;});
     const inputs=new Map();
     for(const c of model.materials){
       if(c.disabled||!c.assetId)continue;
@@ -589,11 +607,13 @@ export function dramaDesk({root,activity,api,read,version,token,storage,el,butto
     if(row()?.states.prompts==="changed")fields.append(warn("执行稿或卡片有变化，请先核对即梦 AI 脚本。"));
     fields.append(el("p","","将本集即梦 AI 脚本和勾选的素材交给 Agent 提交即梦。整批报价超过 100 积分或查不到报价时会暂停。"));
     const ok=button("确认生成",()=>{
+      if(!recipient.check())return message("接收对话已变化，请核对。",true);
       const assets=[...fields.querySelectorAll("input:checked")].map(a=>a.value);
       request("prompts","请按本集即梦 AI 脚本生成视频，只使用勾选的参考素材。整批报价不明或超过 100 积分请先停下，完成后放回即梦选片。",
         {generate:{assets,permission:"generate-this-episode-with-quoted-total-at-most-100"}});
     },"primary");
-    fields.append(rowButtons(button("取消",()=>pop.close()),ok));
+    ok.disabled=!recipient.target;
+    fields.append(rowButtons(button("取消",()=>pop.close()),recipient.button,ok));
   }
   function seeGroup(id){
     const shot=read().shots.find(s=>s.id===id);
@@ -731,7 +751,7 @@ export function dramaDesk({root,activity,api,read,version,token,storage,el,butto
       sheet.append(warning);
     }
     const state=()=>{
-      const waitingFor=read().scriptRequests.filter(r=>r.episode===name&&["queued","sending"].includes(r.state));
+      const waitingFor=read().scriptRequests.filter(r=>r.episode===name&&pendingReceipt(r));
       const pending=waitingFor.some(r=>r.stage===stage&&!r.generate);
       field.placeholder=pending?"已交给 Agent，结果会出现在这里。":pages[stage][1];
       const underway=waitingFor.some(r=>stage==="prompts"?r.generate:r.stage===nextPage[stage]);

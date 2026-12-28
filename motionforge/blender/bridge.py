@@ -11,7 +11,7 @@ import tempfile
 import time
 from uuid import uuid4
 
-from motionforge.io import atomic_json
+from motionforge.io import atomic_json, replace_file
 
 FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -131,7 +131,7 @@ def copy_media(source, root, audio, verified):
         key = digest(pending)
         movie = directory/(key+pending.suffix)
         if movie.is_symlink() or not movie.exists() or digest(movie) != key:
-            pending.replace(movie)
+            replace_file(pending, movie)
         wav = None
         if audio:
             sound = Path(tmp)/"mix.wav"

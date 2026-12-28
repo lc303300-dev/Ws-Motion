@@ -4,6 +4,7 @@ import tempfile
 
 from PIL import Image, ImageChops, ImageDraw, PngImagePlugin
 
+from motionforge.io import replace_file
 from .agent_context import folder
 from .review import fingerprint
 
@@ -30,7 +31,7 @@ def compare(path, sheet, times, fps, cols, tile, pad, label, region):
         temp = tmp.name
     try:
         sheet.save(temp, pnginfo=info)
-        os.replace(temp, reference)
+        replace_file(temp, reference)
     finally:
         if os.path.exists(temp):
             os.unlink(temp)

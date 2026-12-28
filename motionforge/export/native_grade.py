@@ -23,12 +23,25 @@ SLIDERS = {
 
 def check_editable(project):
     if any(f.kind == "neural" and f.enabled for f in project.adjustments):
-        raise ValueError("请先在时间线上关闭 DLSS，再导出剪映或 Pr 工程")
-    for layer in project.compositions["main"].layers:
-        if not layer.enabled or layer.type != "video":
-            continue
-        if layer.loop or layer.timeRemap or layer.reverseTrim or layer.playbackRate <= 0:
-            raise ValueError(f"{layer.id} 可编辑工程只支持正向恒定变速")
+        raise ValueError("请关闭 DLSS，或明确选择仅本次交接未增强原片")
+
+
+def editing_copy(project, originals_only):
+    """A one-off, explicitly requested handoff never changes live effect switches."""
+    active = [f for f in project.adjustments if f.kind == "neural" and f.enabled]
+    if not originals_only or not active:
+        check_editable(project)
+        return project, None
+    adjustments = [f.model_copy(update={"enabled": False}) if f.kind == "neural" else f
+                   for f in project.adjustments]
+    copy = project.model_copy(update={"adjustments": adjustments})
+    check_editable(copy)
+    notes = dict(note="本次交接仅使用未增强原片。以下是原工程中的 DLSS 设置，不会在剪辑软件中自动套用。",
+                 fps=project.meta.fps,
+                 adjustments=[f.model_dump(exclude_none=True) for f in active],
+                 clips=[dict(layer=l.id, finishMix=l.finishMix.model_dump())
+                        for l in project.compositions["main"].layers if l.finishMix is not None])
+    return copy, notes
 
 
 def bundle_path():
@@ -94,8 +107,8 @@ def bind_local_luts(data):
     return matched
 
 
-def register_sources(meta, data, count):
-    ids = {s["material_id"] for s in data["tracks"][0]["segments"][:count]}
+def register_sources(meta, data, segments):
+    ids = {s["material_id"] for s in segments}
     group = next(g for g in meta["draft_materials"] if g["type"] == 0)
     now = int(time.time())
     for item in data["materials"]["videos"]:
@@ -109,19 +122,28 @@ def register_sources(meta, data, count):
             sub_time_range={"start":-1, "duration":-1}))
 
 
-def attach_grades(data, shots, project, root, package):
+def attach_grades(data, shots, project, root, package, *, segments=None, in_main=None):
     bundle = bundle_path()
     effects = data["materials"].setdefault("effects", [])
     sources = {m["id"]:m for m in data["materials"]["videos"]}
     manifest = []
     combined = {}
-    for layer, seg in zip(shots, data["tracks"][0]["segments"]):
+    if segments is None:
+        segments = data["tracks"][0]["segments"][:len(shots)]
+    if in_main is None:
+        in_main = [True] * len(shots)
+    for layer, seg, main in zip(shots, segments, in_main, strict=True):
         material = sources[seg["material_id"]]
         if not material.get("local_material_id"):
             material["local_material_id"] = str(uuid.uuid4()).upper()
+        if not main:
+            # Studio applies cut adjustments only to direct children of main.
+            manifest.append(dict(id=layer.id, source=Path(material["path"]).name,
+                                 sourceIn=layer.mediaStart, speed=layer.playbackRate, grade=None, lut=None))
+            continue
         asset = project.assets[layer.assetId]
         grade = layer.grade or ClipGrade()
-        lut = grade.inputLut or asset.inputLut
+        lut = (grade.inputLut or asset.inputLut) if grade.enabled else None
         cube = cut_color.cube_path(root, lut) if lut else None
         if cube:
             cut_color.read_cube(*cube)

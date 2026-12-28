@@ -1,5 +1,5 @@
-import { projectId } from "./ws.js?v=9";
-import { binFolders } from "./bin-folders.js?v=4";
+import { projectId } from "./ws.js";
+import { binFolders } from "./bin-folders.js";
 import { confirmDelete } from "./confirm.js";
 
 const $ = id => document.getElementById(id);

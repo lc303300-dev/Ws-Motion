@@ -1,9 +1,12 @@
+import {noteReceipt,receiptLabel} from "./story-receipt.js";
+import {draftRecipient} from "./conversation.js";
+import { videoSeekTime } from "./media-time.js";
 // One source player. Changing the search, project metadata or the inbox never rebuilds a playing item.
 import {sourceList} from "./story-source-list.js";
 import {compare} from "./story-compare.js";
 import {segmentEditor} from "./story-segments.js";
 
-export function reviewScreen({referenceUI,dialog,host,api,read,active,refresh,version,go,storage,token,el,button,notify,plan,focus,updateBack}){
+export function reviewScreen({referenceUI,dialog,host,api,read,active,refresh,version,go,storage,token,el,button,notify,plan,confirmation,focus,updateBack}){
   const root=el("div","screen");
   root.innerHTML=`<div class="screen-stage">
     <button class="screen-prev" aria-label="上一条" title="上一条 ←" data-icon="left" data-icon-only>‹</button>
@@ -28,7 +31,8 @@ export function reviewScreen({referenceUI,dialog,host,api,read,active,refresh,ve
   const label=r=>(r.label==="原片"?r.shot?.title:"")||r.label||r.title||r.shot?.title||"即梦视频";
   const ready=r=>!!(r.key||r.assetId);
   const picture=r=>(r.purpose||"picture")==="picture";
-  const query=r=>new URLSearchParams({project:read().project,...(r.key?{key:r.key}:{asset:r.assetId})});
+  const original=r=>r.sourceRevision?{key:r.key,sourceRevision:r.sourceRevision}:{key:r.key};
+  const query=r=>new URLSearchParams({project:read().project,...(r.key?original(r):{asset:r.assetId})});
   const mediaURL=r=>r.key?"/api/story/history?"+query(r):
     (r.kind==="image"?"/media/":"/media-proxy/")+encodeURIComponent(r.assetId)+"?"+new URLSearchParams({project:read().project});
   const thumbURL=r=>"/api/story/thumbnail?"+query(r);
@@ -42,7 +46,7 @@ export function reviewScreen({referenceUI,dialog,host,api,read,active,refresh,ve
       place(r,true,control);
     }});
   const {strip}=catalog;
-  const stampKey=r=>"mf.source.parts."+JSON.stringify([read().project,r.key]);
+  const stampKey=r=>"mf.source.parts."+JSON.stringify([read().project,r.key,...(r.sourceRevision?[r.sourceRevision]:[])]);
   const lastKey=()=>"mf.source.last."+read().project;
   let list=[],current,player,busy=false,gridMode=false,anchor,opening=null,disposed=false;
   let playback="",messageDraft=null,closeParts=null;
@@ -317,7 +321,7 @@ export function reviewScreen({referenceUI,dialog,host,api,read,active,refresh,ve
         return;
       }
       const saved=purpose==="picture"?readDraft(stampKey(r)):null;
-      commit(r,{key:r.key,shot:shot.id,purpose,adopt,...(saved||{})},message,"story/attach").catch(()=>{});
+      commit(r,{...original(r),shot:shot.id,purpose,adopt,...(saved||{})},message,"story/attach").catch(()=>{});
     };
     if(focus()){
       const target=read().shots.find(s=>s.id===focus());
@@ -361,14 +365,14 @@ export function reviewScreen({referenceUI,dialog,host,api,read,active,refresh,ve
     const v=player;
     if(!v?.pause)return;
     v.pause();
-    const run=()=>{if(v===player)v.currentTime=Math.min(v.duration,at);};
+    const run=()=>{if(v===player)v.currentTime = videoSeekTime(Math.min(v.duration,at));};
     if(v.readyState>=1)run();else v.addEventListener("loadedmetadata",run,{once:true});
   }
   function parts(r){
     if(!player?.pause||busy)return;
     pause();dismiss();notify("");
     const base=version(),local=!!r.key;
-    const origin=local?{key:r.key}:{shot:r.shot.id,takeId:r.id};
+    const origin=local?original(r):{shot:r.shot.id,takeId:r.id};
     root.classList.add("writing","splitting");editor.hidden=false;
     closeParts=segmentEditor({take:marks(r),at:time(),local,
       inline:{host:editor,video:player,
@@ -397,10 +401,9 @@ export function reviewScreen({referenceUI,dialog,host,api,read,active,refresh,ve
     const recorded=marks(r)?.segments||[];
     const selected=(replay&&!r.key?null:segment)||recorded.find((x,i)=>
       x.start<=seconds&&(seconds<x.end||i===recorded.length-1&&seconds===x.end));
-    const key="mf.screen.note."+JSON.stringify([data.project,id(r),selected?.id||""]);
+    const key="mf.screen.note."+JSON.stringify([data.project,id(r),selected?.id||"",...(r.sourceRevision?[r.sourceRevision]:[])]);
     const draft=readDraft(key)||{text:"",protect:"",seconds,requestId:token()};
     if(selected&&(draft.seconds<selected.start||draft.seconds>selected.end))draft.seconds=seconds;
-    const destination=data.destination;
     if(!replay&&draft.text)seek(draft.seconds);
     root.classList.add("writing");editor.hidden=false;
     const area=el("div","screen-input");
@@ -412,12 +415,23 @@ export function reviewScreen({referenceUI,dialog,host,api,read,active,refresh,ve
     protect.maxLength=600;protect.placeholder="哪些地方要保留？";protect.value=draft.protect||"";
     protect.hidden=!protect.value;
     const save=()=>{
-      draft.text=field.value;draft.protect=protect.value;
+      draft.text=field.value;draft.protect=protect.value;draft.destination=recipient.target;
+      const receipt=noteReceipt(read().rounds,draft);
+      if(receipt==="confirmed")draft.text=draft.protect=field.value=protect.value="";
+      if(receipt==="confirmed"||receipt==="changed"||receipt==="failed")draft.requestId=token();
       storage(key,draft.text||draft.protect?JSON.stringify(draft):null);
-      send.disabled=!draft.text.trim()||busy;
+      const changed=!recipient.check();
+      recipient.button.disabled=busy||receipt==="waiting";
+      send.disabled=!draft.text.trim()||busy||receipt==="waiting"||changed;
+      send.title=receipt==="waiting"?"正在确认送达，请勿重复发送":changed?"接收对话已变化，请核对":
+        receipt==="uncertain"?"尚未确认送达，重发前请核对对话":"";
       field.style.height="auto";field.style.height=field.scrollHeight+2+"px";
     };
-    const send=button(destination?"发送":"复制给 Agent",dispatch,"primary");
+    const send=button(data.destination?"发送":"复制给 Agent",dispatch,"primary");
+    const recipient=draftRecipient(read,()=>{
+      send.textContent=recipient.target?"发送":"复制给 Agent";
+      save();field.focus({preventScroll:true});
+    },draft.destination);
     const keep=button("保留项",()=>{
       protect.hidden=!protect.hidden;if(!protect.hidden)protect.focus();
     },"screen-lock");
@@ -427,7 +441,7 @@ export function reviewScreen({referenceUI,dialog,host,api,read,active,refresh,ve
       if(e.isComposing||e.keyCode===229)return;
       if(e.key==="Enter"&&(e.ctrlKey||e.metaKey)){e.preventDefault();send.click();}
     };
-    area.append(tag,field,keep,send,close);
+    area.append(tag,field,keep,recipient.button,send,close);
     const history=el("div","screen-history"),notes=rounds(r);
     function fill(){
       history.replaceChildren();
@@ -436,20 +450,21 @@ export function reviewScreen({referenceUI,dialog,host,api,read,active,refresh,ve
       if(here>0)all.unshift(...all.splice(here,1));
       for(const f of all){
         const line=el("div");
-        const intro=[stamp(f.seconds),f.segment?.title,f.state==="failed"?"未送达":f.reply?"已回复":f.acknowledged?"已收到":"已发送"];
+        const intro=[stamp(f.seconds),f.segment?.title,receiptLabel(f)];
         line.append(button(intro.filter(Boolean).join(" · "),()=>{seek(f.seconds);write(current,f.seconds,f.segment,f);}),
           el("span","",f.text+(f.protect?"　保留 · "+f.protect:"")));
         if(f.reply)line.append(el("p","",f.reply));
         history.append(line);
       }
     }
-    messageDraft={update:fill};updateBack();
+    messageDraft={update:()=>{fill();if(!busy)save();}};updateBack();
     editor.append(area,protect);
     if(notes.length||replay){fill();editor.append(history);}
     save();
     if(!replay)field.focus({preventScroll:true});
     async function dispatch(){
       if(send.disabled||busy)return;
+      const destination=recipient.target;
       if(!destination){
         const text=["【即梦原片】",data.project,label(r),r.submitId||r.taskId,r.shot?.title,
           selected&&selected.title+" "+selected.start+"–"+selected.end+" 秒",stamp(draft.seconds),
@@ -458,21 +473,26 @@ export function reviewScreen({referenceUI,dialog,host,api,read,active,refresh,ve
         catch{field.select();notify("请按 Ctrl+C 复制意见");}
         return;
       }
+      if(noteReceipt(read().rounds,draft)==="uncertain"){
+        if(!await confirmation("上次发送可能已入队。已核对接收对话并确认需要重发吗？","确认重发"))return;
+        if(busy||!field.isConnected||send.disabled||noteReceipt(read().rounds,draft)!=="uncertain")return;
+        draft.requestId=token();
+        save();
+      }
       if(data.fingerprint!==read().fingerprint||destination!==read().destination){
         notify("工程或接收对话已变，请重新点片名核对");return;
       }
-      const source=r.key?{sourceKey:r.key}:{shot:r.shot.id,takeId:r.id};
+      const source=r.key?{sourceKey:r.key,sourceRevision:r.sourceRevision}:{shot:r.shot.id,takeId:r.id};
       busy=true;field.disabled=protect.disabled=send.disabled=close.disabled=true;
       try{
-        await api("story/message",{...source,...draft,fingerprint:base.fingerprint,destination,segment:selected});
-        storage(key,null);dismiss();notify("意见已入队");
+        const result=await api("story/message",{...source,...draft,fingerprint:base.fingerprint,destination,segment:selected});
+        storage(key,null);dismiss();notify(result.notice||"意见已入队");
       }catch(e){notify(e.message);}
       finally{
         await refresh(true);busy=false;
         if(!disposed){
-          const receipt=read().rounds.find(f=>f.requestId===draft.requestId);
-          if(receipt?.state==="failed"){draft.requestId=token();save();}
           field.disabled=protect.disabled=send.disabled=close.disabled=false;
+          if(field.isConnected)save();
           render();
         }
       }

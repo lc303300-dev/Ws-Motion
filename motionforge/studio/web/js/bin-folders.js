@@ -1,6 +1,6 @@
 import {action as styleAction} from "./actions.js";
-import {projectId} from "./ws.js?v=9";
-import {releaseStrip, stripArt} from "./strip.js?v=3";
+import {projectId} from "./ws.js";
+import {releaseStrip, stripArt} from "./strip.js";
 
 const $ = id => document.getElementById(id);
 const binType = "application/x-motion-bin";

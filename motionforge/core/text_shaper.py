@@ -26,6 +26,7 @@ class Layout:
     glyphs: tuple[Glyph, ...]
     bounds: tuple[float, float, float, float]
     blob: skia.TextBlob | None
+    lines: tuple[str, ...]
 
 
 @lru_cache(maxsize=128)
@@ -193,4 +194,4 @@ class TextShaper:
                 glyphs.append(replace(glyph, x=x, y=glyph.y + y,
                                       block=block_start + block_by_char.get(glyph.cluster, 0)))
             block_start += len(blocks)
-        return Layout(tuple(glyphs), ink_bounds(glyphs), blob_for(glyphs))
+        return Layout(tuple(glyphs), ink_bounds(glyphs), blob_for(glyphs), tuple(row[0] for row in rows))

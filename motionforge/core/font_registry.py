@@ -6,14 +6,15 @@ import os
 import sys
 import tempfile
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 
 import skia
-from fontTools.ttLib import TTCollection, TTFont
+from fontTools.ttLib import TTCollection, TTFont, TTLibError
 from fontTools.varLib.instancer import instantiateVariableFont
 
+from motionforge.io import replace_file
 from motionforge.schema.project import FontSpec, Project, resolve_asset
 
 
@@ -38,11 +39,19 @@ class Face:
     path: Path
     index: int = 0
     ae_name: str | None = None
+    version: str | None = field(default=None, compare=False)
+    # One stat per face resolution invalidates the cmap, shaping and Skia
+    # caches together when a project replaces a font at the same path.
+    stamp: tuple = field(init=False, repr=False)
+
+    def __post_init__(self):
+        stat = self.path.stat()
+        object.__setattr__(self, "stamp", (stat.st_ino, stat.st_size, stat.st_mtime_ns))
 
 
 @lru_cache(maxsize=64)
 def font_info(face: Face):
-    with TTFont(face.path, fontNumber=face.index, lazy=True) as font:
+    with face.path.open("rb") as source, TTFont(source, fontNumber=face.index, lazy=True) as font:
         weight = next((axis for axis in font["fvar"].axes if axis.axisTag == "wght"), None) if "fvar" in font else None
         limits = (weight.minValue, weight.maxValue) if weight else None
         return frozenset((font.getBestCmap() or {}).keys()), font["name"].getDebugName(6), limits
@@ -51,6 +60,13 @@ def font_info(face: Face):
 @lru_cache(maxsize=64)
 def font_bytes(face: Face) -> bytes:
     return face.path.read_bytes()
+
+
+@lru_cache(maxsize=64)
+def _system_face(face: Face) -> Face:
+    with face.path.open("rb") as stream, TTFont(stream, fontNumber=face.index, lazy=True) as font:
+        names = font["name"]
+        return Face(face.path, face.index, names.getDebugName(6), names.getDebugName(5))
 
 
 def is_drawable(char):
@@ -62,17 +78,21 @@ def _discover_font_files() -> list[Path]:
     if os.name == "nt":
         import winreg
 
-        directories = set()
+        files = set()
         key = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts"
-        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as registry:
-            count = winreg.QueryInfoKey(registry)[1]
-            for position in range(count):
-                _, filename, _ = winreg.EnumValue(registry, position)
-                if isinstance(filename, str):
-                    path = WINDOWS_FONTS / filename
-                    if path.suffix.lower() in FONT_SUFFIXES and path.is_file():
-                        directories.add(path)
-        return sorted(directories)
+        local = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local") / "Microsoft/Windows/Fonts"
+        for hive, root in ((winreg.HKEY_LOCAL_MACHINE, WINDOWS_FONTS), (winreg.HKEY_CURRENT_USER, local)):
+            try:
+                with winreg.OpenKey(hive, key) as registry:
+                    for position in range(winreg.QueryInfoKey(registry)[1]):
+                        _, filename, _ = winreg.EnumValue(registry, position)
+                        if isinstance(filename, str):
+                            path = root / filename
+                            if path.suffix.lower() in FONT_SUFFIXES and path.is_file():
+                                files.add(path)
+            except OSError:
+                continue
+        return sorted(files)
 
     roots = MACOS_FONT_DIRS if sys.platform == "darwin" else LINUX_FONT_DIRS
     found: list[Path] = []
@@ -97,16 +117,17 @@ def installed_fonts() -> dict[str, Face]:
     result, base_families = {}, {}
     for path in _discover_font_files():
         try:
-            if path.suffix.lower() in {".ttc", ".otc"}:
-                collection = TTCollection(path, lazy=True)
-                fonts = collection.fonts
-            else:
-                fonts = [TTFont(path, lazy=True)]
-            try:
+            # The TTFont constructor can fail before its context manager
+            # starts, notably for non-SFNT files in Windows' Fonts folder.
+            with path.open("rb") as stream:
+                if path.suffix.lower() in {".ttc", ".otc"}:
+                    fonts = TTCollection(stream, lazy=True).fonts
+                else:
+                    fonts = [TTFont(stream, lazy=True)]
                 for index, font in enumerate(fonts):
                     names = font["name"]
                     ae_name = names.getDebugName(6)
-                    face = Face(path, index, ae_name)
+                    face = Face(path, index, ae_name, names.getDebugName(5))
                     for name in (ae_name, names.getDebugName(4)):
                         if name:
                             result.setdefault(name.casefold(), face)
@@ -115,10 +136,7 @@ def installed_fonts() -> dict[str, Face]:
                             regular = (names.getDebugName(2) or "").casefold() in {"regular", "normal", "book"}
                             if regular or name.casefold() not in base_families:
                                 base_families[name.casefold()] = face
-            finally:
-                for font in fonts:
-                    font.close()
-        except (OSError, KeyError, ValueError):
+        except (OSError, KeyError, ValueError, TTLibError):
             continue
     return {**base_families, **result}
 
@@ -158,7 +176,7 @@ def skia_face(face: Face, weight: float | None):
                     Path(temporary.name).unlink(missing_ok=True)
                     raise
             try:
-                os.replace(temporary.name, path)
+                replace_file(temporary.name, path)
             finally:
                 Path(temporary.name).unlink(missing_ok=True)
     static = Face(path, ae_name=face.ae_name)
@@ -176,6 +194,27 @@ class FontRegistry:
         self.directory = directory
         self.selections = {}
         self.font_sources = {}
+        self.postscript = {}
+
+    def installed_postscript(self, name: str | None) -> Face | None:
+        """Resolve a registered OS face without enumerating unrelated families."""
+        if not name:
+            return None
+        key = name.casefold()
+        if key not in self.postscript:
+            for entry in self.entries.values():
+                if "systemFile" not in entry or (entry.get("aePostScriptName") or "").casefold() != key:
+                    continue
+                try:
+                    face = _system_face(Face(WINDOWS_FONTS / entry["systemFile"], entry.get("faceIndex", 0)))
+                except (OSError, KeyError, ValueError, TTLibError):
+                    continue
+                if (face.ae_name or "").casefold() == key:
+                    self.postscript[key] = face
+                    break
+            else:
+                self.postscript[key] = installed_fonts().get(key)
+        return self.postscript[key]
 
     def lookup(self, name: str) -> Face | None:
         entry = self.entries.get(name.casefold())
@@ -207,30 +246,40 @@ class FontRegistry:
             if sys.platform == "darwin"
             else ("Noto Sans SC", "Microsoft YaHei", "SimSun", "Arial")
         )
-        fallbacks = tuple(self.lookup(name) for name in (*entry.fallbacks, *fallback_names))
-        self.font_sources[font_id] = full, subset, fallbacks
+        self.font_sources[font_id] = full, subset, (*entry.fallbacks, *fallback_names)
         return self.font_sources[font_id]
 
     def selection(self, font_id: str, text: str, prefer_full: bool = False):
         key = font_id, text, prefer_full
         if key in self.selections:
             return self.selections[key]
-        wanted = {ord(char) for char in text if is_drawable(char)}
+        characters = set(text)
+        wanted = {ord(char) for char in characters if is_drawable(char)}
         full, subset, fallbacks = self._sources(font_id)
         subset_missing = wanted - font_info(subset)[0] if subset else set()
         use_full = bool(full and (prefer_full or subset_missing or subset is None))
         first = full if use_full else subset
-        faces = list(dict.fromkeys(candidate for candidate in (first, *fallbacks) if candidate))
+        # Loading an entire CJK cmap per fallback dominates first open. Stop
+        # once all input characters (including layout whitespace) are covered.
+        faces = [first] if first else []
+        remaining = {ord(char) for char in characters if char not in "\r\n"}
+        if first:
+            remaining -= font_info(first)[0]
+        for name in fallbacks:
+            if faces and not remaining:
+                break
+            face = self.lookup(name)
+            if face and face not in faces:
+                faces.append(face)
+                remaining -= font_info(face)[0]
         if not faces:
-            raise ValueError(f"fonts.{font_id}: no usable local font for {entry.family}")
-        covered = set()
-        for face in faces:
-            covered.update(wanted & font_info(face)[0])
+            family = self.project.fonts[font_id].family
+            raise ValueError(f"fonts.{font_id}: no usable local font for {family}")
         primary_missing = wanted - font_info(faces[0])[0]
         chars = lambda codes: "".join(chr(code) for code in sorted(codes))
         result = tuple(faces), {"fontId": font_id, "subsetMissing": chars(subset_missing),
-                                "switchedToFull": bool(subset and use_full), "fallback": chars(primary_missing & covered),
-                                "missing": chars(wanted - covered), "hasFullFont": full is not None}
+                                "switchedToFull": bool(subset and use_full), "fallback": chars(primary_missing - remaining),
+                                "missing": chars(wanted & remaining), "hasFullFont": full is not None}
         self.selections[key] = result
         return result
 

@@ -2,6 +2,7 @@
 from typing import get_args
 
 from motionforge.core.easing import value_at
+from motionforge.core.timebase import CUT_EPSILON
 from motionforge.schema.project import Effect, Keys, Layer, Mask, Shimmer, Stroke, Transform, Trim
 
 
@@ -41,8 +42,9 @@ def curves(layer):
             yield curve
 
 
-def needs_sampling(layer):
+def needs_sampling(layer, *, content_only=False):
     return any(name not in NATIVE.get(type(obj), ()) for obj in components(layer)
+               if not content_only or obj is not layer.transform
                for name, _ in tracks(obj))
 
 
@@ -105,7 +107,8 @@ def source_time(layer, t, duration, rate):
     seconds = (value_at(layer.timeRemap, t) if layer.timeRemap else
                start + (t - layer.start + layer.reverseTrim) * layer.playbackRate)
     if duration and layer.loop:
-        return seconds % duration
+        local = seconds % duration
+        return 0.0 if duration - local <= CUT_EPSILON else local
     if duration and (layer.type == "video" or layer.timeRemap or layer.mediaStart or layer.playbackRate != 1):
         seconds = min(seconds, duration - 1 / rate)
     return max(0, seconds)

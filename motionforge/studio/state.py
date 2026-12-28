@@ -1,7 +1,6 @@
 """Revisioned JSON Patch, atomic persistence and undo/redo for the Studio."""
 
 import copy
-import json
 import threading
 from pathlib import Path
 
@@ -36,17 +35,29 @@ def position(container, name, *, add=False):
     return name
 
 
-def owner(document, address):
+def owner(document, address, *, detach=False):
     node = document
     for key in address[:-1]:
-        node = node[position(node, key)]
+        index = position(node, key)
+        child = node[index]
+        if detach and isinstance(child, (dict, list)):
+            child = node[index] = child.copy()
+        node = child
     return node, address[-1]
 
 
 def apply_patch(document: dict, operations: list):
+    """Public callers receive an independent, freely mutable document."""
+    return _patch(document, operations, share=False)
+
+
+def _patch(document, operations, *, share):
+    """Store snapshots are read-only. Copy the branches written by each edit."""
+    if not isinstance(operations, list):
+        raise ValueError("JSON Patch operations must be an array")
     if len(operations) > 128:
         raise ValueError("at most 128 edits can be applied at once")
-    result = copy.deepcopy(document)
+    result = document.copy() if share else copy.deepcopy(document)
     for operation in operations:
         if not isinstance(operation, dict):
             raise ValueError("each JSON Patch operation must be an object")
@@ -56,7 +67,7 @@ def apply_patch(document: dict, operations: list):
             source = pointer(operation.get("from"))
             if kind == "move" and len(path) > len(source) and path[:len(source)] == source:
                 raise ValueError("cannot move a node inside itself")
-            src, leaf = owner(result, source)
+            src, leaf = owner(result, source, detach=share and kind == "move")
             index = position(src, leaf)
             value = src.pop(index) if kind == "move" else copy.deepcopy(src[index])
             kind = "add"
@@ -66,7 +77,7 @@ def apply_patch(document: dict, operations: list):
             value = copy.deepcopy(operation["value"])
         elif kind != "remove":
             raise ValueError(f"unsupported JSON Patch operation: {kind}")
-        target, leaf = owner(result, path)
+        target, leaf = owner(result, path, detach=share and kind != "test")
         index = position(target, leaf, add=kind == "add")
         if kind == "remove":
             del target[index]
@@ -147,11 +158,33 @@ class ProjectStore:
         if revision is not None and self.revision != revision:
             raise Conflict("The project has a newer revision. Refresh and retry the edit.")
 
+    def _validate(self, updated):
+        # Only reuse layers when their *input dictionaries* are identical.
+        # Reordering, insertions and edits still pass through schema validation.
+        # The project validator always checks references and cycles globally.
+        comps = updated.get("compositions")
+        if not isinstance(comps, dict):
+            return Project.model_validate(updated)
+        prepared = comps.copy()
+        for name, comp in comps.items():
+            previous = self.document["compositions"].get(name)
+            if previous is None or not isinstance(comp, dict):
+                continue
+            model = self.project.compositions[name]
+            if previous is comp:
+                prepared[name] = model
+            elif isinstance(comp.get("layers"), list):
+                before = previous["layers"]
+                layers = [model.layers[i] if i < len(before) and before[i] is raw else raw
+                          for i, raw in enumerate(comp["layers"])]
+                prepared[name] = {**comp, "layers": layers}
+        return Project.model_validate({**updated, "compositions": prepared})
+
     def edit(self, operations, revision=None):
         with self.lock:
             self._check(revision)
-            updated = apply_patch(self.document, operations)
-            checked = Project.model_validate(updated)
+            updated = _patch(self.document, operations, share=True)
+            checked = self._validate(updated)
             if updated != self.document:
                 previous = self.document
                 self._commit(updated, checked)
@@ -166,7 +199,7 @@ class ProjectStore:
             if source:
                 previous = self.document
                 updated = source[-1]
-                self._commit(updated, Project.model_validate(updated))
+                self._commit(updated, self._validate(updated))
                 source.pop()
                 target.append(previous)
 
@@ -174,4 +207,5 @@ class ProjectStore:
         with self.lock:
             if revision is not None and self.revision != revision:
                 raise Conflict("preview revision expired")
-            return Project.model_validate(apply_patch(self.document, operations)), self.revision
+            updated = _patch(self.document, operations, share=True)
+            return self._validate(updated), self.revision

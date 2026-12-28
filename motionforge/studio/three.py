@@ -2,7 +2,6 @@
 import asyncio
 import hashlib
 import json
-import os
 import struct
 import subprocess
 import tempfile
@@ -18,9 +17,10 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, TypeAdapter
 
 from motionforge.core.camera_sync import Capture, Header, publish
+from motionforge.core.encoding import mp4_options, sdr_yuv
 from motionforge.export import dlss5
-from motionforge.export.ffmpeg_pipe import frame_count
-from motionforge.io import atomic_text
+from motionforge.core.timebase import frame_count
+from motionforge.io import atomic_text, publish_new, replace_file
 from motionforge.schema.scene3d import Digest, SceneID
 from motionforge.studio.state import Conflict
 
@@ -166,10 +166,10 @@ def encoder(plan, path, log):
            "-pixel_format", "rgba", "-video_size", f"{plan['width']}x{plan['height']}",
            "-framerate", str(plan["fps"]), "-i", "pipe:0", "-an"]
     if path.suffix.lower() == ".mp4":
-        cmd += ["-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
-                "-c:v", "libx264", "-preset", "fast", "-crf", "16", "-movflags", "+faststart"]
+        cmd += ["-vf", sdr_yuv("yuv420p", transfer="iec61966-2-1"),
+                "-c:v", "libx264", "-preset", "fast", "-crf", "16", *mp4_options(plan["fps"])]
     else:
-        cmd += ["-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuva444p10le",
+        cmd += ["-vf", sdr_yuv("yuva444p10le", transfer="iec61966-2-1"),
                 "-c:v", "prores_ks", "-profile:v", "4444", "-alpha_bits", "16"]
     cmd += ["-threads", "4", "-colorspace", "bt709", "-color_primaries", "bt709",
             "-color_trc", "iec61966-2-1", str(path)]
@@ -177,7 +177,7 @@ def encoder(plan, path, log):
                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
-async def encode(ws, plan, destination):
+async def encode(ws, plan, destination, *, replace=True):
     samples = []
     pending = destination.with_name(uuid4().hex + ".tmp" + destination.suffix.lower())
     try:
@@ -228,18 +228,21 @@ async def encode(ws, plan, destination):
         if not await asyncio.to_thread(valid_movie, pending, plan):
             raise ValueError("视频编码、帧数、尺寸或 Alpha 验收失败")
         sidecar = await asyncio.to_thread(publish, pending, plan, samples) if samples else None
-        os.replace(pending, destination)
+        if replace:
+            replace_file(pending, destination)
+        else:
+            publish_new(pending, destination)
         return sidecar
     finally:
         pending.unlink(missing_ok=True)
 
 
-def install_three(app, workspace):
+def install_three(app, workspace, ui):
     active = set()
 
     @app.get("/3d")
     def studio_3d():
-        return FileResponse(WEB / "three.html", headers={"Cache-Control": "no-store"})
+        return ui.page("three.html")
 
     @app.get("/api/three/dlss5")
     def dlss5_support(project: str | None = None):
@@ -260,7 +263,7 @@ def install_three(app, workspace):
                     await asyncio.to_thread(out.write, chunk)
             await asyncio.to_thread(check_glb, temp)
             key = await asyncio.to_thread(digest, temp)
-            os.replace(temp, directory / (key + ".glb"))
+            replace_file(temp, directory / (key + ".glb"))
             return {"model": key}
         except (ValueError, TypeError, struct.error) as error:
             raise HTTPException(422, str(error) or "GLB 文件无效") from error

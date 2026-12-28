@@ -7,7 +7,6 @@ from threading import Lock
 
 import av
 import cv2
-import numpy as np
 
 from motionforge.core import cut_color
 from motionforge.export import cut_fx, cut_finish

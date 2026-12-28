@@ -12,6 +12,7 @@ import numpy as np
 from PIL import Image
 
 from motionforge.core.animation import source_time
+from motionforge.core.encoding import seek_interval
 from motionforge.io import atomic_json
 from motionforge.schema import Project, read_spec
 from motionforge.schema.project import resolve_asset
@@ -252,7 +253,7 @@ def encode(ctx, files, dest, row, mat):
             "rc": "vbr",
             "cq": "14",
             "b": "0",
-            "g": "25",
+            "g": str(seek_interval(25)),
             "profile": "main10",
         }
         cc = stream.codec_context

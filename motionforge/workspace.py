@@ -3,10 +3,8 @@ import argparse
 import re
 from pathlib import Path
 
-from fastapi import HTTPException
-
 from .agent_output import ROOT, page, public, read_result
-from .schema import read_spec
+from .io import read_spec
 from .versions import Library, delivery_for, split_key, task_projects
 
 GLOBAL = ("commands", "guides", "projects", "settings", "neural", "search", "report")
@@ -37,9 +35,15 @@ def commands():
 
 def guide(path):
     """Read only indexed documentation, never user-supplied file paths."""
-    docs = {p.stem:p for p in ROOT.glob("*.md") if p.name in {
-        "AGENT-WORKFLOWS.md", "BLENDER.md", "CINEMA.md", "README.md", "VIDEO-INDEX.md",
-        "WINDOWS-DEPLOYMENT.md", "architecture_blueprint.md"}}
+    docs = {ROOT.joinpath(name).stem: ROOT / name for name in (
+        "AGENT-WORKFLOWS.md", "README.md", "WINDOWS-DEPLOYMENT.md", "architecture_blueprint.md")}
+    # Keep the original short names stable for CLI/MCP callers after moving the manuals.
+    docs["docs"] = ROOT / "docs" / "README.md"
+    for group in ("studio", "operations", "engineering", "history"):
+        prefix = "history:" if group == "history" else ""
+        for manual in (ROOT / "docs" / group).glob("*.md"):
+            if manual.resolve() == manual and manual.is_file():
+                docs[prefix + manual.stem] = manual
     guides = ROOT/"knowledge"/"guides"
     docs.update({p.relative_to(guides).with_suffix("").as_posix().replace("/", ":"):p
                  for p in guides.rglob("*.md") if p.resolve().is_relative_to(guides)})
@@ -106,25 +110,26 @@ def inventory(spec, area):
 
 
 def global_data(area, query, job):
-    from .studio import server
     if area == "commands":
         return commands()
     if area == "report":
         return read_result(job)
     if area == "projects":
+        from .studio import server
         catalog = Library(server.TASKS, task_projects(server.TASKS))
         return [dict(id=k, title=catalog.title(k), versions=len(catalog.entries(k)),
                      archived=all(m.startswith("_archive/") for m in members))
                 for k,members in catalog.groups.items()]
     if area == "settings":
-        from .studio.local_apps import APP_DIR
+        from .studio.local_apps import APP_DIR, NATIVE
         from .studio.api_settings import APISettings
-        apps = {key:(APP_DIR/key).is_file() for key in ("blender","ableton")}
+        apps = {key:(APP_DIR/key).is_file() for key in NATIVE}
         apps["wsmj"] = (APP_DIR.parent/"wsmj"/"enabled").is_file()
         api = APISettings()
         flags = ("id","name","kind","group","categories","models","enabled","available","hasKey","account","browser")
-        return dict(apps=apps, pool=[{k:r[k] for k in flags if k in r} for r in api.read()["pool"]],
-                    catalog=api.catalog())
+        pool = api.read()["pool"]
+        return dict(apps=apps, pool=[{k:r[k] for k in flags if k in r} for r in pool],
+                    catalog=api.catalog(pool))
     if area == "neural":
         from .studio.neural_setup import status
         return status()
@@ -202,6 +207,8 @@ def inspect(area="areas", project=None, path="", fields=None, limit=8, offset=0,
                 "help":"path: main/layers/ID or scene/objects/0. Page via offset. Repeat with since:cursor."}
     if area not in AREAS:
         raise ValueError("未知模块，请查 workspace areas")
+    from starlette.exceptions import HTTPException
+
     try:
         if area == "guides":
             data = guide(path)

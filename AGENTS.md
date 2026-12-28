@@ -1,17 +1,11 @@
-# MotionForge
-
-- 微信改稿含截图及混合审阅，只读核对，按 1、2、3… 简列镜头和改法，询问并等用户明确确认再改，聊天回复无效。
-- 主 Agent，轻用户。执行、回读、验证各插件，按任务、频率和负担取舍 UI，交付简述理由。
-- 工作规范见 AGENT-WORKFLOWS.md。
-- MJ 默认用户选片，试跑追加改稿均只交审阅链接，缺项简报。仅核任务、文件、链接。禁看候选及缩略图、拼图、截图，禁贴图点评推荐，除非用户明确要求。优先于技能和批次文档。
-- MJ 必读工作规范速度规则。默认 Fast，余额耗尽未创建或两次复核无任务自动转 Relax 一次。用户优先。
-- 增改动作按 knowledge/guides/shot-plan.md 跑 shot-plan。效果优先，禁为省积分硬凑，超额先问。
-- 视频默认同步音效免问、无音乐。独立音频默认 Sound。即梦图片在正文用 @素材全名，提交按素材 ID 绑定节点。多图只作参考，不锁首尾帧或逐图复刻。用户优先。
-- 即梦新画布按 `YYYYMMDD · 项目名` 命名，创建当天的本地日期放最前，只写八位年月日，不带时分秒。
-- 即梦原片预排按 24 fps，入库核对实际时间戳与帧率，工程和分镜对齐主素材。正常速度用原片，只有确定后期慢放的镜头才去即梦生成补帧版。
-- 即梦视频每个独立生成任务最短 4 秒，只支持整数秒。先合并同任务的分镜净长，再向上取整并保底 4 秒。剪辑按帧保留原时长。
-- 仅打开 Studio 调一次 wsmotion_studio_start，apiReady 真即回 URL。无 MCP 用 `.venv\Scripts\python.exe -m motionforge studio --detach`。禁预查、读文档工程、开浏览器。查状态用 wsmotion_studio_status。重启清空撤销历史。
-- 跨模块用 wsmotion_workspace，首选 MCP/CLI，禁整读大 spec.json。仅用户要求或接口无法核验时最小 UI 检查。
-- 开发必读 architecture_blueprint.md 第0节及工作规范的技术基线、编码红线、Agent 优先。仅写本仓库，禁 Node/npm 和 PowerShell 管道改中文。
-- 制片改剪生成前读工作规范核心硬约束及相关章节。新片问答获答才开工，续作先 handoff，选镜先 intake。剪辑先 inspect summary:true，按稳定 ID 试算再提交。仅明确要求时导出。
+- 主 Agent，轻用户。插件执行回读验证，UI按任务频率负担取舍，交付简述理由。规范AGENT-WORKFLOWS.md。
+- 微信改稿含截图混审只读核对，1、2…列镜头改法，询问待用户明确确认再改，聊天回复无效。
+- MJ默认用户选片，含试跑追加改稿，只交审阅链接，缺项简报。仅核任务文件链接，禁看候选、缩略图、拼图、截图及贴图点评推荐，用户明示除外，高于技能及批次。必读速度规则，默认Fast，余额耗尽未建或复核两次无任务自动转Relax一次。
+- 增改动作跑knowledge/guides/shot-plan.md，效果优先，禁省分硬凑，超额先问。
+- 视频默认同步音效免问无音乐，独立音频默认Sound。即梦图片正文用@素材全名，提交按素材ID绑节点。多图仅参考，不锁首尾帧或逐图复刻。用户优先。
+- 即梦新画布 YYYYMMDD · 项目名，日期用本地创建当天。24fps预排，入库核时间戳帧率，工程分镜对齐主素材。常速用原片，仅确定慢放才补帧。逐任务合并分镜净长向上取整秒，至少4秒，剪辑按帧保时长。
+- 仅开Studio调一次wsmotion_studio_start，apiReady真即回URL。无MCP用 .venv\Scripts\python.exe -m motionforge studio --detach。禁预查、读文档工程、开浏览器。状态用wsmotion_studio_status。重启清空撤销。
+- 跨模块用wsmotion_workspace，首选MCP/CLI，禁整读大spec.json。仅用户要求或接口无法核验时最小查UI。
+- 开发必读architecture_blueprint.md第0节及规范技术基线、编码红线、Agent优先。仅写本仓库，禁Node/npm和PowerShell管道改中文。
+- 制片改剪生成先读核心硬约束及相关章。新片问答获答才开工，续作先handoff，选镜先intake。剪辑先inspect summary:true，按稳定ID试算再提交。明示才导出。
 - 先查API池，限启用可用项。Blender、Ableton Live、WsMJ须设置开启，禁自授绕行。即梦限motionforge dreamina，整批超100积分或价不明停。安装更新迁移按WINDOWS-DEPLOYMENT.md查神经增强。

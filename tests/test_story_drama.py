@@ -1,4 +1,5 @@
 """An episode lives in the same project as the edit. Everything here uses a temporary project."""
+import subprocess
 import unittest
 from io import BytesIO
 from unittest.mock import Mock, patch
@@ -443,7 +444,10 @@ class EpisodeRoutes(unittest.TestCase):
         for invalid in (dict(destination="not-bound"),dict(episode="第二集"),dict(revision=-1)):
             with self.assertRaises(HTTPException):
                 request(**invalid)
-        receipt = request()["receipt"]
+        queue.return_value = "已入队，未能唤醒对话。"
+        sent = request()
+        self.assertEqual(sent["notice"], queue.return_value)
+        receipt = sent["receipt"]
         with self.assertRaises(HTTPException):
             request()
         self.assertEqual(queue.call_count,1)
@@ -458,9 +462,15 @@ class EpisodeRoutes(unittest.TestCase):
         self.assertEqual(self.get()["scriptRequests"][0]["reply"],"已保存三镜")
         self.assertFalse(self.get()["rounds"])
         queue.side_effect=RuntimeError("未发送")
-        with self.assertRaises(HTTPException):
+        with self.assertRaises(HTTPException) as failed:
             request(requestId="b"*32)
+        self.assertEqual(failed.exception.status_code, 503)
         self.assertEqual(self.get()["scriptRequests"][-1]["state"],"failed")
+        queue.side_effect = subprocess.TimeoutExpired("queue", 5)
+        with self.assertRaises(HTTPException) as timeout:
+            request(requestId="c"*32)
+        self.assertEqual(timeout.exception.status_code, 504)
+        self.assertTrue(self.get()["scriptRequests"][-1]["deliveryUncertain"])
 
 
     @patch.dict("os.environ", CODEX_THREAD_ID="12345678-1234-1234-1234-123456789abc")

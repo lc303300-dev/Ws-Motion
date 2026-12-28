@@ -1,70 +1,98 @@
 """Resolve Studio movie checks to a specific editorial snapshot, never to the newest file."""
+from collections import OrderedDict
 from hashlib import sha256
 import json
-from pathlib import Path
+import os
+from threading import Lock
 
+from motionforge.io import file_digest, regular_file
 from motionforge.versions import delivery_for, split_key, versions, version_key
 
-MOVIE_TYPES = {".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime"}
-
-
-def file_digest(file, check_cancel=lambda: None):
-    value = sha256()
-    with file.open("rb") as stream:
-        while chunk := stream.read(4 * 1024**2):
-            check_cancel()
-            value.update(chunk)
-    return value.hexdigest()
+MOVIE_TYPES = {".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm"}
 
 
 def capture(project, key, revision, fingerprint, path, inspection, check_cancel=lambda: None):
     """Record the project used by the worker, even if editing continued during its render."""
     selected = {s.layerId:s for s in project.story if s.layerId}
-    duration = project.meta.duration
+    timeline = inspection.get("timeline")
+    start = timeline["start"] if timeline else 0
+    end = timeline["end"] if timeline else project.meta.duration
+    duration = end - start
     clips = []
     for layer in project.compositions["main"].layers:
-        if layer.type not in ("video", "image", "precomp") or not layer.enabled or layer.start >= duration:
+        if path.suffix.lower() in (".mov", ".webm") and layer.excludeFromAlpha:
+            continue
+        if (layer.type not in ("video", "image", "precomp") or not layer.enabled
+                or layer.start >= end or (layer.out or project.meta.duration) <= start):
             continue
         shot = selected.get(layer.id)
         take = None
         if shot and shot.selected:
             take = next((v for v in shot.takes if v.id==shot.selected and v.assetId==layer.assetId),None)
-        clips.append(dict(id=layer.id, type=layer.type, assetId=layer.assetId, start=layer.start,
-                          end=min(layer.out or duration,duration), mediaStart=layer.mediaStart,
+        clips.append(dict(id=layer.id, type=layer.type, assetId=layer.assetId, start=max(start, layer.start),
+                          end=min(layer.out or end, end), mediaStart=layer.mediaStart,
+                          layerStart=layer.start, reverseTrim=layer.reverseTrim,
                           playbackRate=layer.playbackRate, remapped=bool(layer.timeRemap), loop=layer.loop,
                           shot=shot.id if shot else None, takeId=take.id if take else None))
-    tracks = [dict(id=t.id, assetId=t.assetId, group=t.group, start=t.start,
-                   end=min(duration,t.start+t.dur), mediaStart=t.mediaStart, gainDb=t.gainDb)
-              for t in project.audio.tracks if t.enabled and t.start < duration]
+    tracks = [dict(id=t.id, assetId=t.assetId, group=t.group, start=max(start, t.start),
+                   end=min(end,t.start+t.dur), mediaStart=t.mediaStart+max(0, start-t.start), gainDb=t.gainDb)
+              for t in project.audio.tracks if t.enabled and t.start < end and t.start+t.dur > start]
     return dict(schema=1, project=key, revision=revision, fingerprint=fingerprint,
                 sha256=file_digest(path,check_cancel), bytes=path.stat().st_size, type=path.suffix.lower(),
                 width=project.meta.renderCanvas.width, height=project.meta.renderCanvas.height,
                 duration=duration, fps=project.meta.fps, frames=inspection.get("fullDecode",{}).get("frames"),
-                clips=clips, tracks=tracks)
+                clips=clips, tracks=tracks, **({"timeline": timeline} if timeline else {}))
 
 
-def _reports(folder):
-    for file in folder.glob("*.verify.json"):
-        if not file.is_file() or file.resolve()!=file or file.stat().st_size>4*1024**2:
-            continue
-        try:
-            record = json.loads(file.read_text(encoding="utf-8-sig"))
-            source = record.get("storyOrigin")
-            if not isinstance(source,dict) or source.get("schema")!=1:
-                continue
-            suffix = source.get("type")
-            if suffix not in (".mp4",".mov"):
-                continue
-            if (not isinstance(source.get("tracks"),list) or not isinstance(source.get("clips"),list)
-                    or not all(isinstance(row,dict) for row in source["tracks"]+source["clips"])):
-                continue
-            if (not isinstance(source.get("project"),str) or not isinstance(source.get("sha256"),str)
-                    or not isinstance(source.get("duration"),(int,float))):
-                continue
-            name = file.name[:-len(".verify.json")]+suffix
-            yield name, (source,record.get("pass"))
-        except (OSError, ValueError, TypeError, AttributeError):
-            continue
+def _read_report(file):
+    """Accept only well-formed playback origins, never a path supplied by a sidecar."""
+    try:
+        record = json.loads(file.read_text(encoding="utf-8-sig"))
+        source = record.get("storyOrigin")
+        if not isinstance(source, dict) or source.get("schema") != 1:
+            return None
+        suffix = source.get("type")
+        if suffix not in MOVIE_TYPES:
+            return None
+        if (not isinstance(source.get("tracks"), list) or not isinstance(source.get("clips"), list)
+                or not all(isinstance(row, dict) for row in source["tracks"] + source["clips"])):
+            return None
+        if (not isinstance(source.get("project"), str) or not isinstance(source.get("sha256"), str)
+                or not isinstance(source.get("duration"), (int, float))):
+            return None
+        name = file.name[:-len(".verify.json")] + suffix
+        return name, (source, record.get("pass"))
+    except (OSError, ValueError, TypeError, AttributeError, RecursionError):
+        return None
+
+
+def _files(folder, *, reports):
+    """The parent directory is already canonical. Stat each visible file only once."""
+    movies, checks = {}, {}
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if entry.name.startswith((".", "_")):
+                    continue
+                path = folder / entry.name
+                video = path.suffix.lower() in MOVIE_TYPES
+                if not video and not (reports and path.name.lower().endswith(".verify.json")):
+                    continue
+                try:
+                    info = path.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if not regular_file(info):
+                    continue
+                if video:
+                    movies[path.name] = (path, info)
+                elif info.st_size <= 4 * 1024**2:
+                    report = _read_report(path)
+                    if report:
+                        checks[report[0]] = report[1]
+    except OSError:
+        pass
+    return movies, checks
 
 
 def _folders(catalog, project):
@@ -80,40 +108,62 @@ def _folders(catalog, project):
             yield owner, name or catalog.label(member), folder
 
 
-def _movies(folder):
-    for path in folder.iterdir():
-        if (path.suffix.lower() in MOVIE_TYPES and not path.name.startswith((".", "_"))
-                and path.is_file() and path.resolve() == path):
-            yield path
-
-
 def _preview_id(owner, name, stat):
     # Separate a transient player URL from the stable lookup key and from content verification.
-    return sha256(f"{owner}\n{name}\n{stat.st_size}:{stat.st_mtime_ns}".encode()).hexdigest()[:32]
+    return sha256(f"{owner}\n{name}\n{stat.st_size}:{stat.st_mtime_ns}:{stat.st_ino}".encode()).hexdigest()[:32]
 
 
-def preview_file(catalog, project, token):
-    """Only a current entry from the active project family can be requested. No client paths."""
-    for owner, _, folder in _folders(catalog, project):
-        for path in _movies(folder):
+class PreviewFiles:
+    """Reuse the listing for range requests. Validate membership and file identity on every hit."""
+
+    def __init__(self):
+        self.entries = OrderedDict()
+        self.lock = Lock()
+
+    def remember(self, row, path):
+        with self.lock:
+            self.entries[row["preview"]] = row["owner"], path
+            self.entries.move_to_end(row["preview"])
+            while len(self.entries) > 2048:
+                self.entries.popitem(last=False)
+
+    def resolve(self, catalog, project, token):
+        with self.lock:
+            hit = self.entries.get(token)
+        if hit:
+            owner, path = hit
+            base = split_key(project)[0]
+            member, name = split_key(owner)
+            if (base == "." or base not in catalog.roots or owner in catalog.trashed
+                    or member not in catalog.groups[catalog.roots[base]]):
+                return None
+            spec = catalog.paths[member]
+            if name:
+                spec = spec.with_name(f"spec.v-{name}.json")
             try:
-                if token == _preview_id(owner, path.name, path.stat()):
+                if (delivery_for(spec) == path.parent and spec.is_file() and spec.resolve() == spec
+                        and path.resolve() == path and path.is_file()
+                        and token == _preview_id(owner, path.name, path.stat())):
                     return path
-            except OSError:
-                continue
+            except (OSError, RuntimeError):
+                pass
+            return None
+        # A direct link or an evicted entry still works after a server restart.
+        for owner, _, folder in _folders(catalog, project):
+            movies, _ = _files(folder, reports=False)
+            for path, info in movies.values():
+                if token == _preview_id(owner, path.name, info):
+                    self.remember({"preview": token, "owner": owner}, path)
+                    return path
+        return None
 
 
 def catalog_entries(catalog, project):
     for owner, branch, folder in _folders(catalog, project):
-        reports = dict(_reports(folder))
-        files = {p.name:p for p in _movies(folder)}
+        files, reports = _files(folder, reports=True)
         for filename in sorted(files.keys() | reports.keys()):
-            path = files.get(filename)
+            path, stat = files.get(filename, (None, None))
             source, passed = reports.get(filename,(None,None))
-            try:
-                stat = path.stat() if path else None
-            except OSError:
-                continue
             # A sidecar copied from a different branch is not proof of ownership.
             state = "missing" if not path else "unverified"
             if path and source:
@@ -125,6 +175,8 @@ def catalog_entries(catalog, project):
             if stat:
                 row["preview"] = _preview_id(owner, filename, stat)
             if source and source["project"]==owner:
+                if isinstance(source.get("timeline"), dict):
+                    row["timeline"] = source["timeline"]
                 row.update(revision=source.get("revision"), fingerprint=source.get("fingerprint"),
                            duration=source["duration"], fps=source.get("fps"), frames=source.get("frames"),
                            width=source.get("width"), height=source.get("height"),
@@ -133,11 +185,13 @@ def catalog_entries(catalog, project):
             yield row, path, source
 
 
-def lookup(catalog, project, key="", detail=False):
+def lookup(catalog, project, key="", detail=False, *, previews=None):
     items = []
     for row, path, source in catalog_entries(catalog,project):
         if key and key not in (row["key"],row["name"]):
             continue
+        if previews is not None and path:
+            previews.remember(row, path)
         if key and detail and row["state"]=="recorded":
             try:
                 matches = (file_digest(path)==source["sha256"]

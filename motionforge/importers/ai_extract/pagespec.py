@@ -32,7 +32,7 @@ import sys
 
 import numpy as np
 
-from . import geometry, pixels, vfont
+from . import geometry, pixels
 
 
 def _hash_json(obj):

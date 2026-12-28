@@ -1,3 +1,4 @@
+import {receiptLabel} from "./story-receipt.js";
 import {stopQueue} from "./story-image-route.js";
 // Project-level review and intake. All user decisions flow through the same Studio revision.
 import {compare} from "./story-compare.js";
@@ -8,7 +9,7 @@ const tabLabels={进度:"镜头清单",即梦:"原片",选集:"选集",生图:"�
 const sourceStates={recorded:"可核对来源",verified:"文件已核对",changed:"文件已变化",missing:"记录在，文件缺失",unverified:"来源待核",conflict:"分支不符"};
 import {sourceUsage} from "./story-source-list.js";
 import {reviewScreen} from "./story-screen.js";
-export function production({referenceUI,api,read,active,refresh,go,version,openImage,show,el,button,plan,storage,token,prepare,changeArea,updateBack}){
+export function production({referenceUI,api,read,active,refresh,go,version,openImage,show,el,button,plan,storage,token,confirmation,prepare,changeArea,updateBack}){
   const dialog=document.createElement("dialog");
   dialog.className="production";
   dialog.setAttribute("aria-label","即梦选片");
@@ -94,7 +95,9 @@ export function production({referenceUI,api,read,active,refresh,go,version,openI
   function media(row){
     const {assetId,key,kind}=row;
     if(!assetId&&!key)return el("div","waiting",row.error||names[row.status]||"等待素材");
-    const url=key?"/api/story/history?"+new URLSearchParams({project:read().project,key}):
+    const query=new URLSearchParams({project:read().project,...(key?{key}:{asset:assetId})});
+    if(key&&row.sourceRevision)query.set("sourceRevision",row.sourceRevision);
+    const url=key?"/api/story/history?"+query:
       (kind==="video"?"/media-proxy/":"/media/")+encodeURIComponent(assetId)+"?"+new URLSearchParams({project:read().project});
     const node=el(kind==="image"?"img":kind,"prod-media");
     node.onerror=()=>node.replaceWith(el("div","waiting","素材暂不可用"));
@@ -103,7 +106,6 @@ export function production({referenceUI,api,read,active,refresh,go,version,openI
     }else{
       node.controls=kind==="audio";node.preload="none";node.playsInline=true;
       if(kind==="video"){
-        const query=new URLSearchParams({project:read().project,...(key?{key}:{asset:assetId})});
         node.poster="/api/story/thumbnail?"+query;
       }
       node.onplay=()=>dialog.querySelectorAll("video,audio").forEach(v=>{if(v!==node)v.pause();});
@@ -141,14 +143,15 @@ export function production({referenceUI,api,read,active,refresh,go,version,openI
       if(job)job.receipt=source.key;
       if(job?.assetId)continue;
       if(job){
-        Object.assign(job,{kind:"video",key:source.key,status:"ready",tag:"原片已到",prompt:source.prompt,refs:source.refs||job.refs});
+        Object.assign(job,{kind:"video",key:source.key,sourceRevision:source.sourceRevision,
+          status:"ready",tag:"原片已到",prompt:source.prompt,refs:source.refs||job.refs});
       }else history.push({...source,title:source.label,tag:"历史原片",status:"ready"});
     }
     const feedback=[...data.rounds].reverse().map(r=>{
       const shot=data.shots.find(s=>s.id===r.shot);
       const take=shot&&all(shot).find(t=>t.id===r.takeId);
-      return {...take,title:shot?.title||r.label||r.shot,shot,take,feedback:r,status:r.state==="received"?"ready":r.state==="failed"?"failed":"pending",
-        tag:r.state==="received"?"已回复":r.acknowledged?"已收到":r.state==="failed"?"未送达":"等待回复"};
+      return {...take,title:shot?.title||r.label||r.shot,shot,take,feedback:r,status:r.state==="received"?"ready":r.state==="failed"&&!r.deliveryUncertain?"failed":"pending",
+        tag:receiptLabel(r)};
     });
     // Preserve the local generation order when an original becomes a shot.
     const order=new Map(lib.history.map((r,n)=>[r.key,n]));
@@ -211,7 +214,7 @@ export function production({referenceUI,api,read,active,refresh,go,version,openI
     if(tab==="即梦"&&groups[tab].length){
       if(!screen){
         clearMedia();body.classList.add("has-screen");
-        screen=reviewScreen({referenceUI,dialog,host:body,api,read,active,refresh,version,go,storage,token,el,button,notify:text,plan,focus:()=>focusId,updateBack});
+        screen=reviewScreen({referenceUI,dialog,host:body,api,read,active,refresh,version,go,storage,token,el,button,notify:text,plan,confirmation,focus:()=>focusId,updateBack});
       }
       screen.set(rows,requestedNote,requestedSource);requestedNote=requestedSource=null;
       return;
@@ -244,7 +247,7 @@ export function production({referenceUI,api,read,active,refresh,go,version,openI
       const visible=new Set(rows.map(r=>r.shot?.id));
       const images=tab==="生图"?rows:groups["生图"].filter(r=>visible.has(r.shot?.id));
       const pending=images.filter(r=>r.provider==="Agent 生图"&&r.status==="pending"&&!inherited(r)&&
-        !read().batches.some(b=>b.taskIds.includes(r.taskId)&&b.state!=="failed"));
+        !read().batches.some(b=>b.taskIds.includes(r.taskId)&&(b.state!=="failed"||b.deliveryUncertain)));
       if(pending.length){
         const hand=el("div","batch-report row");
         hand.append(el("span","",pending.length+" 张未投递"),button("复制给 Agent",async()=>{
@@ -260,10 +263,19 @@ export function production({referenceUI,api,read,active,refresh,go,version,openI
       }
       for(const r of read().batches.filter(b=>!batch.value||b.batch===batch.value).slice(-3).reverse()){
         const report=el("p","batch-report row",r.batch+" · "+r.taskIds.length+" 张 · "+
-          (r.reply|| (r.acknowledged?"Agent 已收到":r.state==="queued"?"已入队":"等待回执")));
-        if(r.drawRoute==="codex"&&r.state==="queued"&&r.waiting!==0){
-          const stop=button("停止排队",()=>stopQueue(api,r,stop,text),"","停止这批排队，已启动的会继续生成");
-          report.append(stop);
+          (r.reply||receiptLabel(r)));
+        if(r.drawRoute==="codex"){
+          const issues=Object.values(r.imageIssues||{});
+          if(issues.length)report.append(el("small","error",issues.length+" 张未完成"));
+          if(r.state==="queued"){
+            const missing=r.waiting==null;
+            report.append(el("small","",missing?"队列已中断":r.running.length+" 张生成中 · "+r.waiting+" 张排队"));
+            if(r.waiting!==0){
+              const stop=button(missing?"结束中断的批次":"停止排队",()=>stopQueue(api,r,stop,text),"",
+                missing?"保留已返回的图片，不会重新提交":"停止这批排队，已启动的会继续生成");
+              report.append(stop);
+            }
+          }
         }
         body.append(report);
       }
@@ -338,7 +350,8 @@ export function production({referenceUI,api,read,active,refresh,go,version,openI
     const status=el("small","",sourceStates[r.state]);
     head.append(tag(r.tag),status);
     article.append(head,el("strong","",r.name),el("small","",r.branch+(r.mtime?" · "+new Date(r.mtime*1000).toLocaleString("zh-CN"):"")));
-    if(r.fingerprint)article.append(el("p","",["记录的修订 "+r.revision,r.duration+" 秒",
+    if(r.fingerprint)article.append(el("p","",["记录的修订 "+r.revision,Number(r.duration.toFixed(4))+" 秒",
+      r.timeline&&"时间线 "+Number(r.timeline.start).toFixed(3)+"–"+Number(r.timeline.end).toFixed(3)+" 秒",
       r.width&&r.height&&r.width+"×"+r.height,r.fps&&r.fps+" fps",r.frames&&r.frames+" 帧",
       "BGM "+r.music+" 轨","SFX "+r.effects+" 轨"].filter(Boolean).join(" · ")));
     const buttons=el("div","row"),info=el("p","");
@@ -352,7 +365,7 @@ export function production({referenceUI,api,read,active,refresh,go,version,openI
         if(!latest.fingerprint||latest.fingerprint!==item.fingerprint){
           throw Error("这个分支已改过，无法确认现在的剪点。请保留原文件和时间。");
         }
-        const t=Math.min(seconds,Math.max(0,item.duration-1/(item.fps||25)));
+        const t=(item.timeline?.start??0)+Math.min(seconds,Math.max(0,item.duration-1/(item.fps||25)));
         const query=new URLSearchParams({project:r.owner,mode:"cut",t:t.toFixed(6)});
         const clips=item.clips.filter(c=>c.type==="video"&&c.start<=t&&t<c.end);
         if(clips.length===1)query.set("desk",JSON.stringify({selected:["layer:"+clips[0].id]}));
@@ -543,7 +556,8 @@ export function production({referenceUI,api,read,active,refresh,go,version,openI
       pauseMedia();
       requestBusy=true;
       for(const node of area.children)node.disabled=true;
-      const payload={...revision,shot:shot.value,purpose:purpose.value,key:r.key,assetId:r.assetId};
+      const payload={...revision,shot:shot.value,purpose:purpose.value,key:r.key,assetId:r.assetId,
+        sourceRevision:r.sourceRevision};
       try{
         const trial=await api("story/attach",{...payload,dryRun:true});
         await api("story/attach",{...payload,dryRun:false});

@@ -134,9 +134,9 @@ class TokenEfficiencyTests(unittest.TestCase):
         )
         routes = {r.path: r.endpoint for r in server.create_app(large_spec).routes if hasattr(r, "endpoint")}
 
-        def call(client, route, data=None):
+        def call(client, route, data=None, **query):
             if data is None:
-                return routes["/api/" + route]()
+                return routes["/api/" + route](**query)
             model = server.Patch if route == "spec/patch" else server.Revision
             return routes["/api/" + route](model(**data))
 
@@ -310,8 +310,7 @@ class TokenEfficiencyTests(unittest.TestCase):
 
         # status limit / projectCount / omittedProjects (bypass reload so patch holds)
         fake_projects = {f"p{i:02d}": Path(f"tasks/p{i:02d}") for i in range(30)}
-        with patch.object(mcp_server.importlib, "reload", side_effect=lambda mod: mod), \
-                patch.object(mcp_server.studio_server, "task_projects", return_value=fake_projects), \
+        with patch.object(mcp_server.studio_server, "task_projects", return_value=fake_projects), \
                 patch.object(mcp_server.mf_main, "_port_open", return_value=False):
             self.assertEqual(mcp_server._call_tool("wsmotion_studio_status", {}), {"running": False})
             status_default = mcp_server._call_tool("wsmotion_studio_status", {"details": True})
@@ -403,7 +402,7 @@ class TokenEfficiencyTests(unittest.TestCase):
         self.assertTrue((ROOT / "AGENT-WORKFLOWS.md").is_file())
         self.assertTrue((ROOT / "knowledge/guides/production-workflow.md").is_file())
 
-        blender_doc = (ROOT / "BLENDER.md").read_text(encoding="utf-8")
+        blender_doc = (ROOT / "docs/studio/BLENDER.md").read_text(encoding="utf-8")
         self.assertLessEqual(len(blender_doc), 7500)
         self.assertTrue((ROOT / "knowledge/guides/blender/fab.md").is_file())
         self.assertTrue((ROOT / "knowledge/guides/blender/offline-tools.md").is_file())
@@ -644,7 +643,7 @@ class TokenEfficiencyTests(unittest.TestCase):
         active_docs = [
             ROOT / "AGENTS.md",
             ROOT / "AGENT-WORKFLOWS.md",
-            ROOT / "BLENDER.md",
+            ROOT / "docs/studio/BLENDER.md",
             ROOT / "README.md",
             ROOT / "WINDOWS-DEPLOYMENT.md",
             *sorted((ROOT / "knowledge/guides").rglob("*.md")),

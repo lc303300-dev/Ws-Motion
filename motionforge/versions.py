@@ -6,8 +6,7 @@ import re
 import tempfile
 from pathlib import Path
 
-from motionforge.io import atomic_json, project_delivery_directory
-from motionforge.schema import Project, read_spec
+from motionforge.io import atomic_json, project_delivery_directory, read_spec, regular_file
 
 
 # Repository acceptance inputs listed in TASKS.md. Match task IDs only, never
@@ -17,8 +16,11 @@ REGRESSION_TASKS = frozenset({"golden", "20261204-0745-handoff"})
 
 def regression_fixture_id(path: Path, tasks: Path) -> str | None:
     """Check active and archived paths as well as linked aliases."""
-    root = tasks.resolve()
-    for candidate in (path.absolute(), path.resolve()):
+    return _fixture(tasks.resolve(), path.absolute(), path.resolve())
+
+
+def _fixture(root, *candidates):
+    for candidate in candidates:
         if not candidate.is_relative_to(root):
             continue
         parts = candidate.relative_to(root).parts
@@ -29,15 +31,16 @@ def regression_fixture_id(path: Path, tasks: Path) -> str | None:
 
 
 def task_projects(tasks):
+    tasks = tasks.resolve()
     candidates = list(tasks.glob("*/project/spec.json"))
     candidates.extend(tasks.glob("_archive/*/*/project/spec.json"))
     projects = {}
     for path in candidates:
         task = path.parent.parent.relative_to(tasks)
-        if (len(task.parts) == 1 and task.name.startswith("_")) or regression_fixture_id(path, tasks):
+        if len(task.parts) == 1 and task.name.startswith("_"):
             continue
         resolved = path.resolve()
-        if resolved.is_relative_to(tasks) and resolved.is_file():
+        if not _fixture(tasks, path, resolved) and resolved.is_relative_to(tasks) and resolved.is_file():
             projects[task.as_posix()] = resolved
     return projects
 
@@ -61,29 +64,52 @@ def version_name(path):
     return match[1] if match and valid_name(match[1]) else ""
 
 
-def versions(main):
-    yield "", main
+def _version_files(main):
+    """Scan a canonical asset directory once. Exclude links and Windows reparse points."""
     if main.name != "spec.json":
         return
-    for path in sorted(main.parent.glob("spec.v-*.json")):
-        name = version_name(path)
-        if name and path.is_file() and path.resolve() == path:
-            yield name, path
+    folder = main.parent
+    rows = []
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if not entry.name.startswith("spec.v-") or not entry.name.endswith(".json"):
+                    continue
+                path = folder / entry.name
+                name = version_name(path)
+                if not name:
+                    continue
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                if regular_file(info):
+                    rows.append((name, path, info.st_mtime))
+    except FileNotFoundError:
+        return
+    if rows and folder.resolve() == folder:
+        yield from sorted(rows, key=lambda row: row[1])
+
+
+def versions(main):
+    yield "", main
+    for name, path, _ in _version_files(main):
+        yield name, path
 
 
 def version_entries(base, main):
-    entries = []
-    for name, path in versions(main):
-        try:
-            mtime = path.stat().st_mtime
-        except OSError:
-            mtime = None
-        entries.append({"id": version_key(base, name), "name": name or "主版本",
-                        "path": str(path), "mtime": mtime})
-    return entries
+    try:
+        modified = main.stat().st_mtime
+    except OSError:
+        modified = None
+    return [{"id": version_key(base, name), "name": name or "主版本",
+             "path": str(path), "mtime": mtime}
+            for name, path, mtime in [("", main, modified), *_version_files(main)]]
 
 
 def create_version(source, name, *, document=None):
+    from motionforge.schema import Project
+
     if not valid_name(name):
         raise ValueError("请输入 1 到 48 个字符的版本名，不能使用主版本、路径符号或结尾的句点。")
     if source.name != "spec.json" and not version_name(source):
@@ -151,6 +177,7 @@ class Library:
     def __init__(self, tasks, paths):
         self.paths = paths
         self.titles = {}
+        self._spec_titles = {}
         self.labels = {}
         self.roots = library_roots(tasks, paths, titles=self.titles, labels=self.labels)
         self.groups = {}
@@ -189,13 +216,22 @@ class Library:
         self.trashed = updated
 
     def title(self, key):
-        if key not in self.titles:
-            try:
-                title = read_spec(self.paths[key])["meta"]["title"]
-            except (OSError, ValueError, KeyError, TypeError):
-                title = None
-            self.titles[key] = title or Path(key).name
-        return self.titles[key]
+        # Explicit task titles are shared by every version. A fallback name
+        # from the main spec must follow external edits and atomic replacements.
+        if key in self.titles:
+            return self.titles[key]
+        path = self.paths[key]
+        cached = self._spec_titles.get(key)
+        try:
+            info = path.stat()
+            stamp = info.st_mtime_ns, info.st_size, info.st_ino
+            if cached and cached[0] == stamp:
+                return cached[1]
+            title = read_spec(path)["meta"]["title"] or Path(key).name
+            self._spec_titles[key] = stamp, title
+            return title
+        except (OSError, ValueError, KeyError, TypeError):
+            return cached[1] if cached else Path(key).name
 
     def label(self, key):
         if self.roots.get(key, key) == key:
@@ -203,20 +239,23 @@ class Library:
         return self.labels.get(key) or self.title(key)
 
     def check_name(self, key, name):
-        if any(item["name"].casefold() == name.casefold() for item in self.entries(key)):
+        current, trashed = self.version_lists(key)
+        if any(item["name"].casefold() == name.casefold() for item in current):
             raise FileExistsError("本项目已有同名版本，请换一个名称。")
-        if any(item["name"].casefold() == name.casefold() for item in self.entries(key, deleted=True)):
+        if any(item["name"].casefold() == name.casefold() for item in trashed):
             raise FileExistsError("同名版本在「已删除」中，请恢复它或换一个名称。")
 
-    def entries(self, key, *, deleted=False):
+    def version_lists(self, key):
         root = self.roots[key]
-        result = []
+        current, deleted = [], []
         for base in self.groups[root]:
             for entry in version_entries(base, self.paths[base]):
-                if (entry["id"] in self.trashed) != deleted:
-                    continue
                 if base != root and entry["id"] == base:
                     entry["name"] = self.label(base)
                 entry.update(taskId=base, archived=base.startswith("_archive/"), canDelete=entry["id"] != root)
-                result.append(entry)
-        return result
+                (deleted if entry["id"] in self.trashed else current).append(entry)
+        return current, deleted
+
+    def entries(self, key, *, deleted=False):
+        current, trashed = self.version_lists(key)
+        return trashed if deleted else current

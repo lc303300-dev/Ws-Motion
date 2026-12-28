@@ -63,7 +63,7 @@ def read_planes(path, layer, shape):
     try:
         import OpenEXR
     except ImportError as error:
-        raise ValueError("读取多层 EXR 需要可选依赖 OpenEXR，见 BLENDER.md") from error
+        raise ValueError("读取多层 EXR 需要可选依赖 OpenEXR，见 docs/studio/BLENDER.md") from error
     with OpenEXR.File(str(path), separate_channels=True) as exr:
         if len(exr.parts) != 1:
             raise ValueError("需要单部件多层 EXR")

@@ -1,3 +1,4 @@
+import { videoSeekTime } from "./media-time.js";
 // Two original sources, one clock. A still remains fixed next to a moving shot.
 export function compare(project,first,second,seconds=0){
   const dialog=document.createElement("dialog");
@@ -23,7 +24,7 @@ export function compare(project,first,second,seconds=0){
     const at=Math.min(value,Number(range.max));
     time.value=at.toFixed(2)+" 秒";
     range.value=at;
-    for(const v of videos)if(scrub||Math.abs(v.currentTime-at)>.09)v.currentTime=at;
+    for(const v of videos)if(scrub||Math.abs(v.currentTime-at)>.09)v.currentTime = videoSeekTime(at);
   }
   function sync(){
     if(!live)return;

@@ -189,7 +189,7 @@ def intake(root, name=None, mode="visual", sound_keys=()):
                   "dialogue": "需要核对原片对白。分组只做画面，主 Agent 另按声音复核规则处理有声原片，不能听时保留未核实。",
                   "mixed": "先做画面索引，主剪另按选定 key 核对需保留的原声。"}[mode]
         result["handoff"] = (
-            f"请在「{Path(__file__).resolve().parents[1]}」打开《VIDEO-INDEX.md》，直接按“索引执行规范”执行。"
+            f"请在「{Path(__file__).resolve().parents[1]}」打开《docs/studio/VIDEO-INDEX.md》，直接按“索引执行规范”执行。"
             f"素材目录「{root.absolute()}」，库名「{name}」，参考片相对路径为 {json.dumps(data['references'], ensure_ascii=False)}。"
             f"只用 scripts/video_index.py。先 scan，有重复候选时运行一次 dedupe。主 Agent 运行 prepare {name} --agents 12{audio_flag}，"
             "按 dispatch.json 每组派一个能看图的子 Agent，只写各自答案。名额不足分轮执行。主 Agent 用 check 验收，"
@@ -349,7 +349,7 @@ def report(folder, data):
         lines.append(f"| {group} | {len(items)} | {sum(i.get('duration',0) for i in items)/60:.2f} |")
     lines += ["", "从工作区根目录检索，默认只查原片。", "", "\x60\x60\x60powershell",
               f".\\.venv\\Scripts\\python.exe -X utf8 scripts/video_index.py find {folder.name} --limit 5",
-              "\x60\x60\x60", "", "详见 [执行命令](../../../VIDEO-INDEX.md)。"]
+              "\x60\x60\x60", "", "详见 [执行命令](../../../docs/studio/VIDEO-INDEX.md)。"]
     save(folder / "索引.md", "\n".join(lines) + "\n")
     save(folder / "progress.json", dict(result, pendingKeys=missing, soundPendingKeys=sound_missing))
     return result

@@ -10,23 +10,13 @@ from pathlib import Path
 from motionforge.schema.project import resolve_asset
 from motionforge.versions import split_key
 from .media_import import import_name
-from .story_library import historical, identifier
-from .story_trace import file_digest
-
-
-@lru_cache(maxsize=1024)
-def _digest(path, stamp, size):
-    return file_digest(path)
-
-
-def fingerprint(path):
-    stat = path.stat()
-    return _digest(path, stat.st_mtime_ns, stat.st_size)
+from .media_cache import file_stamp
+from .story_library import fingerprint, historical, identifier
 
 
 @lru_cache(maxsize=64)
-def _links(path, stamp, size):
-    if size > 2 * 1024**2:
+def _links(path, stamp):
+    if stamp[0] > 2 * 1024**2:
         return {}
     value = json.loads(path.read_text(encoding="utf-8-sig"))
     return value if isinstance(value, dict) and value.get("schema") == 1 else {}
@@ -45,8 +35,7 @@ def _manifests(members):
         path = root/"02-work/story-links.json"
         try:
             if path.is_file() and path.resolve() == path:
-                stat = path.stat()
-                yield key, _links(path, stat.st_mtime_ns, stat.st_size)
+                yield key, _links(path, file_stamp(path))
         except (OSError, RuntimeError, ValueError):
             continue
 

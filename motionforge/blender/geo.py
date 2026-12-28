@@ -53,7 +53,7 @@ def analyze(args, *, published=None):
         from shapely import transform
         from shapely.errors import ShapelyError
     except ImportError as error:
-        raise ValueError("地理检查需要可选 geo 依赖，见 BLENDER.md") from error
+        raise ValueError("地理检查需要可选 geo 依赖，见 docs/studio/BLENDER.md") from error
 
     if args.output.exists() or args.output.is_symlink() or args.output.suffix.lower() != ".json":
         raise ValueError("指定新的 .json 报告文件")

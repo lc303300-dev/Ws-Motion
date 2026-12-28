@@ -10,12 +10,8 @@ from pathlib import Path
 
 from motionforge.core.canvas import plan as canvas_plan
 from motionforge.core.defaults import DEFAULT_FPS, LONG_EDGE
-from motionforge.export.ffmpeg_pipe import render_project
-from motionforge.export.verify import verify
 from motionforge.versions import (REGRESSION_TASKS, Library, create_version, delivery_for, regression_fixture_id,
                                   split_key, task_projects, version_key, version_name, versions)
-from motionforge.renderer.skia_engine import Renderer
-from motionforge.schema import load_project
 
 
 def spec_path(location: Path):
@@ -39,6 +35,7 @@ def report(value, destination=None, *, display=None):
 
 def pack_command(args):
     from motionforge.export.bundle import pack_bundle
+    from motionforge.schema import load_project
     from motionforge.studio.export_destination import export_name, next_output
     path = spec_path(args.project)
     project = load_project(path)
@@ -94,26 +91,52 @@ def render_three_command(args):
 
 
 def render_command(args):
+    from motionforge.core.font_registry import FontRegistry
+    from motionforge.export.batch_runner import render_checked
+    from motionforge.export.movie_range import hide_layers, mute, resolve_range
+    from motionforge.schema import load_project
+
     path = spec_path(args.project)
     project = load_project(path)
-    warnings = Renderer(project, path.parent).registry.warnings()
+    frame_range = resolve_range(project.meta, *args.frames) if args.frames else None
+    if args.mute:
+        project = mute(project)
+    hidden = {}
+    for composition, layer in args.hide_layer or ():
+        hidden.setdefault(composition, []).append(layer)
+    project = hide_layers(project, hidden, text=args.hide_text)
+    warnings = FontRegistry(project, path.parent).warnings()
     if warnings:
         from motionforge.agent_output import brief, compact
         print(compact(brief({"fontWarnings": warnings})), file=sys.stderr)
     if args.output:
         output = args.output
     else:
-        from motionforge.studio.export_destination import export_name, next_output
+        from motionforge.studio.export_destination import export_name
         deliver = delivery_for(path)
-        deliver.mkdir(parents=True, exist_ok=True)
-        output = next_output(deliver, export_name(project.meta.title), f".{args.format or 'mp4'}")
+        title = export_name(project.meta.title, version=version_name(path))
+        if frame_range:
+            title += f"-F{frame_range[0]}-{frame_range[1]-1}"
+        if args.hide_text:
+            title += "-no-text"
+        if hidden:
+            title += "-filtered"
+        if args.mute:
+            title += "-silent"
+        output = deliver / f"{title}.{args.format or 'mp4'}"
     if args.format and output.suffix.lower() != f".{args.format}":
         raise ValueError("output extension does not match --format")
-    report(render_project(project, path.parent, output, bitrate_mbps=args.bitrate))
-    return 0
+    result = render_checked(path, project, output, args.bitrate, frame_range=frame_range)
+    video = Path(result["render"]["output"])
+    report({**result["render"], "pass": result["pass"], "warnings": result["warnings"],
+            "report": str(video.with_suffix(".verify.json")), "video": result["verification"]["video"]})
+    return 0 if result["pass"] else 1
 
 
 def snapshot_command(args):
+    from motionforge.renderer.skia_engine import Renderer
+    from motionforge.schema import load_project
+
     path = spec_path(args.project)
     project = load_project(path)
     if not 0 <= args.time < project.meta.duration or not 0 < args.scale <= 1:
@@ -162,6 +185,8 @@ def render_contact_sheet(
     auto_crop=False,
 ):
     from PIL import Image, ImageDraw
+    from motionforge.renderer.skia_engine import Renderer
+    from motionforge.schema import load_project
 
     path = spec_path(location)
     if _schema_changed():
@@ -597,6 +622,8 @@ def frames_command(args):
 
 
 def validate_project(location: Path):
+    from motionforge.schema import load_project
+
     path = spec_path(location)
     if _schema_changed():
         return _fresh_cli("validate", str(path))
@@ -741,24 +768,75 @@ def canvas_command(args):
     return 0
 
 
+def verify(path, project=None, **options):
+    """Keep the CLI verification entry point lightweight until it is invoked."""
+    from motionforge.export.verify import verify as verify_movie
+    return verify_movie(path, project, **options)
+
+
+def seek_copy_command(args):
+    from motionforge.export.seek_copy import make_copy, video_index
+
+    if args.inspect:
+        report(video_index(args.video))
+        return 0
+    mode = "mute" if args.mute else "index" if args.index_only else "align" if args.align_24 else None
+    result, inspection = make_copy(args.video, args.output, expected=mode)
+    report({**result, "pass": inspection["pass"], "video": inspection["video"]})
+    return 0
+
+
 def verify_command(args):
+    from motionforge.export.movie_range import export_canvas, resolve_range
+    from motionforge.schema import load_project
+
     project = load_project(spec_path(args.project)) if args.project else None
+    if project is None and (args.selection or args.fps is not None or args.resolution != "native"):
+        raise ValueError("核对选段、输出帧率或分辨率需要 --project 指定原工程。")
+    frame_range = None
+    if project:
+        timeline = project.meta
+        project = export_canvas(project, args.resolution, args.fps)
+        if args.selection:
+            frame_range = resolve_range(timeline, *args.selection, fps=project.meta.fps)
     result = verify(args.video, project, still=args.still, motion=args.motion, reference=args.reference,
-                    reference_time=args.at, out_dir=args.frames)
+                    reference_time=args.at, out_dir=args.frames, frame_range=frame_range, expect_silent=args.mute)
     report(result, args.json)
     return 0 if result["pass"] else 1
 
 
 def export_ae_command(args):
-    if args.direct:
+    from motionforge.export.delivery import next_output
+    from motionforge.schema import load_project
+
+    path = spec_path(args.project)
+    project = load_project(path)
+    if args.support_files and (args.direct or args.compat or args.compile_only):
+        raise ValueError("--support-files 仅用于本机 AE 脚本导出或对帧。")
+    local = args.legacy or args.verify or args.support_files
+    if args.output:
+        from motionforge.studio.export_destination import export_name
+
+        name = export_name(args.output.name, "ae")
+        directory = args.output.parent.resolve()
+    else:
+        name = "compiled" if args.compile_only else "legacy" if local else "direct"
+        directory = delivery_for(path) / "after-effects"
+    output = next_output(directory, name, "")
+    if not (local or args.compile_only):
         from motionforge.ae.direct import export_direct
-        path = spec_path(args.project)
-        report(export_direct(load_project(path), path.parent, progress=lambda *_: None, delivery=delivery_for(path)))
+
+        report(export_direct(project, path.parent, progress=lambda *_: None,
+                             output_dir=output, editable=not args.compat, exclusive=True,
+                             filename=output.name + ".aep" if args.output else "project.aep"))
         return 0
+    from motionforge.ae.handoff import needs_sidecar
     from motionforge.ae.runner import build_project
 
-    result = build_project(spec_path(args.project), inspect=args.verify, compile_only=args.compile_only,
-                           support_files=args.support_files)
+    if needs_sidecar(project):
+        raise ValueError("当前调色或 AI 效果需随原片交接，请使用默认的可编辑分层导出。")
+    result = build_project(path, inspect=args.verify, compile_only=args.compile_only, project_override=project,
+                           support_files=args.support_files, output_dir=output, exclusive=True)
     report(result)
     return int(not result.get("verification", {}).get("pass", True))
 
@@ -1040,7 +1118,7 @@ def studio_command(args):
         holder["server"].config.timeout_graceful_shutdown = 6
         trigger_shutdown()
 
-    app = create_app(target, shutdown=trigger_shutdown, restart=trigger_restart)
+    app = create_app(target, shutdown=trigger_shutdown, restart=trigger_restart, port=args.port)
     use_colors = bool(sys.stdout and getattr(sys.stdout, "isatty", lambda: False)())
     config = uvicorn.Config(app, host="127.0.0.1", port=args.port, use_colors=use_colors,
                             ws="websockets-sansio", ws_per_message_deflate=False, log_level="info")
@@ -1345,7 +1423,7 @@ def parser():
     commands = app.add_subparsers(dest="command", required=True)
     from motionforge.workspace import add_command as add_workspace
     add_workspace(commands)
-    from motionforge.wsreview import add_command as add_review
+    from motionforge.review_cli import add_command as add_review
     add_review(commands)
     quick = commands.add_parser("quick", help="Local Studio shortcuts without an Agent")
     quick.add_argument("operation", choices=("open", "status", "state", "sessions", "seek", "play",
@@ -1484,9 +1562,15 @@ def parser():
     resume.set_defaults(handler=handoff_command)
     render = commands.add_parser("render", help="Render MP4, ProRes 4444 MOV, or VP9 Alpha WebM")
     render.add_argument("project", type=Path)
-    render.add_argument("-o", "--output", type=Path)
+    render.add_argument("-o", "--output", type=Path, help="Requested path. Existing deliveries are preserved with numbered names.")
     render.add_argument("--format", choices=("mp4", "mov", "webm"))
     render.add_argument("--bitrate", type=float, default=25)
+    render.add_argument("--frames", nargs=2, type=int, metavar=("FIRST", "LAST"),
+                        help="Inclusive project frame numbers, starting at zero")
+    render.add_argument("--mute", action="store_true", help="Omit audio from this movie only")
+    render.add_argument("--hide-text", action="store_true", help="Hide editable text layers in this movie only")
+    render.add_argument("--hide-layer", nargs=2, action="append", metavar=("COMP", "LAYER"),
+                        help="Hide a layer by composition ID and layer ID in this movie only. Repeatable.")
     render.set_defaults(handler=render_command)
     validate = commands.add_parser("validate", help="Validate the schema and font coverage")
     validate.add_argument("project", type=Path)
@@ -1571,6 +1655,16 @@ def parser():
     sheet.add_argument("--scale", type=float, default=0.35)
     sheet.add_argument("--max-edge", type=int, default=1536, help="Cap sheet longest edge in px; 0 disables")
     sheet.set_defaults(handler=contact_sheet_command)
+    copy = commands.add_parser("seek-copy", help="Make a separate MP4, re-encoding only long-GOP video")
+    copy.add_argument("video", type=Path)
+    copy.add_argument("-o", "--output", type=Path, help="Output MP4 (auto-numbered if present)")
+    action = copy.add_mutually_exclusive_group()
+    action.add_argument("--inspect", action="store_true", help="Read the index without writing a copy")
+    action.add_argument("--index-only", action="store_true", help="Refuse any re-encoding")
+    action.add_argument("--mute", action="store_true", help="Copy a short-GOP MP4 without audio or re-encoding")
+    action.add_argument("--align-24", action="store_true",
+                        help="Align verified 3:2 timestamps to 24 fps and re-encode long-GOP video")
+    copy.set_defaults(handler=seek_copy_command)
     inspect = commands.add_parser("verify", help="Decode and check an exported video")
     inspect.add_argument("video", type=Path)
     inspect.add_argument("--project", type=Path)
@@ -1578,13 +1672,21 @@ def parser():
     inspect.add_argument("--motion", nargs=2, type=float, action="append", metavar=("START", "END"))
     inspect.add_argument("--reference", type=Path)
     inspect.add_argument("--at", type=float)
-    inspect.add_argument("--frames", type=Path)
+    inspect.add_argument("--frames", type=Path, help="Directory to write verification stills")
+    inspect.add_argument("--selection", nargs=2, type=int, metavar=("FIRST", "LAST"),
+                         help="Inclusive frame numbers in the project, starting at 0")
+    inspect.add_argument("--fps", type=float, help="Output rate selected in Studio")
+    inspect.add_argument("--resolution", choices=("native", "720", "1080", "1440", "2160"), default="native")
+    inspect.add_argument("--mute", action="store_true", help="Require the exported movie to have no audio track")
     inspect.add_argument("--json", type=Path)
     inspect.set_defaults(handler=verify_command)
     ae = commands.add_parser("export-ae", help="Compile and build the native After Effects project")
     ae.add_argument("project", type=Path)
+    ae.add_argument("-o", "--output", type=Path, help="Package folder (a numeric suffix preserves existing files)")
     mode = ae.add_mutually_exclusive_group()
-    mode.add_argument("--direct", action="store_true", help="Write and read back AEP in Python without launching AE")
+    mode.add_argument("--direct", action="store_true", help="Write and verify editable AE layers (default)")
+    mode.add_argument("--legacy", action="store_true", help="Build through After Effects and ExtendScript")
+    mode.add_argument("--compat", action="store_true", help="Use the original raster fallback for complex layers")
     mode.add_argument("--verify", action="store_true", help="Render the saved queue and compare eight frames")
     mode.add_argument("--compile-only", action="store_true", help="Write the manifest and collected assets")
     ae.add_argument("--support-files", type=Path)

@@ -1,16 +1,18 @@
+import { CUT_EPSILON, frameCount } from "./media-time.js";
 import {action as styleAction} from "./actions.js";
 import {workspaceBack} from "./workspace-back.js";
-import { curveEditor } from "./cut-curves.js?v=1";
-import { draftGrade } from "./cut-color.js?v=2";
-import { openLooks } from "./looks.js?v=2";
-import { gradeMonitor } from "./cut-monitor.js?v=4";
+import { curveEditor } from "./cut-curves.js";
+import { draftGrade } from "./cut-color.js";
+import { openLooks } from "./looks.js";
+import { gradeMonitor } from "./cut-monitor.js";
 import { compareDivider } from "./compare-divider.js";
 import { liveFeed } from "./cut-live.js";
+import { frameInputs, sameInputs } from "./preview-inputs.js";
 import { playbackSurface } from "./cut-playback.js";
-import { cutTools } from "./cut-tools.js?v=7";
+import { cutTools } from "./cut-tools.js";
 import { dragBounds } from "./cut-bounds.js";
-import { sourcePlacement } from "./cut-place.js?v=9";
-import { speedPanel } from "./cut-speed.js?v=2";
+import { sourcePlacement } from "./cut-place.js";
+import { speedPanel } from "./cut-speed.js";
 import { speedPoints } from "./cut-retime.js";
 import { view, choice } from "./cut-view.js";
 
@@ -20,7 +22,7 @@ const el = (tag, text) => {
   if (text !== undefined) item.textContent = text;
   return item;
 };
-const active = (x,t) => x.start <= t && t < x.end;
+const active = (x,t) => x.start <= t + CUT_EPSILON && t + CUT_EPSILON < x.end;
 const globalTabs = ["media","lut","neural"];
 const kinds = ["shot","grade","speed","sound",...globalTabs];
 const defaults = {passes:1,strength:1,tone:.15,structure:1,original:0,profile:"b",style:0,flow:"High"};
@@ -205,34 +207,6 @@ export function effectDesk(api,commit,pause,redraw,jump,skim) {
     applyWipe();
     message("AI 停帧");
   }
-  // The input descriptions (including all keyframes) only change at clip boundaries.
-  // Share one signature per interval instead of serializing every cached frame on edit.
-  const intervals=new WeakMap();
-  function signature(project,index) {
-    const s=project.spec,t=index/s.meta.fps;
-    let state=intervals.get(s);
-    if(!state){
-      const bounds=new Set([0,s.meta.duration]);
-      for(const l of s.compositions.main.layers){
-        bounds.add(l.in??0);bounds.add(l.out??s.meta.duration);
-      }
-      for(const x of s.adjustments||[]){bounds.add(x.start);bounds.add(x.end);}
-      state={cuts:[...bounds].sort((a,b)=>a-b),signatures:new Map()};
-      intervals.set(s,state);
-    }
-    const {cuts,signatures}=state;
-    let lo=0,hi=cuts.length;
-    while(lo<hi){
-      const mid=(lo+hi)>>1;
-      if(cuts[mid]<=t)lo=mid+1;else hi=mid;
-    }
-    if(signatures.has(lo))return signatures.get(lo);
-    const layers=s.compositions.main.layers.filter(l=>l.enabled!==false && (l.in??0)<=t && (l.out??s.meta.duration)>t);
-    const value=JSON.stringify([s.meta,s.fonts,layers,layers.map(l=>s.assets[l.assetId]),
-      s.adjustments?.filter(x=>active(x,t)&&x.enabled!==false).map(({start,end,id,...params})=>params)]);
-    signatures.set(lo,value);
-    return value;
-  }
   function remove(key) {
     if(!cache.has(key))return;
     if(cache.get(key).url.startsWith("blob:"))URL.revokeObjectURL(cache.get(key).url);
@@ -241,7 +215,7 @@ export function effectDesk(api,commit,pause,redraw,jump,skim) {
   function remember(index,url,resolution=resolutionForMode()) {
     const key=resolution+"/"+index;
     remove(key);
-    cache.set(key,{index,resolution,url,signature:signature(p,index)});
+    cache.set(key,{index,resolution,url,signature:frameInputs(p,index)});
     const here=Math.round(time*fps);
     if(resolution===resolutionForMode()&&index>=here&&index<=here+5)surface.prepare(index);
     if(cache.size>300)remove(cache.keys().next().value);
@@ -318,7 +292,7 @@ export function effectDesk(api,commit,pause,redraw,jump,skim) {
       }
       if(fast)void feed.fill(p,frame,resolutionForMode(),true);
       if(!enabled||mode.value==="off"){surface.clear();message("");return;}
-      const last=Math.ceil(Math.min(ai.end,p.spec.meta.duration)*fps-1e-7);
+      const last=frameCount(Math.min(ai.end, p.spec.meta.duration), fps);
       const visible=surface.draw(frame,shot.layer.id,last,fps);
       message(visible?"AI 缓存":fast?"AI 缓冲中":"");
       return;
@@ -872,14 +846,18 @@ export function effectDesk(api,commit,pause,redraw,jump,skim) {
     const changed=p!==project;
     if(p?.projectId!==project.projectId)emptyPanels(false,false);
     seeking=scrubbing;
-    if(changed)linked=false;
+    if(changed){
+      linked=false;
+      feed.stop();
+      surface.clear();
+    }
     if(changed||shot!==current)monitor.position(project,sequence,current);
     shots=sequence;
     if(changed)resetDraft();
     p=project;shot=current;time=t;fps=p.spec.meta.fps;
     tools.update(project,t);
     if(changed) {
-      for(const [key,entry] of cache) if(entry.signature!==signature(p,entry.index)) remove(key);
+      for(const [key,entry] of cache) if(!sameInputs(entry.signature,frameInputs(p,entry.index))) remove(key);
       requestAnimationFrame(paintCache);
     }
     const key=[p.revision,t,playing(),seeking].join("/");

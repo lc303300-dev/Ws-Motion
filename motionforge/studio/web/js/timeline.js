@@ -1,5 +1,7 @@
-import { releaseStrip, stripArt } from "./strip.js?v=3";
-import { cutting, cutRows } from "./cut.js?v=29";
+import { CUT_EPSILON, frameCount } from "./media-time.js";
+import { refreshStrip, releaseStrip, stripArt } from "./strip.js";
+import { cutting, cutRows } from "./cut.js";
+import { pictureSpans, spanIndex } from "./timeline-spans.js";
 
 const $ = id => document.getElementById(id);
 const typeLabels = { video: "视频", image: "图片", text: "文字", shape: "形状", precomp: "合成", solid: "色块", null: "控制" };
@@ -42,7 +44,12 @@ export class Timeline {
     this._playheadX = 0;
     this._metrics = null;
     this._currentShot = null;
-    this._resizeObserver = new ResizeObserver(() => this._measure());
+    this._resizeObserver = new ResizeObserver(() => {
+      if (!this.ruler) return;
+      this._measure(true);
+      this.setTime(this.time);
+      this._queueStripRefresh();
+    });
     this._resizeObserver.observe(node);
     this.cache = div("ram-cache");
     this.neuralCache = div("neural-cache");
@@ -143,6 +150,7 @@ export class Timeline {
 
   update(project, selection, audioSelection = null, assets = {}) {
     if (this.project !== project) this.drag = null;
+    this._fixedRow = null;
     this.project = project;
     this.assets = assets;
     this.selection = selection;
@@ -159,21 +167,32 @@ export class Timeline {
   }
 
   setZoom(zoom, cursor) {
-    if (!this.project) return;
+    if (!this.project || !this.ruler || !Number.isFinite(zoom)) return;
     const old = this.ruler.getBoundingClientRect();
+    if (!old.width) return;
     const focus = cursor === undefined ? this.time / this.duration : Math.max(0, (cursor - old.left) / old.width);
     const offset = cursor === undefined ? old.width / this.zoom / 2 : cursor - old.left - this.node.scrollLeft;
     this.zoom = Math.min(64, Math.max(1, zoom));
-    this.render();
-    this._measure();
-    this.node.scrollLeft = (this._metrics ? this._metrics.width : this.ruler.getBoundingClientRect().width) * focus - offset;
+    // Clip and marker positions are percentages. Keep their DOM, selection,
+    // pointer capture, and decoded art while the ruler changes scale.
+    this._scale();
+    this._measure(true);
+    this.node.scrollLeft = this._metrics.width * focus - offset;
+    this._metrics.scrollLeft = this.node.scrollLeft;
+    this.setTime(this.time);
+    this._queueStripRefresh();
+  }
+
+  _queueStripRefresh() {
+    clearTimeout(this._stripTimer);
+    this._stripTimer = setTimeout(() => refreshStrip(this.node), 120);
   }
 
   reveal(id) {
     this.setSelection(id);
     if (!id) return;
     if (this.audioOnly || this.query) this.view(this.cut || this.audioOnly ? "view-cut" : "view-layers");
-    if (this.time < this.windowStart || this.time >= this.windowEnd) this.render();
+    if (this.time + CUT_EPSILON < this.windowStart || this.time + CUT_EPSILON >= this.windowEnd) this.render();
     const group = this.groupFor.get(id);
     if (group && !this.openGroups.has(group)) {
       this.openGroups.add(group);
@@ -197,16 +216,9 @@ export class Timeline {
     if (!items.length) return;
     const row = div("timeline-row strip-row" + (this.audioOnly ? " audio-picture" : "")), track = div("timeline-track");
     row.append(div("timeline-label", "镜头浏览"), track);
-    // Split overlapping sources at their cut points, using the lowest active layer as the plate.
-    const starts = [...new Set(items.flatMap(({layer}) => [layer.in ?? 0, layer.out ?? this.duration]))].sort((a,b) => a-b);
-    const spans = [];
-    for (const t of starts) {
-      const item = items.find(({layer}) => (layer.in ?? 0) <= t && t < (layer.out ?? this.duration));
-      const prev = spans.at(-1);
-      if (prev && prev.item === item) continue;
-      if (prev) prev.end = t;
-      spans.push({ item, start: t, end: this.duration });
-    }
+    const spans = pictureSpans(items.map(({layer,i}) => ({
+      layer, i, start:layer.in ?? 0, end:layer.out ?? this.duration
+    })), this.duration);
     for (const { item, start, end } of spans) {
       if (!item || start >= end) continue;
       const { layer, i } = item;
@@ -215,7 +227,7 @@ export class Timeline {
       shot.dataset.layer = layer.id;
       // Snap forward at sub-frame cuts so the previous shot never flashes.
       const fps = this.project.meta.fps;
-      shot.dataset.seek = Math.ceil(start * fps - 1e-9) / fps;
+      shot.dataset.seek = frameCount(start, fps) / fps;
       if (this.audioOnly) this.audioShots.push({ shot, start, end });
       shot.className = "shot" + (layer.id === this.selection ? " selected" : "");
       shot.title = (layer.name || layer.id) + " · " + start.toFixed(2) + " – " + end.toFixed(2) + " 秒";
@@ -231,20 +243,17 @@ export class Timeline {
   setSelection(selection, audioSelection = null) {
     this.selection = selection;
     this.audioSelection = audioSelection;
-    this.node.querySelectorAll("[data-layer], [data-audio]").forEach(el => {
-      el.classList.toggle("selected", el.dataset.layer === selection || el.dataset.audio === audioSelection);
-    });
+    for (const el of this.node.querySelectorAll("[data-layer].selected, [data-audio].selected")) el.classList.remove("selected");
+    for (const [kind,id] of [["layer",selection],["audio",audioSelection]]) {
+      if (id == null) continue;
+      for (const el of this.node.querySelectorAll('[data-' + kind + '="' + CSS.escape(id) + '"]')) el.classList.add("selected");
+    }
   }
 
   percent(t) { return 100 * t / this.duration; }
 
-  render() {
-    if (!this.project) return;
-    releaseStrip(this.node);
-    clearTimeout(this.refreshTimer);
-    this.refreshTimer = null;
-    this.windowEnd = this.boundaries.find(t => t > this.time) ?? Infinity;
-    this.windowStart = this.boundaries.findLast(t => t <= this.time) ?? 0;
+  _scale() {
+    const target = this.duration / (this.zoom * Math.max(3, (this.node.clientWidth - 218) / 90));
     $("zoom-fit").textContent = Number(this.zoom.toFixed(2)) + "×";
     if(cutting){
       $("zoom-range").value=Math.log2(this.zoom);
@@ -253,31 +262,51 @@ export class Timeline {
     $("zoom-out").disabled = this.zoom === 1;
     $("zoom-in").disabled = this.zoom >= 64;
     this.node.style.setProperty("--zoom", this.zoom);
-    const fragment = document.createDocumentFragment();
-    const header = div("timeline-row ruler");
-    header.append(div("timeline-label", cutting ? "时间线" : this.audioOnly ? "声音" : this.query ? "全片搜索" : this.cut ? "当前画面" : "全部图层"));
-    this.ruler = div("timeline-track");
-    this.ruler.append(this.cache);
-    this.ruler.append(this.neuralCache);
-    const target = this.duration / (this.zoom * Math.max(3, (this.node.clientWidth - 218) / 90));
     const unit = [1 / this.project.meta.fps, .05, .1, .2, .5, 1, 2, 5, 10, 15, 30, 60, 120].find(v => v >= target) ?? Math.ceil(target);
+    if (this._tickUnit === unit) return;
+    this._tickUnit = unit;
+    const ticks = document.createDocumentFragment();
     for (let t = 0; t < this.duration; t += unit) {
       const tick = div("tick number", `${Number(t.toFixed(2))}s`);
       tick.style.left = `${this.percent(t)}%`;
-      this.ruler.append(tick);
+      ticks.append(tick);
     }
-    header.append(this.ruler);
-    fragment.append(header);
-    this.audioShots = [];
-    if (cutting) {
-      cutRows(this, fragment);
-      return this._mountRows(fragment);
+    this.ticks.replaceChildren(ticks);
+  }
+
+  render() {
+    if (!this.project) return;
+    clearTimeout(this.refreshTimer);
+    this.refreshTimer = null;
+    this.windowEnd = this.boundaries.find(t => t > this.time + CUT_EPSILON) ?? Infinity;
+    this.windowStart = this.boundaries.findLast(t => t <= this.time + CUT_EPSILON) ?? 0;
+    const fragment = document.createDocumentFragment();
+    const shotView = !cutting && this.cut && !this.audioOnly && !this.query;
+    const keepStrip = shotView && this._fixedRow?.parentNode === this.node;
+    if (!keepStrip) {
+      clearTimeout(this._stripTimer);
+      releaseStrip(this.node);
+      const header = div("timeline-row ruler");
+      header.append(div("timeline-label", cutting ? "时间线" : this.audioOnly ? "声音" : this.query ? "全片搜索" : this.cut ? "当前画面" : "全部图层"));
+      this.ruler = div("timeline-track");
+      this.ticks = div("timeline-ticks");
+      this.ruler.append(this.cache, this.neuralCache, this.ticks);
+      this._tickUnit = null;
+      this._scale();
+      header.append(this.ruler);
+      fragment.append(header);
+      this.audioShots = [];
+      if (cutting) {
+        cutRows(this, fragment);
+        return this._mountRows(fragment);
+      }
+      if (this.audioOnly || shotView) this.shots(fragment);
+      this._fixedRow = shotView ? fragment.lastChild : null;
     }
-    if (this.audioOnly || (this.cut && !this.query)) this.shots(fragment);
     const matches = (...values) => values.join(" ").toLowerCase().includes(this.query);
     const layers = this.audioOnly ? [] : [...this.project.compositions.main.layers.entries()].reverse().filter(([,l]) =>
       this.query ? matches(l.name, l.id, l.text, l.group, typeLabels[l.type]) :
-        !this.cut || (l.in ?? 0) <= this.time && this.time < (l.out ?? this.duration));
+        !this.cut || (l.in ?? 0) <= this.time + CUT_EPSILON && this.time + CUT_EPSILON < (l.out ?? this.duration));
     const rows = [];
     this.groupFor.clear();
     for (const entry of layers) {
@@ -317,22 +346,26 @@ export class Timeline {
     }
     $("row-count").textContent = this.audioOnly ? count + " 音轨" : layers.length + " 层";
     if (!layers.length && !count) fragment.append(div("empty", this.query ? "没有匹配项" : this.audioOnly ? "尚无音轨" : "此处没有图层"));
-    this._mountRows(fragment);
+    this._mountRows(fragment, keepStrip);
   }
 
-  _mountRows(fragment) {
+  _mountRows(fragment, keepStrip = false) {
     fragment.append(this.playhead);
-    this.node.replaceChildren(fragment);
+    if (keepStrip) {
+      while (this._fixedRow.nextSibling) this._fixedRow.nextSibling.remove();
+      this.node.append(fragment);
+    } else this.node.replaceChildren(fragment);
     if (cutting) this.node.dispatchEvent(new Event("cut-render"));
-    // Exclude the old playhead height when measuring the new rows.
-    this.playhead.style.height = "0px";
     this._currentShot = null;
-    this._measure();
+    this._measure(true);
     this.setTime(this.time);
   }
 
-  _measure() {
+  _measure(resizing = false) {
     if (!this.ruler) { this._metrics = null; return; }
+    // A horizontal scrollbar reduces clientHeight. An old full-height
+    // playhead would then force an extra vertical scrollbar and shift cuts.
+    if (resizing) this.playhead.style.height = "0px";
     const bounds = this.ruler.getBoundingClientRect();
     const nodeBounds = this.node.getBoundingClientRect();
     const scrollLeft = this.node.scrollLeft;
@@ -418,16 +451,14 @@ export class Timeline {
   setTime(t) {
     this.time = t;
     if (!this.ruler) return;
-    let activeShot = null;
-    for (const entry of this.audioShots) {
-      if (entry.start <= t && t < entry.end) { activeShot = entry.shot; break; }
-    }
+    const entry = this.audioShots[spanIndex(this.audioShots, t)];
+    const activeShot = entry && t + CUT_EPSILON < entry.end ? entry.shot : null;
     if (activeShot !== this._currentShot) {
       this._currentShot?.classList.remove("current-shot");
       activeShot?.classList.add("current-shot");
       this._currentShot = activeShot;
     }
-    if (!cutting && this.cut && !this.query && !this.drag && !this.refreshTimer && (t < this.windowStart || t >= this.windowEnd)) {
+    if (!cutting && this.cut && !this.query && !this.drag && !this.refreshTimer && (t + CUT_EPSILON < this.windowStart || t + CUT_EPSILON >= this.windowEnd)) {
       this.refreshTimer = setTimeout(() => {
         this.refreshTimer = null;
         if (!this.drag) this.render();

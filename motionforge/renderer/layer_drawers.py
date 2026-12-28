@@ -4,12 +4,15 @@ import math
 from dataclasses import replace
 from itertools import groupby
 
+import cv2
+import numpy as np
 import skia
 
 from motionforge.core.easing import ease_value, value_at
 from motionforge.core.paths import skia_path, trimmed_path
 from motionforge.core.text_shaper import blob_for, ink_bounds
 from motionforge.renderer.fx import color
+from motionforge.renderer.blend import at_base_layer, screen_plate
 
 
 SAMPLING = (skia.SamplingOptions(skia.FilterMode.kLinear, skia.MipmapMode.kLinear)
@@ -18,9 +21,66 @@ CAPS = {"butt": skia.Paint.kButt_Cap, "round": skia.Paint.kRound_Cap, "square": 
 JOINS = {"miter": skia.Paint.kMiter_Join, "round": skia.Paint.kRound_Join, "bevel": skia.Paint.kBevel_Join}
 
 
-def draw_media(canvas, image, width, height, fit, *, sampling=SAMPLING, paint=None):
+def _downsample_plate(canvas, image, paint, screen=None):
+    """Area-sample an unrotated, full-canvas opaque video in device pixels."""
+    matrix = canvas.getTotalMatrix()
+    surface = canvas.getSurface()
+    if (not surface or not matrix.isScaleTranslate() or matrix.getTranslateX() or matrix.getTranslateY()
+            or not image.isOpaque() or image.colorType() != skia.kBGRA_8888_ColorType):
+        return False
+    width, height = surface.width(), surface.height()
+    if (width >= image.width() or height >= image.height()
+            or abs(matrix.getScaleX() * image.width() - width) > .001
+            or abs(matrix.getScaleY() * image.height() - height) > .001):
+        return False
+    src, dst = skia.Pixmap(), skia.Pixmap()
+    if not image.peekPixels(src) or not surface.peekPixels(dst):
+        return False
+    # Only full, unmasked plates may write through the surface.
+    if (paint is None and dst.colorType() == skia.kBGRA_8888_ColorType
+            and canvas.isClipRect() and canvas.getDeviceClipBounds() == skia.IRect.MakeWH(width, height)
+            and at_base_layer(canvas)):
+        if screen is not None:
+            surface.notifyContentWillChange(skia.Surface.kRetain_ContentChangeMode)
+            if not surface.peekPixels(dst):
+                return False
+            pixels = cv2.resize(np.asarray(src), (width, height), interpolation=cv2.INTER_AREA)
+            screen_plate(np.asarray(dst), pixels, screen)
+            return True
+        surface.notifyContentWillChange(skia.Surface.kDiscard_ContentChangeMode)
+        if surface.peekPixels(dst):
+            cv2.resize(np.asarray(src), (width, height), dst=np.asarray(dst), interpolation=cv2.INTER_AREA)
+            return True
+    if screen is not None:
+        return False
+    pixels = cv2.resize(np.asarray(src), (width, height), interpolation=cv2.INTER_AREA)
+    # This is a synchronous CPU draw. Keep pixels alive until it returns.
+    scaled = skia.Image.fromarray(pixels, colorType=skia.kBGRA_8888_ColorType,
+                                  alphaType=skia.kOpaque_AlphaType, copy=False)
+    canvas.save()
+    try:
+        canvas.resetMatrix()
+        canvas.drawImage(scaled, 0, 0, skia.SamplingOptions(), paint)
+    finally:
+        canvas.restore()
+    return True
+
+
+def draw_media(canvas, image, width, height, fit, *, sampling=SAMPLING, paint=None, video=False, screen=None):
     iw, ih = image.width(), image.height()
+    if screen is not None:
+        # A false return leaves the canvas intact for normal group compositing.
+        return (width == iw and height == ih and sampling.filter != skia.FilterMode.kNearest
+                and _downsample_plate(canvas, image, paint, screen))
     if width == iw and height == ih:
+        if video and sampling.filter != skia.FilterMode.kNearest:
+            # Use the same samples on both sides of a fade. drawImage with a
+            # paint alone enabled a slow trilinear path for just the faded frames.
+            if _downsample_plate(canvas, image, paint):
+                return
+            rect = skia.Rect.MakeWH(width, height)
+            canvas.drawImageRect(image, rect, rect, sampling, paint)
+            return
         if paint is None:
             canvas.drawImage(image, 0, 0)
         else:

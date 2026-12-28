@@ -1,6 +1,5 @@
 """Typed project documents and reference validation."""
 
-import json
 import re
 from pathlib import Path, PureWindowsPath
 from typing import Annotated, Generic, Literal, TypeVar
@@ -8,6 +7,7 @@ from typing import Annotated, Generic, Literal, TypeVar
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
 from motionforge.core.defaults import DEFAULT_FPS
+from motionforge.io import read_spec
 from motionforge.schema.scene3d import Scene3D, SceneID
 from motionforge.schema.finish_mix import Mix
 from motionforge.schema.story import Shot, validate_story
@@ -554,10 +554,6 @@ class Project(Model):
                 raise ValueError(f"audio.tracks.{track.id}: fades cannot exceed duration")
             ids.add(track.id)
         return self
-
-
-def read_spec(path: Path) -> dict:
-    return json.loads(path.read_text(encoding="utf-8-sig"))
 
 
 def load_project(path: Path) -> Project:

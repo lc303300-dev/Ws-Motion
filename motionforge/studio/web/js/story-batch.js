@@ -1,6 +1,20 @@
-import {routeLabel,useCli} from "./story-image-route.js";
-// A request is saved only on the explicit user action. The image provider stays in the Agent.
-export function imageBatch({api,read,active,refresh,version,token,el,done}){
+import {imageAccess,routeLabel,useCli} from "./story-image-route.js";
+import {draftRecipient} from "./conversation.js";
+
+function registered(data,id){
+  const prefix="img-"+id+"-";
+  const receipt=data.batches.find(b=>b.taskIds.some(k=>k.startsWith(prefix)));
+  if(receipt){
+    if(receipt.deliveryUncertain)return "批次已登记，送达待核对。请查看接收对话，勿重复提交。";
+    if(receipt.state==="failed")return receipt.reply||"批次已登记，生成未完成，请查看详情。";
+    return "已核对到本批回执，未重复提交。";
+  }
+  if(data.shots.some(s=>[...s.takes,...s.resources].some(t=>t.taskId?.startsWith(prefix))))
+    return "任务已登记，请在制作台核对进度，勿重复提交。";
+  return "";
+}
+
+export function imageBatch({api,read,active,refresh,storage,token,el,done}){
   const data=read(),dialog=el("dialog","image-batch");
   dialog.setAttribute("aria-label","给镜头配图");
   dialog.innerHTML=`<header class="row"><strong>给镜头配图</strong><button data-icon="close" data-icon-only title="关闭" aria-label="关闭">关闭</button></header>
@@ -40,7 +54,44 @@ export function imageBatch({api,read,active,refresh,version,token,el,done}){
     const field=el("textarea");field.maxLength=3000;field.placeholder="这镜的内容、景别或光线";
     label.append(field);fields.set(shot.id,field);individual.append(label);
   }
-  let busy=false;
+  const key="mf.batch."+data.project;
+  let busy=false,draft;
+  try{draft=JSON.parse(storage(key)||"null");}catch{}
+  if(!Array.isArray(draft?.shots)||!/^[0-9a-f]{32}$/.test(draft?.requestId))draft=null;
+  if(draft){
+    const notice=registered(data,draft.requestId);
+    if(notice){storage(key,null);dialog.remove();return done(notice);}
+    name.value=draft.batch;
+    prompt.value=draft.prompt;
+    purpose.value=draft.purpose;
+    ratio.value=draft.ratio;
+    count.value=draft.count;
+    reference.checked=draft.reference;
+    names.value=draft.names||"";
+    if(names.value){area.hidden=false;roster.setAttribute("aria-expanded","true");roster.textContent="收起名单";}
+    const checked=new Set(draft.shots);
+    for(const input of list.querySelectorAll("input"))input.checked=checked.has(input.value);
+    for(const [id,text] of Object.entries(draft.instructions||{}))if(fields.has(id))fields.get(id).value=text;
+    if(Object.keys(draft.instructions||{}).length)dialog.querySelector("details").open=true;
+    const message=draft.fingerprint===data.fingerprint?"已恢复本页草稿":"工程已变化，请核对恢复的镜头和参考";
+    const reset=el("button","quiet","清空草稿");
+    reset.onclick=()=>{
+      if(busy)return;
+      storage(key,null);dialog.close();
+      imageBatch({api,read,active,refresh,storage,token,el,done});
+    };
+    dialog.querySelector("header + p").replaceChildren(document.createTextNode(message+"　"),reset);
+  }
+  const requestId=draft?.requestId||token();
+  const recipient=draftRecipient(read,changed,draft?.destination),access=imageAccess(data.project,update);
+  function remember(){
+    const instructions=Object.fromEntries([...fields].filter(([,field])=>field.value).map(([id,field])=>[id,field.value]));
+    storage(key,JSON.stringify({requestId,fingerprint:data.fingerprint,destination:recipient.target,
+      batch:name.value,prompt:prompt.value,purpose:purpose.value,ratio:ratio.value,count:count.value,
+      reference:reference.checked,names:names.value,shots:selected(),instructions}));
+  }
+  function changed(){if(!busy)remember();update();}
+  send.before(recipient.button,access.link);
   function update(){
     const ids=new Set(selected());
     const size=ids.size,n=size*Number(count.value);
@@ -51,8 +102,12 @@ export function imageBatch({api,read,active,refresh,version,token,el,done}){
     const entered=!!names.value.trim();
     match.disabled=!entered||busy;
     const invalid=!size||size>32||n>64||!ratio.value||empty||!name.value.trim()||busy||entered;
-    save.disabled=invalid;send.disabled=invalid||(!useCli(n)&&!data.destination);
-    status.textContent=entered?"请先按名单勾选，或清空名单再继续。":!size?"请勾选镜头。":size>32||n>64?"每批最多 32 镜、64 张。":!useCli(n)&&!data.destination?"此版本未绑定对话，可先建任务再复制交给 Agent。":"";
+    const needsChat=!useCli(n)&&(!recipient.check()||!recipient.target);
+    const blocked=access.check(useCli(n));
+    recipient.setActive(!useCli(n));
+    recipient.button.disabled=busy;
+    save.disabled=invalid;send.disabled=invalid||needsChat||!!blocked;
+    status.textContent=entered?"请先按名单勾选，或清空名单再继续。":!size?"请勾选镜头。":size>32||n>64?"每批最多 32 镜、64 张。":needsChat?"连接对话后可发送，或仅建任务。":blocked;
   }
   roster.onclick=()=>{
     area.hidden=!area.hidden;
@@ -74,30 +129,41 @@ export function imageBatch({api,read,active,refresh,version,token,el,done}){
       return;
     }
     for(const c of list.querySelectorAll("input"))c.checked=found.has(c.value);
-    names.value="";roster.click();update();
+    names.value="";roster.click();changed();
     list.querySelector(":checked")?.scrollIntoView({block:"nearest"});
   };
-  all.onclick=none.onclick=e=>{for(const c of list.querySelectorAll("input"))c.checked=e.target===all;update();};
-  dialog.oninput=update;dialog.onchange=update;
+  all.onclick=none.onclick=e=>{for(const c of list.querySelectorAll("input"))c.checked=e.target===all;changed();};
+  dialog.oninput=changed;dialog.onchange=changed;
   close.onclick=()=>dialog.close();
   dialog.oncancel=e=>{if(busy)e.preventDefault();};
-  const requestId=token();
   async function submit(dispatch){
-    if(busy)return;
-    const body={revision:data.revision,fingerprint:data.fingerprint,destination:data.destination,requestId,
+    if(busy||(dispatch?send:save).disabled)return;
+    const destination=recipient.target;
+    if(dispatch&&!useCli(selected().length*Number(count.value))&&!recipient.check()){update();return;}
+    const body={revision:data.revision,fingerprint:data.fingerprint,destination,requestId,
       batch:name.value.trim(),shots:selected(),count:Number(count.value),purpose:purpose.value,
       instructions:Object.fromEntries(selected().map(id=>[id,fields.get(id).value.trim()]).filter(a=>a[1])),
       reference:reference.checked,
       ratio:ratio.value,prompt:prompt.value.trim(),send:dispatch,parallel:dispatch&&useCli(selected().length*Number(count.value))};
+    remember();
     busy=true;update();close.disabled=true;
+    for(const field of dialog.querySelectorAll("input,textarea,select,button"))field.disabled=true;
     try{
       await api("story/images",{...body,dryRun:true});
       const result=await api("story/images",{...body,dryRun:false});
+      storage(key,null);
       await refresh(true);
       dialog.close();done(result.warning||(result.queued?"已入队，结果会回到相应镜头。":"任务已建立，尚未发送。"));
-    }catch(e){busy=false;close.disabled=false;update();status.textContent=e.message;}
+    }catch(e){
+      await refresh(true);
+      const notice=registered(read(),requestId);
+      if(notice){storage(key,null);dialog.close();done(notice);return;}
+      for(const field of dialog.querySelectorAll("input,textarea,select,button"))field.disabled=false;
+      busy=false;update();
+      status.textContent=data.fingerprint!==read().fingerprint?"工程已更新。输入已保留，请重新打开核对镜头。":e.message;
+    }
   }
   save.onclick=()=>submit(false);send.onclick=()=>submit(true);
-  dialog.onclose=()=>dialog.remove();
+  dialog.onclose=()=>{access.close();dialog.remove();};
   update();dialog.showModal();
 }

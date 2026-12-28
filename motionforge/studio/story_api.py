@@ -1,14 +1,18 @@
 """Small version-aware canvas projection and same-origin user actions."""
+from functools import lru_cache
 from threading import BoundedSemaphore
 from typing import Literal
+from weakref import ref
 
 from fastapi import HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import review, review_rounds, review_thread, story, story_library
+from . import codex_images, review, review_rounds, review_thread, story, story_library
 from .cut_edits import compile_edits
+from .media_cache import file_stamp
 from .state import Conflict
+from motionforge.core.timebase import frame_count
 from motionforge.schema.project import resolve_asset
 from motionforge.schema.story import Segment, Span
 from .story_images import ImageRequest, submit
@@ -38,6 +42,7 @@ class Attachment(BaseModel):
     shot: str
     assetId: str | None = None
     key: str | None = None
+    sourceRevision: str = Field(default="", pattern="^[a-f0-9]{24}$")
     purpose: Literal["picture","reference","audio"]="picture"
     adopt: bool = False
     segments: list[Segment] | None = Field(default=None,max_length=160)
@@ -104,6 +109,7 @@ class Message(Feedback):
 
 class SourceMessage(Feedback):
     sourceKey: str = Field(pattern="^[a-f0-9]{24}$")
+    sourceRevision: str = Field(default="", pattern="^[a-f0-9]{24}$")
 
 
 def original_note(store, key, body, now, entry):
@@ -183,29 +189,28 @@ def snapshot(store, key, body, now, *, catalog=None):
 
 
 def install(app, workspace, tasks, initial_id, local_review, bridge, catalog):
-    from . import drama_api, story_cli, story_episode, story_provenance
+    from . import drama_api, story_cli, story_episode, story_provenance, story_trace
     app.state.image_batches = story_cli.ImageBatches()
     drama_api.install(app, workspace, tasks, local_review, bridge, catalog)
     render_slots = BoundedSemaphore(2)
     inbox = story_library.Inbox()
+    previews = story_trace.PreviewFiles()
 
     @app.get("/api/story/deliveries")
     def story_deliveries(project: str, key: str = ""):
-        from .story_trace import lookup
         store = workspace(project).store
-        items = lookup(catalog(),project,key,detail=bool(key))
+        items = story_trace.lookup(catalog(),project,key,detail=bool(key),previews=previews)
         with store.lock:
             store.reload()
             return dict(items=items, fingerprint=None if store.external_error else store.digest())
 
     @app.get("/api/story/movie")
     def story_movie(project: str, token: str):
-        from .story_trace import MOVIE_TYPES, preview_file
         workspace(project)
-        path = preview_file(catalog(), project, token)
+        path = previews.resolve(catalog(), project, token)
         if not path:
             raise HTTPException(404, "交付文件已变化，请刷新后核对。")
-        return FileResponse(path, media_type=MOVIE_TYPES[path.suffix.lower()],
+        return FileResponse(path, media_type=story_trace.MOVIE_TYPES[path.suffix.lower()],
                             headers={"Cache-Control":"private, no-cache","X-Content-Type-Options":"nosniff"})
 
     @app.post("/api/story/plan")
@@ -241,8 +246,9 @@ def install(app, workspace, tasks, initial_id, local_review, bridge, catalog):
     @app.post("/api/story/images/stop")
     def stop_story_images(request: Request, project: str, key: str):
         local_review(request)
-        path = review.review_path(workspace(project).store.path, tasks, project)
-        return app.state.image_batches.stop(path, project, key)
+        store = workspace(project).store
+        path = review.review_path(store.path, tasks, project)
+        return app.state.image_batches.stop(path, project, key, store)
 
     @app.get("/api/story/library")
     def story_library_index(project: str, since: str = ""):
@@ -261,22 +267,25 @@ def install(app, workspace, tasks, initial_id, local_review, bridge, catalog):
         return FileResponse(path, headers={"Cache-Control": "private, no-cache",
                                           "X-Content-Type-Options": "nosniff"})
 
-    def historical(project,key):
+    def historical(project,key,revision=""):
         entry=next(((path,row) for token,path,row in story_library.historical(catalog(),project) if token==key),None)
         if not entry:
             raise HTTPException(404,"历史生成记录已变化，请刷新")
+        if revision and revision != entry[1]["sourceRevision"]:
+            raise HTTPException(409, "原片或生成记录已更新，请刷新后核对。")
         return entry
 
     @app.get("/api/story/history")
-    def historical_media(project: str,key: str):
+    def historical_media(project: str,key: str, sourceRevision: str = ""):
         workspace(project)
-        path = inbox.resolve(catalog(), project, key)
+        path = inbox.resolve(catalog(), project, key, sourceRevision)
         if not path:
             raise HTTPException(404, "原片已变化，请刷新")
-        return FileResponse(path,media_type="video/mp4")
+        return FileResponse(path,media_type="video/mp4", headers={"Cache-Control": "private, no-cache"})
 
     @app.get("/api/story/thumbnail")
-    def story_thumbnail(project: str, key: str = "", asset: str = "", reference: str = ""):
+    def story_thumbnail(project: str, key: str = "", asset: str = "", reference: str = "",
+                        sourceRevision: str = ""):
         from .source_library import frame
         item = workspace(project)
         if sum(map(bool, (key, asset, reference))) != 1:
@@ -289,7 +298,7 @@ def install(app, workspace, tasks, initial_id, local_review, bridge, catalog):
                     raise ValueError
                 kind = import_name(path.name)[1]
             elif key:
-                path = inbox.resolve(catalog(),project,key)
+                path = inbox.resolve(catalog(),project,key,sourceRevision)
                 kind = "video"
             else:
                 with item.store.lock:
@@ -298,12 +307,11 @@ def install(app, workspace, tasks, initial_id, local_review, bridge, catalog):
                     path = resolve_asset(item.root,media.src)
             if not path or kind not in ("video","image"):
                 raise ValueError
-            stat = path.stat()
-            data = frame(path,kind,(stat.st_mtime_ns,stat.st_size),0,True)
+            data = frame(path, kind, file_stamp(path), 0, True)
         except (KeyError,OSError,ValueError,IndexError,ArithmeticError) as error:
             raise HTTPException(404,"缩略图不可用") from error
         return Response(data, media_type="image/jpeg", headers={"Cache-Control":
-                        "private, max-age=1800" if key or reference else "private, no-cache"})
+                        "private, max-age=1800" if (key and sourceRevision) or reference else "private, no-cache"})
 
     @app.post("/api/story/attach")
     def attach_story(project:str,body:Attachment,request:Request):
@@ -311,7 +319,7 @@ def install(app, workspace, tasks, initial_id, local_review, bridge, catalog):
         store=workspace(project).store
         if bool(body.key)==bool(body.assetId):
             raise HTTPException(422,"请选择一份素材")
-        entry=historical(project,body.key) if body.key else None
+        entry=historical(project,body.key,body.sourceRevision) if body.key else None
         try:
             with store.lock:
                 store._check(body.revision)
@@ -346,7 +354,10 @@ def install(app, workspace, tasks, initial_id, local_review, bridge, catalog):
         from motionforge.versions import split_key
         key = initial_id if project is None else project
         base, branch = split_key(key)
-        store = workspace(key).store
+        item = workspace(key)
+        store = item.store
+        store.reload()
+        item.refresh_media(force=not since)
         path = None
         destination = ""
         try:
@@ -357,19 +368,20 @@ def install(app, workspace, tasks, initial_id, local_review, bridge, catalog):
                 raise
         stamp = path.stat() if path and path.exists() else None
         running = app.state.image_batches.progress(key)
+        batch_enabled = bool(codex_images.authorization())
         with store.lock:
-            store.reload()
             if store.external_error:
                 raise HTTPException(409, "工程正在更新，画布已保留。")
             digest = store.digest()
-            cursor = f"{digest}.{store.revision}.{destination}.{stamp.st_mtime_ns if stamp else 0}"
+            cursor = f"{digest}.{store.revision}.{destination}.{stamp.st_mtime_ns if stamp else 0}.{int(batch_enabled)}"
             if running:
                 cursor += "." + story_episode.digest(running)
             if since == cursor:
                 return {"unchanged": True}
             canvas = store.project.meta.renderCanvas
             result = dict(project=key, revision=store.revision, fingerprint=digest, cursor=cursor,
-                          imageConcurrency=app.state.image_batches.capacity,
+                          mediaGeneration=item.media_generation,
+                          imageBatchEnabled=batch_enabled, imageConcurrency=app.state.image_batches.capacity,
                           cardRatio=project_ratio(store.document),
                           portrait=canvas.height>canvas.width, canAssemble=story.can_assemble(store.document),
                           hasEdit=story.has_edit(store.document),
@@ -395,43 +407,66 @@ def install(app, workspace, tasks, initial_id, local_review, bridge, catalog):
                         imageIssues=r.motion.get("imageIssues",{}),
                         prepare=(r.motion.get("prepare") or {}).get("kinds", []),
                         generate=bool(r.motion.get("generate")),
-                        state=r.state, reply=r.reply, acknowledged=r.acknowledged, createdAt=r.createdAt))
+                        state=r.state, deliveryUncertain=r.deliveryUncertain, reply=r.reply, acknowledged=r.acknowledged, createdAt=r.createdAt))
                 if (r.motion or {}).get("kind")=="storyImages":
                     result["batches"].append(dict(id=r.id,batch=r.motion["name"],taskIds=r.motion["taskIds"],
                         drawRoute=(r.motion.get("drawing") or {}).get("route"),
+                        imageIssues=r.motion.get("imageIssues",{}),
                         **running.get(r.id, {"running": [], "waiting": None}),
-                        reply=r.reply,state=r.state,acknowledged=r.acknowledged))
+                        reply=r.reply,state=r.state, deliveryUncertain=r.deliveryUncertain,acknowledged=r.acknowledged,
+                        createdAt=r.createdAt))
                 if (r.motion or {}).get("kind") == "story":
                     take = r.motion.get("take") or {}
                     result["rounds"].append(dict(id=r.id, requestId=r.notes[0].id, shot=r.motion["id"],
                         sourceKey=r.motion.get("sourceKey"), taskId=take.get("taskId"),
                         takeId=take.get("id"), label=take.get("label"), seconds=r.motion["seconds"],
-                        text=r.notes[0].text, state=r.state, acknowledged=r.acknowledged, reply=r.reply,
+                        text=r.notes[0].text, state=r.state, deliveryUncertain=r.deliveryUncertain, acknowledged=r.acknowledged, reply=r.reply,
                         segment=r.motion.get("segment"), createdAt=r.createdAt, protect=r.motion.get("protect",""),
                         revision=r.motion.get("revision"), fingerprint=r.fingerprint, edit=r.motion.get("edit")))
         return result
 
-    @app.get("/api/story/frame")
-    def story_frame(project: str, shot: str, revision: int):
+    @lru_cache(maxsize=64)
+    def shot_preview(handle, shot, revision, proxies):
+        # Never pin a closed project or its decoders in the JPEG cache.
         from motionforge.renderer.skia_engine import Renderer
         from .server import encode_preview
-        item = workspace(project)
+        item = handle()
         with item.store.lock:
             spec, current = item.store.snapshot()
             if current != revision:
                 raise HTTPException(409, "画面已变化")
-            row = next((s for s in story.board(item.store.document) if s["id"] == shot), None)
-        if not row or not row["clip"]:
+            layers = story.ordered(item.store.document)
+            layer_id = next((s.get("layerId") for s in layers if s["id"] == shot), None)
+        clip = next((layer for layer in spec.compositions["main"].layers if layer.id == layer_id), None)
+        if clip is None:
             raise HTTPException(404, "镜头不可用")
-        clip = row["clip"]
+        fps = spec.meta.fps
+        first = frame_count(clip.start, fps)
+        stop = frame_count(min(clip.out or spec.meta.duration, spec.meta.duration), fps)
+        if stop <= first:
+            raise HTTPException(404, "镜头没有可见帧")
+        at = (first + (stop - first) // 2) / fps
         canvas = spec.meta.renderCanvas
-        with render_slots, Renderer(spec, item.root, preview=True) as renderer:
-            surface, _ = renderer.render((clip["start"] + clip["end"])/2,
-                                         scale=min(1, 720/max(canvas.width, canvas.height)))
-            return Response(encode_preview(surface, 86), media_type="image/jpeg")
+        with render_slots, Renderer(spec, item.root, preview=True, proxy_paths=dict(proxies)) as renderer:
+            surface, _ = renderer.render(at, scale=min(1, 720/max(canvas.width, canvas.height)))
+            return encode_preview(surface, 86)
+
+    @app.get("/api/story/frame")
+    def story_frame(project: str, shot: str, revision: int):
+        item = workspace(project)
+        item.store.reload()
+        item.refresh_media(force=True)
+        spec, current = item.store.snapshot()
+        if current != revision or item.store.external_error:
+            raise HTTPException(409, "画面已变化")
+        proxies = tuple((key, proxy) for key, media in spec.assets.items()
+                        if media.type == "video" and (proxy := item.proxies.get(media.src)))
+        data = shot_preview(ref(item), shot, revision, proxies)
+        return Response(data, media_type="image/jpeg", headers={"Cache-Control": "private, no-cache"})
 
     @app.get("/api/story/detect")
-    def detect_story(project: str, shot: str = "", takeId: str = "", fingerprint: str = "", key: str = ""):
+    def detect_story(project: str, shot: str = "", takeId: str = "", fingerprint: str = "", key: str = "",
+                     sourceRevision: str = ""):
         from .story_detect import suggest
         store=workspace(project).store
         with store.lock:
@@ -441,7 +476,7 @@ def install(app, workspace, tasks, initial_id, local_review, bridge, catalog):
             if key:
                 if shot or takeId:
                     raise HTTPException(422,"请指定一份素材。")
-                path=historical(project,key)[0]
+                path=historical(project,key,sourceRevision)[0]
             else:
                 try:
                     take=story.find(story.find(story.board(store.document),shot)["takes"],takeId)
@@ -451,8 +486,7 @@ def install(app, workspace, tasks, initial_id, local_review, bridge, catalog):
                 except (ValueError,OSError) as exc:
                     raise HTTPException(422,"原片不可用") from exc
         try:
-            stat=path.stat()
-            return suggest(path,stat.st_mtime_ns,stat.st_size)
+            return suggest(path, file_stamp(path))
         except (OSError,ValueError,IndexError,ArithmeticError) as exc:
             raise HTTPException(422,"自动识别未完成，请手动标记剪点") from exc
 
@@ -506,10 +540,7 @@ def install(app, workspace, tasks, initial_id, local_review, bridge, catalog):
             return snapshot(store,key,request,now,catalog=catalog())
         if isinstance(body,SourceMessage):
             def make_note(store,key,request,now):
-                return original_note(store,key,request,now,historical(key,request.sourceKey))
+                return original_note(store,key,request,now,historical(key,request.sourceKey,request.sourceRevision))
         path, item = review_rounds.reserve(workspace(project).store, tasks, project, body,
                                            motion=True, make_note=make_note)
-        result = review_rounds.deliver(path, project, item, tasks, bridge())
-        if result.state == "failed":
-            raise HTTPException(503, result.reply)
-        return {"queued": True, "receipt": result.id}
+        return review_rounds.queue_receipt(path, project, item, tasks, bridge())

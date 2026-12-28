@@ -1,4 +1,6 @@
-import {cliPermission,routeLabel,stopQueue,useCli} from "./story-image-route.js";
+import {pendingReceipt as active} from "./story-receipt.js";
+import {noteDraft} from "./conversation.js";
+import {cliPermission,imageAccess,routeLabel,stopQueue,useCli} from "./story-image-route.js";
 // The library shows accepted versions. This desk keeps guides and drafts separate from them.
 const typeInfo={
   character:["角色卡","角色照片","角色名","年龄、造型、服装、神态，也可以只写文字…"],
@@ -20,7 +22,7 @@ const form=c=>({id:c.id,kind:c.kind,name:c.name,description:c.description||"",re
 const savedPart=c=>JSON.stringify([form(c),c.assetId||null]);
 const blank=r=>!r.base&&!r.card.name.trim()&&!r.card.description.trim()&&!r.card.recipe.imageId&&!r.card.recipe.links.length;
 const dirty=r=>r.base?savedPart(r.card)!==r.base:!blank(r);
-const active=r=>["queued","sending"].includes(r?.state);
+
 const keyName=(project,ep,kind)=>"mf.card-workshop."+JSON.stringify([project,ep,kind]);
 
 export function cardWorkshop(ctx){
@@ -225,6 +227,7 @@ export function cardWorkshop(ctx){
   }
   function closeOverlay(){
     if(!overlay)return false;
+    overlay.access?.close();
     const origin=overlay.origin;overlay.node.remove();overlay=null;
     ui.body.inert=false;ui.header.inert=false;
     if(origin?.isConnected)origin.focus({preventScroll:true});
@@ -466,7 +469,7 @@ export function cardWorkshop(ctx){
         r.lastTask=task;
       }
       r.box.disabled=r.busy;
-      r.status=round&&!finished&&!r.busy?(r.problem||(round.state==="failed"?"未送达":"未返回")):"";
+      r.status=round&&!finished&&!r.busy?(r.problem||(round.deliveryUncertain?"待确认送达":round.state==="failed"?"未送达":"未返回")):"";
       if(r.status)failed++;
     }
     const current=log.find(r=>r.drawRoute==="codex"&&active(r)&&r.waiting!==0&&r.draw.some(id=>state.lookup.get(id)?.kind===kind()));
@@ -482,11 +485,6 @@ export function cardWorkshop(ctx){
     if(plan?.state==="received"&&plan.reply&&!working&&!done&&!failed)ui.progress.textContent="已回复 · "+plan.reply;
     update();
   }
-  function needAgent(node){
-    if(read().destination)return false;
-    const text="在要使用的 Agent 对话里说「关联到 Studio 工程 "+project()+"」，关联后重试。";
-    node.append(el("p","",text));return true;
-  }
   function prepare(){
     const node=sheet("按脚本建卡");
     if(!canPlan()){
@@ -497,20 +495,29 @@ export function cardWorkshop(ctx){
       node.append(el("p","",ad()?"请先写创意脚本或添加分镜。":"请先在本集写下故事、执行脚本或即梦 AI 脚本，哪一份都可以。"));
       return;
     }
-    if(needAgent(node))return;
     const single=title(kind()),note=el("textarea","cw-note");
     note.rows=2;note.placeholder="补充要求（可选）";note.maxLength=1800;
+    const draft=noteDraft(read,storage,savedKey()+".prepare",note,updateButtons);
+    const {recipient}=draft;
     node.append(el("p","",ad()?"根据脚本整理人物、实景、道具和镜头卡。原图够用时直接引用，不重复建卡。这一步不生图。":"Agent 读取本集脚本，按角色、地点、镜头或道具逐行填好要求，保留已有内容。这一步不生图。"),note);
     async function go(kinds){
+      if(!recipient.check()||!recipient.target)return updateButtons();
       const text=(ad()?"请从广告片创意和分镜按需整理，同一镜头卡可以指导整段多景别画面，原图够用时不要重复生成场景。整理":"请从本集脚本整理")+kinds.map(title).join("、")+"，各建一行并填写要求，沿用已有卡。只整理，不生图。";
-      closeOverlay();
       if(!await save())return;
+      if(!recipient.check())return updateButtons();
+      closeOverlay();
+      draft.save();
       const result=await request("materials",text+"\n"+note.value.trim(),{prepare:{kinds}});
-      if(result){rebuild();message("已交给 Agent，整理好的行会出现在这里。");}
+      if(result){draft.clear();rebuild();message(result.notice||"已交给 Agent，整理好的行会出现在这里。");}
     }
     const buttons=el("div","cw-bottom");
-    buttons.append(button("整理四类卡",()=>go(subjects()),"d-ghost"),
-      button("只整理"+single,()=>go([kind()]),"primary"));
+    const all=button("整理四类卡",()=>go(subjects()),"d-ghost");
+    const one=button("只整理"+single,()=>go([kind()]),"primary");
+    function updateButtons(){
+      all.disabled=one.disabled=!recipient.check()||!recipient.target;
+    }
+    buttons.append(recipient.button,all,one);
+    updateButtons();
     node.append(buttons);
   }
   async function confirmDraw(){
@@ -523,7 +530,7 @@ export function cardWorkshop(ctx){
       message("有参考或任务状态已变化，请先核对所选的行。",true);return;
     }
     const node=sheet("生成 "+ids.length+" 张"+title(kind()),"cw-confirm"),parallel=useCli(ids.length);
-    if(!parallel&&needAgent(node))return;
+    const access=overlay.access=imageAccess(read().project,explain);
     const note=el("textarea","cw-note"),mode=el("select"),help=el("p","cw-info");
     const aspect=kind()==="character"?[...new Set(ready.map(r=>layouts[layoutOf(r.card)].label))].join("、"):
       kind()==="prop"?"1:1":kind()==="shot"||ad()?state.ratio:"16:9";
@@ -543,33 +550,43 @@ export function cardWorkshop(ctx){
       line.append(el("span","",c.name),photos.childElementCount?photos:el("small","","纯文字"));previewList.append(line);
     }
     note.maxLength=2000;note.rows=2;note.placeholder="本批共同要求（可选）";
+    const draft=noteDraft(read,storage,savedKey()+".draw."+JSON.stringify(ids),note,explain);
+    const {recipient}=draft;
     mode.setAttribute("aria-label","生图方式");mode.add(new Option(routeLabel(ids.length,read().imageConcurrency),parallel?"codex":"builtin"));
     const alt=new Option("即梦并发 · WsMedia · 付费","wsmedia");
     alt.disabled=true;mode.add(alt);
-    api("story/drama/routes").then(data=>{
-      alt.disabled=!data.wsmedia||!read().destination;
-      if(!read().destination)alt.text="即梦并发 · 请先关联对话";
-      else if(alt.disabled)alt.text="即梦并发 · 请先在设置启用即梦图片";
-    }).catch(()=>{alt.text="即梦并发 · 暂不可用";});
+    let wsmedia;
+    api("story/drama/routes").then(data=>{wsmedia=!!data.wsmedia;explain();})
+      .catch(()=>{alt.text="即梦并发 · 暂不可用";});
     const footer=el("div","cw-bottom"),ok=button("确认生成",async()=>{
       const paid=mode.value==="wsmedia";
+      if(ok.disabled)return;
+      if((paid||!parallel)&&(!recipient.check()||!recipient.target))return explain();
       if(paid&&alt.disabled)return;
       const draw={cards:ids,note:note.value.trim(),permission:paid?"wsmedia-dreamina-explicit-paid-max-100":parallel?cliPermission:"builtin-images-only"};
       closeOverlay();
       const text="请为本轮选定的 "+ids.length+" 张"+title(kind())+"各生成一张候选，按卡回填，保留原图。"+
         (paid?"确认使用付费的 WsMedia 即梦并发，整批报价不明或超过 100 积分暂停。":parallel?"由 Studio 用 Codex CLI 执行，请勿重复提交。":"只用当前对话的内置生图，使用当前可用的最佳图像模型和最高画质。");
+      draft.save();
       const answer=await request("materials",text+"\n"+draw.note,{draw});
-      if(answer){rebuild();message("已发送 "+ids.length+" 张，生成结果会回到对应行。");}
+      if(answer){draft.clear();rebuild();message(answer.notice||"已发送 "+ids.length+" 张，生成结果会回到对应行。");}
     },"primary");
     function explain(){
       const paid=mode.value==="wsmedia";
+      const linked=recipient.check()&&!!recipient.target;
+      const blocked=access.check(parallel&&!paid);
+      recipient.setActive(!parallel||wsmedia);
+      ok.disabled=!!blocked||((paid||!parallel)&&!linked);
+      alt.disabled=!wsmedia||!linked;
+      if(wsmedia!==undefined)alt.text=!wsmedia?"即梦并发 · 请先在设置启用即梦图片":
+        !linked?"即梦并发 · 请先连接 Agent":"即梦并发 · WsMedia · 付费";
       help.textContent=paid?"将脚本要求和所选图片交给即梦，最多 10 路并发。整批报价不清楚或超过 100 积分时暂停。":
-        parallel?"使用 ChatGPT 额度，轻量思考，内置生图按最高可用画质逐张返回。":"使用当前对话的内置生图，保留原图。";
+        blocked||(parallel?"使用 ChatGPT 额度，内置生图按最高可用画质逐张返回。":"使用当前对话的内置生图，保留原图。");
       ok.textContent=paid?"确认使用即梦积分生成":"确认生成 "+ids.length+" 张";
       help.classList.toggle("cw-warning",paid);
     }
     mode.onchange=explain;explain();
-    footer.append(button("取消",closeOverlay,"d-muted"),ok);
+    footer.append(button("取消",closeOverlay,"d-muted"),access.link,recipient.button,ok);
     node.append(el("p","",aspect+" · 每行一张候选，选用后才替换原卡。"),previewList,note,mode,help,footer);
   }
   function layoutRows(){
@@ -629,6 +646,7 @@ export function cardWorkshop(ctx){
     return bar;
   }
   function render(){
+    overlay?.access?.close();
     overlay=null;
     const body=modal("生成"+title(kind())),header=pop.querySelector(".d-head");
     pop.dataset.work=kind();

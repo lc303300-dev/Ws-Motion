@@ -5,7 +5,6 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-import os
 import re
 import stat
 import tempfile
@@ -16,7 +15,8 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Callable, Literal
 
 from motionforge.core.font_registry import FontRegistry
-from motionforge.io import atomic_json
+from motionforge.export.archives import ArchiveWriter, CHUNK_SIZE, SourceFiles
+from motionforge.io import atomic_json, publish_new
 from motionforge.schema import Project, read_spec
 from motionforge.schema.project import resolve_asset
 from motionforge.studio import source_library
@@ -24,7 +24,6 @@ from motionforge.versions import valid_name, version_name, versions
 
 BUNDLE_FORMAT = "motionforge-bundle"
 BUNDLE_VERSION = "1.0"
-CHUNK_SIZE = 8 * 1024 * 1024
 HASH_CHUNK = 1024 * 1024
 
 STORED_SUFFIXES = frozenset({
@@ -97,7 +96,8 @@ def _safe_zip_member(name: str) -> PurePosixPath:
     if not trimmed:
         raise ValueError(f"压缩包包含空路径条目：{name!r}")
     parts = trimmed.split("/")
-    if any(not part or part in {".", ".."} or ":" in part for part in parts):
+    if any(not part or part.endswith((" ", ".")) or _INVALID_NAME.search(part)
+           or PureWindowsPath(part).is_reserved() for part in parts):
         raise ValueError(f"压缩包包含越界或非法路径：{name!r}")
     return PurePosixPath(*parts)
 
@@ -162,6 +162,10 @@ def _collect_spec_asset_paths(doc: dict) -> tuple[set[str], set[str], set[str]]:
         if isinstance(key, str) and key:
             source_keys.add(key)
 
+    for font in doc.get("fonts", {}).values():
+        if isinstance(font, dict):
+            rel_files.update(font[k] for k in ("file", "subsetFile") if font.get(k))
+
     for comp in doc.get("compositions", {}).values():
         if not isinstance(comp, dict):
             continue
@@ -190,30 +194,63 @@ def _collect_spec_asset_paths(doc: dict) -> tuple[set[str], set[str], set[str]]:
     return rel_files, source_keys, glb_digests
 
 
+def bundle_specs(spec_path: Path, *, all_versions: bool, current=None):
+    """Freeze the chosen revision and version list before a Studio job starts waiting."""
+    _, project_root, spec = _task_and_project_roots(spec_path)
+    main = project_root / "spec.json"
+    if all_versions and main.is_file():
+        deleted = _deleted_version_names(project_root)
+        selected = [(name, path, f"project/{path.name}") for name, path in versions(main)
+                    if name not in deleted]
+    else:
+        selected = [(version_name(spec), spec, "project/spec.json")]
+    if not selected:
+        raise ValueError("没有可打包的工程版本。")
+    return tuple((name, arc, current if current is not None and path == spec else read_spec(path))
+                 for name, path, arc in selected)
+
+
+def submission_files(spec: Path, documents):
+    """Watch local media across the selected versions, including manually relinked originals."""
+    paths, keys = set(), set()
+    for doc in documents:
+        assets, sources, models = _collect_spec_asset_paths(doc)
+        paths.update(assets)
+        paths.update(f"assets/three/models/{model}.glb" for model in models)
+        keys.update(sources)
+    files = SourceFiles()
+    for relative in paths:
+        try:
+            files.watch(resolve_asset(spec.parent, relative))
+        except (ValueError, OSError):
+            # Existing offline assets are handled by the requested exporter.
+            continue
+    if keys:
+        config = spec.parent.parent / "02-work" / "source-library.json"
+        if config.is_file():
+            files.watch(config)
+        for key in keys:
+            try:
+                source = source_library.find_video(spec, key)
+                if source is not None:
+                    files.watch(source)
+            except (ValueError, OSError, KeyError):
+                continue
+    return files
+
+
 def _collect_specs_and_deps(
     spec_path: Path,
     *,
     mode: Literal["full", "light"],
     all_versions: bool,
     include_refs: bool,
+    snapshot,
+    cancel,
 ):
     task_root, project_root, spec = _task_and_project_roots(spec_path)
     main_spec = project_root / "spec.json"
-
-    target_specs: list[tuple[str, Path, str]] = []
-    if all_versions and main_spec.is_file():
-        deleted = _deleted_version_names(project_root)
-        for vname, vpath in versions(main_spec):
-            if vname in deleted:
-                continue
-            arc = f"project/{vpath.name}"
-            target_specs.append((vname, vpath, arc))
-    else:
-        target_specs.append((version_name(spec), spec, "project/spec.json"))
-
-    if not target_specs:
-        raise ValueError("没有可打包的工程版本。")
-
+    target_specs = snapshot or bundle_specs(spec_path, all_versions=all_versions)
     warnings: list[str] = []
     # Map archive path -> source Path (for disk files)
     files_to_pack: dict[str, Path] = {}
@@ -238,8 +275,8 @@ def _collect_specs_and_deps(
     rewritten_specs: list[dict] = []
     primary_title = ""
 
-    for vname, vpath, arcname in target_specs:
-        raw_doc = read_spec(vpath)
+    for vname, arcname, raw_doc in target_specs:
+        cancel()
         project = Project.model_validate(raw_doc)
         if not primary_title:
             primary_title = project.meta.title
@@ -256,10 +293,7 @@ def _collect_specs_and_deps(
             font_doc = doc.get("fonts", {}).get(font_id)
             if not isinstance(font_doc, dict):
                 continue
-            if font_spec.subsetFile:
-                all_rel_files.add(font_spec.subsetFile)
             if font_spec.file:
-                all_rel_files.add(font_spec.file)
                 continue
             face = registry.full_face(font_spec)
             if face is None or not face.path.is_file():
@@ -305,6 +339,7 @@ def _collect_specs_and_deps(
     # Collect project-relative assets
     assets_count = 0
     for rel in sorted(all_rel_files):
+        cancel()
         try:
             src = resolve_asset(project_root, rel)
         except (OSError, ValueError) as error:
@@ -342,7 +377,12 @@ def _collect_specs_and_deps(
                     src = project_root / rel_bin
                     if not src.is_file() or not src.resolve().is_relative_to(project_root):
                         continue
-                    if mode == "full" or rel_bin in all_rel_files or src.suffix.lower() not in {".mp4", ".mov", ".mxf", ".mts", ".mkv", ".avi", ".webm"}:
+                    # A manually imported clip may back an edit proxy via sourceKey.
+                    # It is already inside the task, so keep its key and original together.
+                    imported_original = key in all_source_keys
+                    if imported_original:
+                        all_source_keys.discard(key)
+                    if mode == "full" or imported_original or rel_bin in all_rel_files or src.suffix.lower() not in {".mp4", ".mov", ".mxf", ".mts", ".mkv", ".avi", ".webm"}:
                         arc = f"project/{rel_bin}"
                         if arc not in files_to_pack:
                             add_file(arc, src.resolve())
@@ -375,6 +415,7 @@ def _collect_specs_and_deps(
             except (OSError, ValueError) as error:
                 warnings.append(f"原片目录不可用：{error}")
         for key in sorted(all_source_keys):
+            cancel()
             found = orig_lookup.get(key)
             if not found:
                 warnings.append(f"原片离线或未登记，无法计算校验信息：{key}")
@@ -455,6 +496,7 @@ def pack_bundle(
     progress: Callable[..., None] | None = None,
     check_cancel: Callable[[], None] | None = None,
     before_publish: Callable[[], None] | None = None,
+    snapshot: tuple | None = None,
 ) -> dict:
     """Create a self-contained MotionForge bundle zip (full or light)."""
     if mode not in {"full", "light"}:
@@ -473,83 +515,38 @@ def pack_bundle(
             check_cancel()
 
     notify("rendering")
+    cancel_point()
     collected = _collect_specs_and_deps(
         spec_path,
         mode=mode,
         all_versions=all_versions,
         include_refs=include_refs,
+        snapshot=snapshot,
+        cancel=cancel_point,
     )
     files: dict[str, Path] = collected["files"]
     memory: dict[str, bytes] = collected["memory"]
 
-    total_bytes = sum(src.stat().st_size for src in files.values()) + sum(len(b) for b in memory.values())
-    done_bytes = 0
-    written: dict[str, tuple[int, int, int]] = {}
-
+    writer = ArchiveWriter(files.values(), cancel_point, notify)
     with tempfile.TemporaryDirectory(dir=target.parent, prefix=".mf-bundle-") as staging:
         pending = Path(staging) / "bundle.zip"
         with zipfile.ZipFile(pending, "w", allowZip64=True) as archive:
             for arcname in sorted(files):
-                cancel_point()
-                src = files[arcname]
-                info = zipfile.ZipInfo(arcname)
-                mtime = datetime.fromtimestamp(src.stat().st_mtime)
-                info.date_time = (
-                    max(1980, mtime.year), mtime.month, mtime.day,
-                    mtime.hour, mtime.minute, mtime.second,
-                )
-                compress_type = _compression_for(arcname)
-                info.compress_type = compress_type
-                crc = 0
-                size = 0
-                open_kwargs = {"force_zip64": True}
-                if compress_type == zipfile.ZIP_DEFLATED:
-                    archive.compresslevel = 1
-                with src.open("rb") as reader, archive.open(info, "w", **open_kwargs) as writer:
-                    while block := reader.read(CHUNK_SIZE):
-                        cancel_point()
-                        crc = zlib.crc32(block, crc)
-                        size += len(block)
-                        writer.write(block)
-                        done_bytes += len(block)
-                        notify("rendering", min(done_bytes, total_bytes), max(1, total_bytes))
-                written[arcname] = (compress_type, size, crc & 0xFFFFFFFF)
-
+                writer.copy(archive, files[arcname], arcname, _compression_for(arcname))
             notify("finalizing")
             for arcname in sorted(memory):
                 cancel_point()
                 data = memory[arcname]
                 archive.writestr(arcname, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=1)
-                written[arcname] = (zipfile.ZIP_DEFLATED, len(data), zlib.crc32(data) & 0xFFFFFFFF)
-                done_bytes += len(data)
+                writer.written[arcname] = (zipfile.ZIP_DEFLATED, len(data), zlib.crc32(data))
 
-        # Verify central directory, stored-media CRC/size from streaming write,
-        # and fully decode deflated / small metadata entries without re-reading
-        # multi-GB stored video streams off disk a second time.
-        notify("verifying")
-        with zipfile.ZipFile(pending, "r") as archive:
-            entries = archive.infolist()
-            if len(entries) != len(written):
-                raise RuntimeError("工程包条目数量校验失败。")
-            for idx, entry in enumerate(entries):
-                cancel_point()
-                notify("verifying", idx, max(1, len(entries)))
-                expected = written.get(entry.filename)
-                if expected is None:
-                    raise RuntimeError(f"工程包出现未知条目：{entry.filename}")
-                compress_type, size, crc = expected
-                if entry.file_size != size or (entry.CRC & 0xFFFFFFFF) != crc:
-                    raise RuntimeError(f"工程包条目校验失败：{entry.filename}")
-                if compress_type != zipfile.ZIP_STORED or size <= 2 * 1024 * 1024:
-                    with archive.open(entry, "r") as stream:
-                        while stream.read(CHUNK_SIZE):
-                            cancel_point()
-
+        writer.verify(pending)
+        cancel_point()
         if before_publish is not None:
             before_publish()
         if target.exists():
             raise FileExistsError(f"打包期间出现同名文件：{target}")
-        os.replace(pending, target)
+        publish_new(pending, target)
 
     return {
         "output": str(target),
@@ -736,23 +733,27 @@ def relink_project(
 
 def _extract_bundle_safely(archive: zipfile.ZipFile, dest: Path):
     dest_resolved = dest.resolve()
+    seen = set()
     for info in archive.infolist():
         mode_bits = (info.external_attr >> 16)
         if stat.S_ISLNK(mode_bits):
             raise ValueError(f"压缩包包含符号链接，已拒绝解包：{info.filename!r}")
+        rel = _safe_zip_member(info.filename)
+        key = rel.as_posix().casefold()
+        if key in seen:
+            raise ValueError(f"压缩包包含同名条目：{info.filename}")
+        seen.add(key)
         if info.is_dir():
-            rel = _safe_zip_member(info.filename)
             target_dir = (dest_resolved / Path(*rel.parts)).resolve()
             if not target_dir.is_relative_to(dest_resolved):
                 raise ValueError(f"压缩包目录越界：{info.filename!r}")
             target_dir.mkdir(parents=True, exist_ok=True)
             continue
-        rel = _safe_zip_member(info.filename)
         target_file = (dest_resolved / Path(*rel.parts)).resolve()
         if not target_file.is_relative_to(dest_resolved):
             raise ValueError(f"压缩包文件路径越界：{info.filename!r}")
         target_file.parent.mkdir(parents=True, exist_ok=True)
-        with archive.open(info, "r") as reader, target_file.open("wb") as writer:
+        with archive.open(info, "r") as reader, target_file.open("xb") as writer:
             while block := reader.read(CHUNK_SIZE):
                 writer.write(block)
 
@@ -775,6 +776,8 @@ def unpack_bundle(
         manifest = json.loads(archive.read("bundle-manifest.json").decode("utf-8"))
         if manifest.get("format") != BUNDLE_FORMAT:
             raise ValueError(f"不支持的工程包格式：{manifest.get('format')!r}")
+        if manifest.get("mode") not in ("full", "light"):
+            raise ValueError("无法识别工程包的打包方式。")
 
         if name is not None:
             task_id = _safe_task_name(name)
@@ -794,49 +797,49 @@ def unpack_bundle(
             staging_dir = Path(staging) / "task"
             staging_dir.mkdir(parents=True, exist_ok=True)
             _extract_bundle_safely(archive, staging_dir)
-            # Keep manifest inside 02-work/ for future relink operations
-            atomic_json(staging_dir / "02-work" / "bundle-manifest.json", manifest)
+            result = _prepare_unpacked(staging_dir, task_dir, manifest, relink_root)
             if task_dir.exists():
                 raise FileExistsError(f"解包期间目标目录已存在：{task_dir}")
-            os.replace(staging_dir, task_dir)
+            staging_dir.rename(task_dir)
+            return result
 
+
+def _prepare_unpacked(task_dir, destination, manifest, relink_root):
+    """Check and rewrite the private staging tree, using final paths for camera IDs."""
+    if not (task_dir / "project" / "spec.json").is_file():
+        raise ValueError("工程包缺少主版本 project/spec.json。")
+    atomic_json(task_dir / "02-work" / "bundle-manifest.json", manifest)
     relink_result = None
     missing_originals: list[dict] = []
     originals = manifest.get("originals", [])
 
-    if manifest.get("mode") == "full" and originals:
-        originals_dir = (task_dir / "originals").resolve()
-        if originals_dir.is_dir():
-            key_mapping: dict[str, str] = {}
-            for entry in originals:
-                bundled = entry.get("bundledPath")
-                old_key = entry.get("sourceKey")
-                if bundled:
-                    rel = _safe_zip_member(bundled)
-                    orig_file = (task_dir / Path(*rel.parts)).resolve()
-                    if orig_file.is_file():
-                        new_key = source_key_for(orig_file)
-                        if old_key:
-                            key_mapping[old_key] = new_key
-                        entry["sourceKey"] = new_key
-                        continue
-                missing_originals.append({
-                    "sourceKey": old_key,
-                    "name": entry.get("name"),
-                    "relative": entry.get("relative"),
-                })
-            atomic_json(task_dir / "02-work" / "source-library.json", {"root": str(originals_dir)})
-            _rewrite_source_keys(task_dir, key_mapping)
-            atomic_json(task_dir / "02-work" / "bundle-manifest.json", manifest)
-    elif originals and relink_root is None:
-        missing_originals = [
-            {"sourceKey": e.get("sourceKey"), "name": e.get("name"), "relative": e.get("relative")}
-            for e in originals
-        ]
-
     if relink_root is not None:
         relink_result = relink_project(task_dir, relink_root)
+        relink_result["taskDir"] = str(destination)
         missing_originals = relink_result["missing"]
+    elif originals:
+        key_mapping = {}
+        for entry in originals:
+            bundled = entry.get("bundledPath")
+            old_key = entry.get("sourceKey")
+            if not bundled or manifest["mode"] != "full":
+                missing_originals.append({k: entry.get(k) for k in ("sourceKey", "name", "relative")})
+                continue
+            rel = _safe_zip_member(bundled)
+            if rel.parts[0] != "originals":
+                raise ValueError(f"无效的相机原片位置：{bundled}")
+            source = task_dir / rel
+            if (not source.is_file() or source.stat().st_size != entry.get("size")
+                    or head_tail_sha256(source) != entry.get("headSha256")):
+                raise ValueError(f"工程包原片校验失败：{bundled}")
+            new_key = source_key_for(destination / rel)
+            if old_key:
+                key_mapping[old_key] = new_key
+            entry["sourceKey"] = new_key
+        if key_mapping:
+            atomic_json(task_dir / "02-work" / "source-library.json", {"root": str(destination / "originals")})
+            _rewrite_source_keys(task_dir, key_mapping)
+            atomic_json(task_dir / "02-work" / "bundle-manifest.json", manifest)
 
     # Validate unpacked specs and check font warnings
     validated_specs: list[str] = []
@@ -847,6 +850,9 @@ def unpack_bundle(
         spec_files.append(project_root / "spec.json")
     spec_files.extend(sorted(project_root.glob("spec.v-*.json")))
 
+    expected = {entry["path"] for entry in manifest.get("specs", [])}
+    if expected != {"project/" + file.name for file in spec_files}:
+        raise ValueError("工程包的版本清单与实际文件不一致。")
     for spec_file in spec_files:
         doc = read_spec(spec_file)
         project = Project.model_validate(doc)
@@ -856,8 +862,8 @@ def unpack_bundle(
             font_warnings.append({"spec": spec_file.name, **w})
 
     return {
-        "taskDir": str(task_dir),
-        "taskId": task_id,
+        "taskDir": str(destination),
+        "taskId": destination.name,
         "mode": manifest.get("mode"),
         "specs": validated_specs,
         "relink": relink_result,

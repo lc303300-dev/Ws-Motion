@@ -1,4 +1,6 @@
 import {scriptMentions} from "./story-drama-views.js";
+import {draftRecipient} from "./conversation.js";
+import {icon} from "./actions.js";
 import {seconds} from "./story-ad-media.js";
 
 function showPicture(ctx,left,card){
@@ -130,7 +132,15 @@ export function inspectCard(ctx){
   field.value=local?.text??(prompt?original:"");field.maxLength=prompt?50000:3500;
   field.setAttribute("aria-label",(prompt?"即梦提示词 ":"审阅意见 ")+code);
   const conflict=!!(prompt&&local&&local.base!==original);
+  const recipient=draftRecipient(read,()=>{
+    if(!prompt){
+      send.title=send.textContent=recipient.target?"发给 Agent":"复制任务";
+      icon(send,recipient.target?"send":"copy");
+    }
+    sync();field.focus({preventScroll:true});
+  });
   const send=mark(prompt?"让 Agent 写":read().destination?"发给 Agent":"复制任务",async()=>{
+    if(!recipient.check())return ctx.message("接收对话已变化，请核对。",true);
     const note="镜 "+code+"（"+lead.title+"），只处理这一组，保留其他组、用图和已选版本。";
     if(prompt)return request("prompts",note+"根据本组参考写即梦提示词，正文用 @素材全名 逐图标明用途，允许同一主画面指导不同景别。只回填提示词，不投递。");
     const value=field.value.trim();
@@ -144,7 +154,7 @@ export function inspectCard(ctx){
     if(unit?.stale&&field.value.trim()===original)return submit([{op:"storyAd",prompts:{[code]:original}}]);
     return save();
   },"save","primary ad-save");
-  const actions=rowButtons(send);
+  const actions=rowButtons(recipient.button,send);
   if(prompt)actions.append(keep);
   function pending(){
     if(!prompt)return [];

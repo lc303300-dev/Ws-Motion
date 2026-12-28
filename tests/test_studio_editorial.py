@@ -1,6 +1,9 @@
 import hashlib
+import io
+import os
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from PIL import Image
@@ -24,6 +27,85 @@ class EditorialTests(unittest.TestCase):
         self.spec.parent.mkdir()
         self.doc = read_spec(tasks / "_template/project/spec.json")
         atomic_json(self.spec, self.doc)
+
+    def test_source_lookup_reuses_names_but_rechecks_root_and_files(self):
+        root = self.task / "camera"
+        root.mkdir()
+        config = self.task / "02-work/source-library.json"
+        atomic_json(config, {"root": str(root)})
+
+        def add(name):
+            path = root / name
+            path.touch()
+            return path, hashlib.sha256(str(path).encode()).hexdigest()[:24]
+
+        first, a = add("a.mp4")
+        second, b = add("b.mp4")
+        with patch.object(source_library, "_scan_sources", wraps=source_library._scan_sources) as scan:
+            self.assertEqual(source_library.find_video(self.spec, a), first)
+            self.assertEqual(source_library.find_video(self.spec, b), second)
+            self.assertEqual(scan.call_count, 1)
+            third, c = add("c.mov")
+            self.assertEqual(source_library.find_video(self.spec, c), third)
+            self.assertEqual(scan.call_count, 2)
+            first.unlink()
+            self.assertIsNone(source_library.find_video(self.spec, a))
+            changed = self.task / "replacement"
+            changed.mkdir()
+            (changed / "b.mp4").touch()
+            atomic_json(config, {"root": str(changed)})
+            self.assertIsNone(source_library.find_video(self.spec, b))
+            atomic_json(config, {"root": str(root)})
+            self.assertEqual(source_library.find_video(self.spec, b), second)
+
+    def test_source_frames_use_current_pts_and_validate_cached_catalog(self):
+        from fastapi import HTTPException
+        from motionforge.studio.server import create_app
+        from tests.test_export_perf import _write_mp4
+
+        root = self.task / "originals"
+        root.mkdir()
+        camera = root / "one.mp4"
+        _write_mp4(camera)
+        local = self.spec.parent / "local.mp4"
+        _write_mp4(local)
+        config = self.task / "02-work/source-library.json"
+        atomic_json(config, {"root": str(root)})
+        self.doc["assets"] = dict(clip=dict(type="video", src=local.name))
+        self.doc["compositions"]["main"]["layers"] = [dict(id="cut", type="video", assetId="clip")]
+        atomic_json(self.spec, self.doc)
+        routes = {r.path: r.endpoint for r in create_app(self.spec, tasks=self.task).routes
+                  if "GET" in getattr(r, "methods", [])}
+        get = routes["/api/sources/{key}"]
+        with patch.object(source_library, "_scan_sources", wraps=source_library._scan_sources) as scan:
+            a, b = routes["/api/source-bin"]()["items"]
+            self.assertEqual((a["name"], b["name"]), (camera.name, local.name))
+            self.assertEqual(a["fps"], 10)
+            self.assertEqual(get(b["id"], raw=True).path, local)
+            for row in (a, b):
+                for t, expected in ((.090, 50), (.10, 80), (.299, 110), (.399, 140)):
+                    data = get(row["id"], t=t, thumb=True).body
+                    with Image.open(io.BytesIO(data)) as frame:
+                        self.assertAlmostEqual(frame.getpixel((1, 1))[0], expected, delta=5)
+            self.assertEqual(scan.call_count, 1)
+        stamp = camera.stat().st_mtime_ns
+        replacement = root / "replacement.mp4"
+        _write_mp4(replacement, 192, 108)
+        os.utime(replacement, ns=(stamp, stamp))
+        os.replace(replacement, camera)
+        self.assertNotEqual(a["stamp"], routes["/api/sources"]()[0]["stamp"])
+        with Image.open(io.BytesIO(get(a["id"], t=.10, thumb=True).body)) as frame:
+            self.assertEqual(frame.size, (192, 108))
+        config.unlink()
+        with self.assertRaises(HTTPException) as missing:
+            get(a["id"], t=.10, thumb=True)
+        self.assertEqual(missing.exception.status_code, 404)
+        self.doc["compositions"]["main"]["layers"] = []
+        atomic_json(self.spec, self.doc)
+        routes["/api/project"](brief=True)
+        with self.assertRaises(HTTPException) as gone:
+            get(b["id"], raw=True)
+        self.assertEqual(gone.exception.status_code, 404)
 
     def test_bin_uses_all_source_folders_independently_of_timeline(self):
         root = self.task / "素材"

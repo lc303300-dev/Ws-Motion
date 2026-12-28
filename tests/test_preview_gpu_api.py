@@ -1,10 +1,12 @@
 import base64
+import io
 import json
 import socket
 import tempfile
 import threading
 import time
 import unittest
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -12,6 +14,7 @@ import av
 import numpy as np
 import skia
 import uvicorn
+from PIL import Image
 
 from motionforge.core.media_video import generate_alpha_web_proxy
 from motionforge.renderer.skia_engine import Renderer
@@ -113,6 +116,9 @@ class PreviewGpuApiTests(unittest.TestCase):
                             "out": 2.0,
                         },
                         {
+                            "id": "stroke", "type": "video", "assetId": "alpha-vid", "in": 0, "out": 0.3,
+                        },
+                        {
                             "id": "photo",
                             "type": "image",
                             "assetId": "card-img",
@@ -196,6 +202,25 @@ class PreviewGpuApiTests(unittest.TestCase):
         self.assertIn("proxyUrl", vid)
         self.assertEqual((vid["width"], vid["height"]), (160, 90))
         self.assertAlmostEqual(vid["duration"], 0.4)
+        for name, mode in (("bg-vid", "RGB"), ("alpha-vid", "RGBA")):
+            strip = base + project_data["assets"][name]["url"].replace("/media/", "/api/timeline-strip/")
+            with urllib.request.urlopen(strip + "&times=0.2,0,0.2", timeout=5) as resp:
+                self.assertEqual(resp.headers["Cache-Control"], "no-store")
+                frames = json.load(resp)["frames"]
+            self.assertEqual(len(frames), 3)
+            self.assertEqual(frames[0], frames[2])
+            self.assertNotEqual(frames[0], frames[1])
+            with Image.open(io.BytesIO(base64.b64decode(frames[0].split(",")[1]))) as image:
+                self.assertEqual((image.mode, image.height), (mode, 76))
+                if mode == "RGBA":
+                    self.assertAlmostEqual(image.getpixel((40, 40))[3], 200, delta=1)
+        for times in ("nan", "0,-1", "inf", "", "1,"*12 + "2"):
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                urllib.request.urlopen(strip + "&times=" + times, timeout=5)
+            self.assertEqual(error.exception.code, 422)
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            urllib.request.urlopen(strip + "old&times=0", timeout=5)
+        self.assertEqual(error.exception.code, 409)
         self.assertIsNone(project_data["spec"]["assets"]["bg-vid"].get("duration"))
 
         with urllib.request.urlopen(f"{base}{vid['proxyUrl']}", timeout=5) as resp:
@@ -228,6 +253,12 @@ class PreviewGpuApiTests(unittest.TestCase):
 
         with urllib.request.urlopen(f"{base}/api/preview/bake?comp=main&layer=headline&scale=1.0", timeout=5) as resp:
             self.assertEqual(resp.read(), first_png)
+
+        for route, layer in (("bake", "headline"), ("bake-blocks", "animated-sub")):
+            with self.assertRaises(urllib.error.HTTPError) as stale:
+                urllib.request.urlopen(f"{base}/api/preview/{route}?layer={layer}&revision=-1", timeout=5)
+            self.assertEqual(stale.exception.code, 409)
+            stale.exception.close()
 
         with urllib.request.urlopen(f"{base}/api/preview/bake-blocks?comp=main&layer=animated-sub&scale=1.0", timeout=5) as resp:
             self.assertEqual(resp.status, 200)

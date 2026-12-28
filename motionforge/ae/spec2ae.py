@@ -5,15 +5,11 @@ import io
 import math
 import os
 import re
-import shutil
 import subprocess
 import tempfile
 import uuid
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from fractions import Fraction
 from pathlib import Path
-from queue import SimpleQueue
-from threading import Lock
 
 import av
 import numpy as np
@@ -23,12 +19,13 @@ from PIL import Image
 from motionforge.ae.precomp import restructure_for_ae
 from motionforge.core.camera_sync import Capture
 from motionforge.core.easing import ease_parts
-from motionforge.core.font_registry import FontRegistry, font_info, installed_fonts
+from motionforge.core.font_registry import FontRegistry, font_info
 from motionforge.core.animation import animation_end, components, needs_sampling, tracks
 from motionforge.core.paths import CubicPen, contours, skia_path
 from motionforge.core.text_shaper import TextShaper
-from motionforge.export.ffmpeg_pipe import frame_count
-from motionforge.io import atomic_json, atomic_text
+from motionforge.core.cadence import cadence_24
+from motionforge.core.timebase import frame_count
+from motionforge.io import atomic_json, atomic_text, replace_file
 from motionforge.renderer.skia_engine import Renderer
 from motionforge.schema.project import Composition, Keys, Layer, Project, Transform, resolve_asset
 
@@ -62,7 +59,9 @@ def track(value, fps, scale=(1.0,), *, scalar=True):
 
 
 def transform_fields(transform, fps, glyph_scale=(1, 1)):
-    return {"px": track(transform.x, fps), "py": track(transform.y, fps), "org": transform.anchor,
+    anchor = transform.anchor
+    return {"px": track(transform.x, fps), "py": track(transform.y, fps),
+            "org": track(anchor, fps, (1, 1), scalar=False) if isinstance(anchor, Keys) else anchor,
             "scale": track(transform.scale, fps, glyph_scale, scalar=False), "rot": track(transform.rotation, fps),
             "op": track(transform.opacity, fps)}
 
@@ -208,9 +207,14 @@ def _encode_fast_png(surface: skia.Surface) -> bytes:
 
 
 class Compiler:
-    def __init__(self, project: Project, root: Path, output: Path):
+    def __init__(self, project: Project, root: Path, output: Path, *, editable=False):
         self.source_project = project
-        self.project, self.comp_meta, self.start_offsets, restructure_notes = restructure_for_ae(project)
+        self.editable = editable
+        if editable:
+            # Leave authored compositions and layer order intact, including flat scenes.
+            self.project, self.comp_meta, self.start_offsets, restructure_notes = project, {}, {}, []
+        else:
+            self.project, self.comp_meta, self.start_offsets, restructure_notes = restructure_for_ae(project)
         self.root = root
         self.output = output
         self.fps = self.project.meta.fps
@@ -219,12 +223,25 @@ class Compiler:
         self.notes = [*self.project.aeOnlyHints, *restructure_notes]
         self.fonts = {}
         self.media = {}
+        self.snapshots = {}
+        self.previous_assets = None
         self.camera_sync = False
         self.layer_progress = None
         self._sprite_renderer = None
         self._bake_run = uuid.uuid4().hex
         self._bake_ids = {}
         for cid, comp in self.project.compositions.items():
+            if editable:
+                parents = {layer.parent for layer in comp.layers}
+                self._bake_ids[cid] = set()
+                for layer in comp.layers:
+                    if layer.aeFallback != "bake_png":
+                        continue
+                    if layer.id in parents or layer.type in {"precomp", "null"}:
+                        self.notes.append(f"{cid}/{layer.id} 保留父级和子图层，未合并为视频。")
+                    else:
+                        self._bake_ids[cid].add(layer.id)
+                continue
             ids = {layer.id for layer in comp.layers if layer.aeFallback == "bake_png" or needs_sampling(layer)}
             if ids:
                 children = {}
@@ -238,52 +255,105 @@ class Compiler:
                             pending.append(child)
             self._bake_ids[cid] = ids
 
+    @staticmethod
+    def _signature(src):
+        stat = src.stat()
+        return stat.st_size, stat.st_mtime_ns, stat.st_ino
+
+    def _snapshot(self, src, *, camera=False):
+        """Hash while collecting a private copy. Never link back to a mutable take."""
+        key = src, camera
+        signature = self._signature(src)
+        if key in self.snapshots:
+            old, dest = self.snapshots[key]
+            if old != signature:
+                raise ValueError(f"素材在导出期间发生变更：{src.name}")
+            return dest
+        directory = self.output / "assets"
+        directory.mkdir(parents=True, exist_ok=True)
+        tmp = directory / f".{uuid.uuid4().hex}.tmp"
+        digest = hashlib.sha256()
+        try:
+            with src.open("rb") as source, tmp.open("xb") as target:
+                while block := source.read(4 * 1024**2):
+                    digest.update(block)
+                    target.write(block)
+                    if self.layer_progress and signature[0] > len(block):
+                        self.layer_progress(.9 * source.tell() / signature[0])
+            if signature != self._signature(src) or tmp.stat().st_size != signature[0]:
+                raise ValueError(f"素材在导出期间发生变更：{src.name}")
+            name = src.name if camera else digest.hexdigest()[:20] + src.suffix.lower()
+            dest = self._store_asset(tmp, name, digest)
+            self.snapshots[key] = signature, dest
+            return dest
+        finally:
+            tmp.unlink(missing_ok=True)
+
+    def _store_asset(self, tmp, name, digest):
+        directory = tmp.parent
+        dest = directory / name
+        # A repeated export may encounter an edited or damaged handoff.
+        # Preserve that file and point the new AEP at a verified copy.
+        for parent in (directory, self.previous_assets):
+            if parent is None:
+                continue
+            previous = parent / name
+            if not (previous.exists() or previous.is_symlink()):
+                continue
+            if not previous.is_symlink() and previous.is_file() and previous.stat().st_size == tmp.stat().st_size:
+                with previous.open("rb") as stream:
+                    if hashlib.file_digest(stream, "sha256").digest() == digest.digest():
+                        return dest
+            dest = directory / (digest.hexdigest()[:20] + "-" + uuid.uuid4().hex[:8] + dest.suffix)
+            break
+        replace_file(tmp, dest)
+        return dest
+
+    def _aligned_asset(self, source):
+        from motionforge.export.cadence import align_24
+
+        tmp = self.output / "assets" / f".{uuid.uuid4().hex}.mp4"
+        try:
+            align_24(source, tmp, lambda: self.layer_progress(.95) if self.layer_progress else None)
+            with tmp.open("rb") as stream:
+                digest = hashlib.file_digest(stream, "sha256")
+            return self._store_asset(tmp, f"{source.stem}-24fps.mp4", digest)
+        finally:
+            tmp.unlink(missing_ok=True)
+
     def copied(self, asset_id):
         if asset_id in self.media:
             return self.media[asset_id]
         asset = self.project.assets[asset_id]
-        src = resolve_asset(self.root, asset.src)
-        size = src.stat().st_size
-        with src.open("rb") as stream:
-            if size > 16 * 1024 * 1024:
-                h = hashlib.sha256()
-                h.update(size.to_bytes(8, "little"))
-                h.update(stream.read(1024 * 1024))
-                stream.seek(max(0, size - 1024 * 1024))
-                h.update(stream.read(1024 * 1024))
-                digest = h.hexdigest()[:20]
-            else:
-                digest = hashlib.file_digest(stream, "sha256").hexdigest()[:20]
-        dest = self.output / "assets" / (digest + src.suffix.lower())
-        if not dest.exists():
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            try:
-                os.link(src, dest)
-            except OSError:
-                tmp = dest.with_name(dest.name + f".{uuid.uuid4().hex}.tmp")
-                try:
-                    shutil.copyfile(src, tmp)
-                    os.replace(tmp, dest)
-                finally:
-                    tmp.unlink(missing_ok=True)
+        if asset.sourceKey:
+            from motionforge.core.cut_color import original
+            src = original(self.root, asset)
+        else:
+            src = resolve_asset(self.root, asset.src)
+        dest = self._snapshot(src)
+        collected = dest if dest.is_file() else self.previous_assets / dest.name
         info = {"src": dest.relative_to(self.output).as_posix(), "assetName": src.name, "assetKind": asset.type}
         if asset.type == "image":
-            with Image.open(src) as photo:
+            with Image.open(collected) as photo:
                 info.update(nw=photo.width, nh=photo.height)
         elif asset.type == "video":
-            with av.open(str(src)) as video:
+            with av.open(str(collected)) as video:
                 stream = video.streams.video[0]
                 duration = (float(stream.duration * stream.time_base) if stream.duration else
                             (video.duration or 0) / 1_000_000)
                 info.update(nw=stream.width, nh=stream.height, sourceFps=float(stream.average_rate or asset.fps or 30),
                             sourceDuration=duration)
+                if cadence_24(collected, stream):
+                    aligned = self._aligned_asset(collected)
+                    info.update(sourceFps=24.0, sourceDuration=stream.frames / 24,
+                                originalSrc=info["src"], src=aligned.relative_to(self.output).as_posix())
+                    self.notes.append(f"{src.name} 按逐帧时间戳对齐 24 fps，原片及未重编码的对齐版均在 assets。")
                 if asset.cameraSync:
                     path = resolve_asset(self.root, asset.cameraSync)
                     capture = Capture.load(path, src, stream.width, stream.height, info["sourceFps"], stream.frames)
                     if not 1 <= capture.fps <= 99:
                         raise ValueError("AE camera sync requires 1–99 fps")
-                    snapshot = self.output / "assets" / path.name
-                    shutil.copyfile(path, snapshot)
+                    snapshot = self._snapshot(path, camera=True)
                     info["cameraSync"] = snapshot.relative_to(self.output).as_posix()
                     info["straightAlpha"] = True
                     self.camera_sync = True
@@ -295,36 +365,40 @@ class Compiler:
         weight = layer.fontWeight or (700 if "bold" in entry.family.casefold() else 400)
         wanted = entry.aePostScriptName
         selected = self.registry.selection(layer.fontId, layer.text, layer.preferFullFont)[0][0]
-        discovered = wanted or selected.ae_name or font_info(selected)[1]
-        installed = installed_fonts()
-        actual = discovered
-        if not discovered or discovered.casefold() not in installed:
+        chosen = selected.ae_name or font_info(selected)[1]
+        discovered = wanted or chosen
+        face = self.registry.installed_postscript(discovered)
+        if face and face.ae_name:
+            actual = face.ae_name
+        else:
             category = "serif" if "serif" in entry.family.lower() else "sans"
             fallback = "SimSun" if category == "serif" else "MicrosoftYaHei"
-            actual = next((face.ae_name for name in entry.fallbacks
-                           if (face := installed.get(name.casefold())) and face.ae_name), fallback)
-            self.notes.append(f"{layer.id}: install {discovered or entry.family}. This build uses {actual}.")
+            actual = next((face.ae_name for name in (chosen, *entry.fallbacks, fallback, "Arial")
+                           if (face := self.registry.installed_postscript(name)) and face.ae_name), fallback)
+            self.notes.append(f"{layer.id} 未找到已安装的 {discovered or entry.family}，AE 使用 {actual}。")
         if layer.source_positions:
             self.notes.append(f"{layer.id}: native editable text uses line layout. Set aeFallback to bake exact positioned glyphs.")
-        if layer.maxWidth:
-            self.notes.append(f"{layer.id}: explicit line breaks give the closest editable AE layout.")
         ident = layer.fontId + "|" + str(weight) + "|normal"
         self.fonts[ident] = {"css": ident, "ps": actual, "family": entry.family, "cssFamily": entry.family,
                              "weight": weight, "italic": False, "style": "Bold" if weight >= 650 else "Regular",
                              "cjk": any(ord(ch) > 0x2E80 for ch in layer.text),
                              "category": "serif" if "serif" in entry.family.lower() else "sans", "file": entry.file}
         layout = self.shaper.layout(layer)
+        # Point text stays editable. Reuse Studio's actual shaped breaks rather
+        # than letting AE lay the entire caption out on one unbounded line.
+        text = "\n".join(layout.lines) if layer.maxWidth else layer.text
         bounds = layout.bounds
         doc = {"ff": layer.fontId, "fw": weight, "fst": "normal", "fs": layer.fontSize,
                "col": rgba(layer.fill or "#FFFFFF")[:3], "alpha": rgba(layer.fill or "#FFFFFF")[3],
-               "ls": layer.letterSpacing / layer.fontSize, "txt": layer.text,
-               "tw": bounds[2] - bounds[0], "justify": layer.align, "leading": layer.lineHeight * layer.fontSize}
-        result = {"doc0": doc, "plan": {"mode": "static", "txt": layer.text}}
+               "ls": layer.letterSpacing / layer.fontSize, "txt": text,
+               "tw": bounds[2] - bounds[0], "bounds": list(bounds),
+               "justify": layer.align, "leading": layer.lineHeight * layer.fontSize}
+        result = {"doc0": doc, "plan": {"mode": "static", "txt": text}}
         if layer.textAnimator:
             text_anim = layer.textAnimator
             # Index non-space characters the same way as TextShaper, including CJK words.
             pattern = r"[A-Za-z0-9_]+|[^\s]" if text_anim.by == "word" else r"[^\s]"
-            spans = [len(token) for token in re.findall(pattern, layer.text)]
+            spans = [len(token) for token in re.findall(pattern, text)]
             if not text_anim.stagger:
                 spans = [sum(spans)]
             ranges = []
@@ -383,7 +457,7 @@ class Compiler:
         return 0
 
     def layer(self, layer, comp, comp_cid, nodes):
-        if layer.id in self._bake_ids[comp_cid] or layer.aeFallback == "bake_png":
+        if layer.id in self._bake_ids[comp_cid]:
             if layer.type == "video" and self.project.assets[layer.assetId].cameraSync:
                 raise ValueError(f"{layer.id}: camera sync requires native video export")
             # World-space sequences already include ancestor transforms.
@@ -431,6 +505,8 @@ class Compiler:
                   "inF": layer.start * self.fps, "outF": (layer.out or comp.duration) * self.fps,
                   "enabled": layer.enabled, "labelColor": self._label_color(layer),
                   **transform_fields(xf, self.fps, layer.glyphScale if layer.type == "text" else (1, 1))}
+        if layer.group:
+            common["group"] = layer.group
         if layer.type == "null":
             nodes.append(common)
             return None
@@ -537,15 +613,8 @@ class Compiler:
         isolated = self.project.model_copy(update={"compositions": {**self.project.compositions, cid: baked_comp},
                                                   "meta": meta})
         total_frames = frame_count(comp.duration, self.fps)
-        def first_frame(t):
-            # Compare in seconds like evaluate(), including floating point edges.
-            frame = math.ceil(t * self.fps)
-            if frame and (frame - 1) / self.fps >= t:
-                return frame - 1
-            return frame + int(frame / self.fps < t)
-
-        in_f = first_frame(layer.start)
-        out_f = min(total_frames, first_frame(layer.out or comp.duration))
+        in_f = frame_count(layer.start, self.fps)
+        out_f = min(total_frames, frame_count(layer.out or comp.duration, self.fps))
         if out_f <= in_f:
             self.notes.append(f"{layer.id}: no visible sample at {self.fps:g} fps.")
             return None
@@ -661,7 +730,8 @@ class Compiler:
         main = self.project.compositions["main"]
         target = self.project.meta.renderCanvas
         flat = not any(layer.type == "precomp" and layer.enabled and layer.aeFallback is None for layer in main.layers)
-        wrapped = flat or (target.width, target.height) != (main.width, main.height)
+        resized = (target.width, target.height) != (main.width, main.height)
+        wrapped = not self.editable and (flat or resized)
         root = "__motionforge_output" if wrapped else "main"
         while wrapped and root in self.project.compositions:
             root += "_"
@@ -678,6 +748,23 @@ class Compiler:
                     if progress:
                         progress(done, total)
                 self.layer_progress = None
+                width, height = comp.width, comp.height
+                if self.editable and resized and cid == root:
+                    # One hidden parent gives all top-level layers the same canvas
+                    # mapping without grouping the timeline into a single plate.
+                    width, height = target.width, target.height
+                    factor = min(width / main.width, height / main.height)
+                    fit = Transform(x=(width - main.width * factor) / 2, y=(height - main.height * factor) / 2,
+                                    scale=(factor * 100, factor * 100))
+                    key = "__motionforge_canvas"
+                    taken = {item["k"] for item in layers + nodes}
+                    while key in taken:
+                        key += "_"
+                    for item in layers + nodes:
+                        if not item.get("parent"):
+                            item["parent"] = key
+                    nodes.append({"k": key, "label": "画布缩放", "shy": True, "labelColor": 6,
+                                  **transform_fields(fit, self.fps)})
                 filename = "comp/" + hashlib.sha256(cid.encode("utf-8")).hexdigest()[:20] + ".json"
                 atomic_json(self.output / filename, {"layers": layers, "nodes": nodes, "clips": []}, ascii_only=True)
                 info = self.comp_meta.get(cid)
@@ -691,7 +778,7 @@ class Compiler:
                     label, folder = cid, "components"
                 comp_records.append({"cid": cid, "label": label, "folder": folder, "hideShy": True,
                                      "parent": cid != root, "file": filename,
-                                     "w": comp.width, "h": comp.height, "frames": frame_count(comp.duration, self.fps),
+                                     "w": width, "h": height, "frames": frame_count(comp.duration, self.fps),
                                      "bg": bg if cid == root else "rgba(0,0,0,0)"})
                 done += 1
                 if progress:
@@ -715,8 +802,11 @@ class Compiler:
                                  "h": target.height, "frames": frame_count(self.project.meta.duration, self.fps), "bg": bg})
         for entry in self.project.audio.tracks:
             if entry.start < self.project.meta.duration:
-                audio.append({"cid": root, "id": entry.id, "file": self.copied(entry.assetId)["src"],
-                              "assetName": self.copied(entry.assetId)["assetName"],
+                self.layer_progress = (lambda fraction, done=done: progress(done + fraction, total)) if progress else None
+                media = self.copied(entry.assetId)
+                self.layer_progress = None
+                audio.append({"cid": root, "id": entry.id, "file": media.get("originalSrc", media["src"]),
+                              "assetName": media["assetName"],
                               "label": entry.id, "labelColor": 9, "precomp": "SFX" if entry.group == "SFX" else None,
                               **entry.model_dump(), "vol": 10 ** (entry.gainDb / 20)})
             done += 1

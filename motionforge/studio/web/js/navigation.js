@@ -66,7 +66,7 @@ function buildNavigation() {
   row("reference-link","动态参考","reference","/references");
   row("ai-setup","AI 环境","ai");
   row("settings-link","设置","settings","/settings");
-  import("./neural-setup.js?v=2");
+  import("./neural-setup.js");
 
   function place() {
     const box = trigger.getBoundingClientRect();

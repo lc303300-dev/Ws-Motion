@@ -1,11 +1,11 @@
 import {icon} from "./actions.js";
+import {pendingReceipt as busy} from "./story-receipt.js";
 import {adMedia,confirmAdGeneration,groupRows,seconds} from "./story-ad-media.js";
 import {inspectCard,editGroup} from "./story-ad-card.js";
 import {adBoardButton} from "./story-ad-script.js";
 
 // One visible card represents a creative sequence. Its individual cuts need no separate artwork.
 const byCode=(rows,key)=>rows.find(g=>g.some(r=>r.code===key));
-const busy=r=>["queued","sending"].includes(r.state);
 export function adWall(ctx){
   const {model,name,read,sheet,el,button,rowButtons,openShot,modal,pop,message,submit,request}=ctx;
   const media=adMedia(ctx),ad=model.ad,groups=groupRows(ad.rows),fps=ad.fps;

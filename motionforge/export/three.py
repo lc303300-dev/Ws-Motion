@@ -15,7 +15,7 @@ from fastapi import FastAPI, WebSocket
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
-from motionforge.export.ffmpeg_pipe import frame_count
+from motionforge.core.timebase import frame_count
 from motionforge.export import dlss5
 from motionforge.studio.three import WEB, encode
 
@@ -111,7 +111,7 @@ def render_script(args):
                             print(f"Three.js {n}/{plan['frames']}",file=sys.stderr,flush=True)
                 await ws.send_json(message)
         try:
-            sidecar = await encode(Stream(),plan,output)
+            sidecar = await encode(Stream(), plan, output, replace=args.replace)
             if sidecar:
                 plan["cameraSync"] = str(sidecar)
         except Exception as error:

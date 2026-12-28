@@ -1,3 +1,4 @@
+import { videoSeekTime } from "./media-time.js";
 // Keep the canvas and its original media nodes. Only change the camera at hard cuts.
 export function reel(items,index,{focus,finish,show}){
   const controller=new AbortController();
@@ -31,7 +32,7 @@ export function reel(items,index,{focus,finish,show}){
         if(start>=node.duration)return fail();
         if(!positioned){
           positioned=true;
-          if(Math.abs(node.currentTime-start)>.001)node.currentTime=start;
+          if(Math.abs(node.currentTime-start)>.001)node.currentTime = videoSeekTime(start);
         }
         if(!node.seeking&&node.readyState>=2)done(true);
       }

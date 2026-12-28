@@ -13,7 +13,7 @@ from PIL import Image
 from motionforge.__main__ import resolve_studio_target
 from motionforge.handoff import handoff
 from motionforge.io import atomic_json
-from motionforge.studio import server
+from motionforge.studio import project_trash, server
 from motionforge.versions import create_version, delivery_for, library_roots
 
 
@@ -67,6 +67,8 @@ class StudioVersions(unittest.TestCase):
         key = make(server.NewVersion(name="更快 + 1", revision=0))["id"]
         alternate = self.spec.with_name("spec.v-更快 + 1.json")
         self.assertEqual(key, "cut/versions/更快 + 1")
+        get = self.routes["/api/project", "GET"]
+        self.assertEqual(get(key)["outputName"], get("cut")["outputName"] + " - 更快 + 1")
         versions = self.routes["/api/versions", "GET"](key)["versions"]
         self.assertEqual(versions[1]["id"], key)
         for version in versions:
@@ -104,6 +106,84 @@ class StudioVersions(unittest.TestCase):
                 self.routes["/api/project", "GET"](key)
         self.assertEqual(len(list(self.spec.parent.iterdir())), 2)
 
+    def test_project_recycle_across_restart_restores_group_without_overwriting(self):
+        old = "_archive/2025/old"
+        for key in (old, "keep"):
+            file = self.tasks / key / "project/spec.json"
+            file.parent.mkdir(parents=True)
+            file.write_bytes(self.spec.read_bytes())
+        atomic_json(self.tasks / old / "task.json", {"sourceTask": "cut"})
+        create_version(self.spec, "长版")
+        file = self.tasks / "cut/04-deliver/master.mp4"
+        file.parent.mkdir()
+        file.write_bytes(b"existing")
+        delete = self.routes["/api/projects/trash", "POST"]
+        with self.assertRaises(HTTPException):
+            delete(server.DeleteProject(projectId="cut", taskIds=["cut"]))
+        result = delete(server.DeleteProject(projectId="cut", taskIds=["cut", old]))
+        self.assertEqual(result["nextProjectId"], "keep")
+        self.assertFalse(file.exists())
+        after = self.endpoints(self.tasks / "keep/project/spec.json")
+        row, = after["/api/projects/trash", "GET"]()["projects"]
+        self.assertEqual(row["versions"], 3)
+        self.assertEqual(row["token"], result["token"])
+        selection = project_trash.TrashSelection(**row)
+        restore = after["/api/projects/restore", "POST"]
+        with self.assertRaises(HTTPException):
+            restore(selection.model_copy(update=dict(taskIds=["cut"])))
+        self.spec.parent.mkdir(parents=True)
+        self.spec.write_bytes(b"new")
+        with self.assertRaises(HTTPException):
+            restore(selection)
+        self.assertEqual(self.spec.read_bytes(), b"new")
+        self.assertFalse((self.tasks / old).exists())
+        self.spec.unlink()
+        self.spec.parent.rmdir()
+        self.spec.parent.parent.rmdir()
+        restore(selection)
+        self.assertEqual(file.read_bytes(), b"existing")
+        self.assertTrue((self.tasks / old / "project/spec.json").is_file())
+        self.assertTrue((self.spec.parent / "spec.v-长版.json").is_file())
+        self.assertFalse(after["/api/projects/trash", "GET"]()["projects"])
+        with self.assertRaises(HTTPException):
+            after["/api/projects/purge", "POST"](selection)
+        self.assertTrue(file.exists())
+
+    def test_recycle_blocks_unsafe_receipts_and_only_purges_members(self):
+        trash = project_trash.ProjectTrash(self.tasks)
+        choice = trash.put("试剪", ["cut"])
+        folder = trash.root / choice.token
+        receipt = folder / "receipt.json"
+        original = receipt.read_bytes()
+        other = folder / "items/not-confirmed"
+        other.mkdir()
+        for key in ["../keep", "golden", "_archive/year/..", "C:/work", "."]:
+            atomic_json(receipt, dict(title="test", token=choice.token, taskIds=[key], deletedAt=0))
+            self.assertFalse(trash.entries())
+            with self.assertRaises(HTTPException):
+                trash.purge(choice.model_copy(update={"taskIds":[key]}))
+        receipt.write_bytes(original)
+        trash.purge(choice)
+        self.assertTrue(other.is_dir())
+        self.assertFalse((folder / "items/cut").exists())
+        self.assertEqual(trash.entries(), [])
+
+    def test_recycle_legacy_interruption_is_read_only_until_explicit_restore(self):
+        folder = self.tasks / ("_deleting-" + "1"*32)
+        folder.mkdir()
+        self.spec.parent.parent.rename(folder / "cut")
+        before = (folder / "cut/project/spec.json").read_bytes()
+        trash = project_trash.ProjectTrash(self.tasks)
+        row, = trash.entries()
+        self.assertTrue(row["interrupted"])
+        choice = project_trash.TrashSelection(**row)
+        with self.assertRaises(HTTPException):
+            trash.purge(choice)
+        self.assertFalse(self.spec.exists())
+        self.assertEqual(trash.restore(choice), ["cut"])
+        self.assertEqual(self.spec.read_bytes(), before)
+        self.assertFalse(folder.exists())
+
     @unittest.skipUnless(os.name == "nt", "Windows read-only attribute")
     def test_delete_project_with_readonly_reference(self):
         ref = self.tasks / "cut/01-ref/只读文案.docx"
@@ -125,7 +205,7 @@ class StudioVersions(unittest.TestCase):
         original.chmod(stat.S_IREAD)
         try:
             with self.assertRaises(PermissionError):
-                shutil.rmtree(self.tasks / "cut", onerror=server._retry_readonly_unlink)
+                shutil.rmtree(self.tasks / "cut", onerror=project_trash._retry_readonly_unlink)
             self.assertFalse(original.stat().st_mode & stat.S_IWRITE)
             self.assertEqual(original.read_bytes(), b"shared")
         finally:

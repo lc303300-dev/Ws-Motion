@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from motionforge.export.ffmpeg_pipe import frame_count
+from motionforge.core.timebase import frame_count
 from motionforge.importers.ink_verify import drift
 from motionforge.io import atomic_json
 from motionforge.renderer.skia_engine import Renderer

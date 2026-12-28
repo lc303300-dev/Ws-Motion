@@ -1,4 +1,4 @@
-"""Native Blender 5.3 integration probe. Run via the command in BLENDER.md."""
+"""Native Blender 5.3 integration probe. Run via the command in docs/studio/BLENDER.md."""
 import math
 import os
 from pathlib import Path

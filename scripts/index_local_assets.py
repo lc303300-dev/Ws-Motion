@@ -23,7 +23,6 @@ import os
 import re
 import sqlite3
 import stat as stat_mod
-import statistics
 import struct
 import sys
 import time

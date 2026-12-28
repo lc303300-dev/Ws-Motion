@@ -1,6 +1,5 @@
 """Stdio MCP server for MotionForge projects and Studio Lite lifecycle tools."""
 
-import importlib
 import json
 import os
 import sys
@@ -187,7 +186,8 @@ def _cut_schema():
     props = TOOLS[0]["inputSchema"]["properties"]["request"]["properties"]
     props["action"]["enum"] = sorted(ACTIONS)
     for kind, names in {
-        "string": "since ifFingerprint source file folder name key fingerprint quality mode layer job sessionId commandId previewId audio episode stage requestId note",
+        "string": "since ifFingerprint source file folder name key fingerprint quality mode layer job sessionId "
+                  "commandId previewId audio episode stage requestId note versionId referenceFingerprint",
         "integer": "seq frames count", "number": "at seconds start end quotedCredits",
         "object": "options view change",
     }.items():
@@ -206,9 +206,12 @@ def _cut_schema():
     props["op"] = {"type": "string", "description": "Bin operation or seek/select/panel/zoom/play/pause/refresh"}
     for name, detail in {
         "view": "Initial URL parameters per describe.view", "fingerprint": "Latest project fingerprint",
+        "versionId": "Exact id returned by versions, compared against the current timeline",
+        "referenceFingerprint": "For compareVersion paging, use before.fingerprint from the first page",
         "key": "Bin key or stable selected timeline key", "file": "Local media or LUT path",
         "folder": "Bin folder", "at": "Position in seconds", "seconds": "Listen duration up to 60 s",
-        "options": "Export format, fps, resolution, bitrateMbps, engine", "job": "Export job ID or WsMedia job_key for an authorized card batch",
+        "options": "Export format, fps, resolution, bitrateMbps, engine, firstFrame/lastFrame, mute, hideText, hiddenLayers. See describe export.",
+        "job": "Export job ID or WsMedia job_key for an authorized card batch",
         "change": "Review action with review revision, fingerprint, note id and optional frame/text",
     }.items():
         props[name]["description"] = detail
@@ -259,7 +262,7 @@ def _call_tool(name: str, args: dict):
     if name == "wsmotion_api_settings_read":
         settings = APISettings()
         data = settings.read()
-        catalog = settings.catalog()
+        catalog = settings.catalog(data["pool"])
         if args.get("details"):
             return {**data, "catalog": catalog}
         keys = ("id", "name", "kind", "group", "categories", "models", "enabled", "available", "hasKey", "account", "browser")

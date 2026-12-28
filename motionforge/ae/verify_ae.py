@@ -4,39 +4,56 @@ import math
 from pathlib import Path
 
 import av
+import cv2
 import numpy as np
 from PIL import Image, ImageDraw
 
-from motionforge.export.ffmpeg_pipe import frame_count
+from motionforge.core.timebase import frame_count
 from motionforge.io import atomic_json
 from motionforge.renderer.skia_engine import Renderer
 from motionforge.schema import load_project
 
 
-KERNEL = np.exp(-np.arange(-5, 6, dtype=np.float32) ** 2 / (2 * 1.5**2))
+KERNEL = np.exp(-np.arange(-5, 6, dtype=np.float64) ** 2 / (2 * 1.5**2))
 KERNEL /= KERNEL.sum()
+LUMA = np.array([.2126, .7152, .0722], dtype=np.float64)
 
 
 def gaussian(image):
-    height, width = image.shape
-    horizontal = np.pad(image, ((0, 0), (5, 5)), mode="reflect")
-    intermediate = sum(k * horizontal[:, i:i + width] for i, k in enumerate(KERNEL))
-    vertical = np.pad(intermediate, ((5, 5), (0, 0)), mode="reflect")
-    return sum(k * vertical[i:i + height] for i, k in enumerate(KERNEL))
+    return cv2.sepFilter2D(image, -1, KERNEL, KERNEL, borderType=cv2.BORDER_REFLECT_101)
+
+
+def _scores(left, right):
+    # In bright, nearly flat patches E[x²] - E[x]² is ill-conditioned in float32.
+    x, y = left @ LUMA, right @ LUMA
+    mu, nu = gaussian(x), gaussian(y)
+    var_x = np.maximum(0, gaussian(x * x) - mu * mu)
+    var_y = np.maximum(0, gaussian(y * y) - nu * nu)
+    cross = mu * nu
+    covariance = gaussian(x * y) - cross
+    c1, c2 = (255 * .01) ** 2, (255 * .03) ** 2
+    return ((2 * cross + c1) * (2 * covariance + c2)
+            / ((mu * mu + nu * nu + c1) * (var_x + var_y + c2)))
 
 
 def ssim(left, right):
-    gray = np.array([.2126, .7152, .0722], dtype=np.float32)
-    x, y = left @ gray, right @ gray
-    mu, nu = gaussian(x), gaussian(y)
-    xx, yy, xy = gaussian(x * x), gaussian(y * y), gaussian(x * y)
-    c1, c2 = (255 * .01) ** 2, (255 * .03) ** 2
-    scores = (2 * mu * nu + c1) * (2 * (xy - mu * nu) + c2) / (
-        (mu * mu + nu * nu + c1) * (np.maximum(0, xx - mu * mu) + np.maximum(0, yy - nu * nu) + c2))
-    return min(1.0, float(scores[5:-5, 5:-5].mean() if min(scores.shape) > 10 else scores.mean()))
+    height, width = left.shape[:2]
+    if min(height, width) <= 10:
+        return min(1., float(_scores(left, right).mean()))
+    # Compute windows with a five-pixel halo. Memory stays bounded on 4K/8K
+    # exports and internal stripe boundaries never contribute reflected pixels.
+    stripe = max(16, (256 * 1024) // width)
+    sums = []
+    for start in range(0, height - 10, stripe):
+        region = slice(start, min(height, start + stripe + 10))
+        scores = _scores(left[region], right[region])
+        sums.append(float(scores[5:-5, 5:-5].sum()))
+    return min(1., math.fsum(sums) / ((height - 10) * (width - 10)))
 
 
 def sample_points(project, points=8):
+    if points < 1:
+        raise ValueError("对帧数量至少为 1")
     count = frame_count(project.meta.duration, project.meta.fps)
     return sorted({min(count - 1, round((i + .5) * count / points)) for i in range(points)})
 
@@ -77,11 +94,10 @@ def verify_ae(spec: Path, movie: Path, *, points=8, project=None, progress=None)
             if a.shape != b.shape:
                 raise ValueError(f"AE frame {index} has shape {a.shape}, expected {b.shape}")
             b = np.ascontiguousarray(b)
-            delta = a.astype(np.float32) - b
-            mse = float((delta**2).mean())
-            score = {"frame": index, "time": round(index / fps, 6), "ssim": round(ssim(a, b), 6),
+            mse = cv2.norm(a, b, cv2.NORM_L2SQR) / a.size
+            score = {"frame": index, "time": round(index / fps, 6), "ssim": round(ssim(a, b), 6) if mse else 1.,
                      "psnr": round(10 * math.log10(255**2 / mse), 3) if mse else None,
-                     "meanAbsDiff": round(float(np.abs(delta).mean()), 3)}
+                     "meanAbsDiff": round(cv2.norm(a, b, cv2.NORM_L1) / a.size, 3) if mse else 0.}
             y = len(rows) * (thumb_h + 25)
             draw.text((6, y + 4), f"AE  {score['time']:5.3f}s  SSIM {score['ssim']:.4f}", fill="white")
             draw.text((thumb_w + 6, y + 4), "Skia", fill="white")

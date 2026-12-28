@@ -1,6 +1,5 @@
 """Read-only Fab web client and bounded, single-file Megascans imports."""
 import hashlib
-import json
 from pathlib import Path
 import re
 import shutil

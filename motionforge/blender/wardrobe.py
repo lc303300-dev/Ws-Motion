@@ -1,6 +1,5 @@
 """Read MakeHuman core geometry and garment bindings. No MakeHuman executable."""
 from collections import defaultdict
-from pathlib import Path
 import json
 import zipfile
 

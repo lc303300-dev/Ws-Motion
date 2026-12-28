@@ -85,9 +85,14 @@ class WorkspaceTests(unittest.TestCase):
 
     def test_settings_without_launch(self):
         from motionforge.studio.api_settings import APISettings
-        with patch.object(APISettings,"read",return_value={"pool":[dict(id="abc",apiKey="not-public",enabled=False,available=True)]}), \
+        with patch.object(APISettings,"read",return_value={"pool":[dict(id="abc",apiKey="not-public",enabled=False,available=True)]}) as read, \
+                patch("motionforge.studio.local_apps.APP_DIR", self.temp), \
                 patch("subprocess.run",side_effect=AssertionError):
             data = workspace.inspect("settings",path="pool")["data"][0]
+            read.assert_called_once()
+            self.assertFalse(workspace.inspect("settings",path="apps")["data"]["codex"])
+            (self.temp/"codex").touch()
+            self.assertTrue(workspace.inspect("settings",path="apps")["data"]["codex"])
             self.assertNotIn("apiKey",data)
             self.assertFalse(data["enabled"])
             self.assertTrue(data["available"])

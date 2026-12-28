@@ -1,4 +1,5 @@
-import { liveFeed } from "./cut-live.js?v=2";
+import { CUT_EPSILON, frameCount } from "./media-time.js";
+import { liveFeed } from "./cut-live.js";
 import { playbackSurface } from "./cut-playback.js";
 
 // Motion only auditions the project's effects. No timeline or export mutations.
@@ -84,8 +85,8 @@ export function motionNeural(toggle, bar) {
     if (!toggle.checked || scrubbing) return hide();
     const {fps,duration} = p.spec.meta;
     const frame = Math.round(t*fps), pos = frame/fps;
-    const fx = effects.find(f => pos >= f.start && pos < f.end);
-    const shot = shots.find(l => pos >= (l.in ?? 0) && pos < (l.out ?? duration));
+    const fx = effects.find(f => pos + CUT_EPSILON >= f.start && pos + CUT_EPSILON < f.end);
+    const shot = shots.find(l => pos + CUT_EPSILON >= (l.in ?? 0) && pos + CUT_EPSILON < (l.out ?? duration));
     if (!fx || !shot) return hide();
     if (!paused && frame === index && playing === running) return;
     if (!playing || !running || Math.abs(frame-index)>2) hide();
@@ -95,7 +96,7 @@ export function motionNeural(toggle, bar) {
     const fast = fx.settings?.passes === 1 && !shot.finishMix;
     if (playing) {
       if (fast) void live.fill(p,frame,size,true);
-      const end = Math.ceil(Math.min(fx.end,shot.out ?? duration)*fps-1e-7);
+      const end = frameCount(Math.min(fx.end,shot.out ?? duration), fps);
       state(surface.draw(frame,shot.id,end,fps) ? "ready" : fast ? "loading" : "");
       return;
     }

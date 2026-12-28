@@ -1,17 +1,19 @@
-import { stripArt } from "./strip.js?v=3";
-import { valueAt } from "./timeline_eval.js?v=2";
+import { CUT_EPSILON, frameCount } from "./media-time.js";
+import { stripArt } from "./strip.js";
+import { valueAt } from "./timeline_eval.js";
 import { solidCards } from "./solid-cards.js";
+import { pictureSpans, spanIndex } from "./timeline-spans.js";
 
 export const cutting = new URLSearchParams(location.search).get("mode") === "cut";
 document.body.classList.toggle("cutting", cutting);
 // Motion uses the same timeline module but needs no bin or live enhancement pipeline.
 const [binModule, effects] = cutting ? await Promise.all([
-  import("./source-bin.js?v=12"), import("./cut-effects.js?v=25")
+  import("./source-bin.js"), import("./cut-effects.js")
 ]) : [];
 const $ = id => document.getElementById(id);
 const sec = t => t.toFixed(2);
 const span = x => sec(x.start) + " – " + sec(x.end) + " s";
-const active = (x, t) => x.start <= t && t < x.end;
+const active = (x, t) => x.start <= t + CUT_EPSILON && t + CUT_EPSILON < x.end;
 const overlaps = (a, b) => a.start < b.end && a.end > b.start;
 const label = x => x.layer.text || x.layer.comment || x.layer.name || x.layer.id;
 const node = (tag, cls, text) => {
@@ -20,7 +22,7 @@ const node = (tag, cls, text) => {
   if (text != null) el.textContent = text;
   return el;
 };
-const atFrame = (t, fps) => Math.ceil(t * fps - 1e-8) / fps;
+const atFrame = (t, fps) => frameCount(t, fps) / fps;
 const indexes = new WeakMap();
 
 // All navigation, including gaps and the end card, uses the same half-open spans.
@@ -38,22 +40,17 @@ function index(spec) {
   // Full-length backgrounds underneath footage must not hide real gaps.
   const cards = solidCards(spec);
   plates.push(...layers.filter(x=>cards.has(x.layer.id)));
-  const cuts = [...new Set([0, duration, ...plates.flatMap(x => [x.start, x.end])])].sort((a,b) => a-b);
-  const shots = [];
-  for (const [i,start] of cuts.slice(0,-1).entries()) {
-    const item = plates.find(x => active(x,start));
-    if (shots.length && shots.at(-1).item === item) shots.at(-1).end = cuts[i+1];
-    else shots.push({item, start, end: cuts[i+1], layer: item?.layer ?? {
-      name: "主画面空隙",
-      id: "main@" + start
-    }});
+  const shots = pictureSpans(plates, duration);
+  for (const shot of shots) {
+    shot.layer = shot.item?.layer ?? {name: "主画面空隙", id: "main@" + shot.start};
   }
   const audio = (spec.audio?.tracks || []).map((layer,i) => ({
     layer, i, start: layer.start ?? 0, end: Math.min(duration, (layer.start ?? 0) + layer.dur)
   })).filter(x => x.start < x.end);
   const captions = layers.filter(({layer}) => layer.type === "text" &&
     (/字幕|caption/i.test(layer.group || "") || /^(sub\d|caption)/i.test(layer.id))).sort((a,b) => a.start-b.start);
-  const graphics = layers.filter(x => x.layer.type === "text" && !captions.includes(x));
+  const captionSet = new Set(captions);
+  const graphics = layers.filter(x => x.layer.type === "text" && !captionSet.has(x));
   const data = {shots, clips:shots.filter(x=>x.item), audio, captions, graphics, layers};
   indexes.set(spec, data);
   return data;
@@ -61,9 +58,10 @@ function index(spec) {
 
 export function clipNeighbors(spec, seconds) {
   const {shots, clips} = index(spec);
-  const current = shots.find(x => active(x, seconds)) ?? shots.at(-1);
-  const prev = clips.findLast(x => x.start < current.start);
-  const next = clips.find(x => x.start > current.start);
+  const current = shots[Math.max(0, spanIndex(shots, seconds))];
+  const i = spanIndex(clips, current.start);
+  const prev = clips[current.item ? i - 1 : i];
+  const next = clips[i + 1];
   return {
     current,
     prev: prev ? atFrame(prev.start, spec.meta.fps) : null,

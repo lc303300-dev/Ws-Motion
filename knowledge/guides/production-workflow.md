@@ -61,11 +61,11 @@
 - 确认新配乐后可运行 `python -m motionforge music <任务目录> --prompt "风格、乐器、节奏与段落"`。默认返回 `agent_required` 和按片长准备的 Sound 请求，尚未提交。Agent 调用插件并检查结果。超过 180 秒先按技能规划长音频。仅当用户明确指定具体 Suno 模型，才在 Atlas 音频池已开启且可用时加 `--model <用户指定模型ID>`。
 - 配乐存入 `02-work/music/sound/`，其余独立音轨放在 `02-work/audio/`。按技能保留续作文件，工程只引用选定的音频。试听后复制到 `project/assets/`，用稳定 ID 编入时间轴，试算、提交、回读并核听起落点、动作同步、对白清晰度和混音。
 - 需要寻找同类动效灵感或构图参考时（按需参考，已有明确创意方案或用户参考片时无需强查或强套案例），可从题材和镜头动作提炼 3–5 个关键词，用 `python -m motionforge inspire --query "..." --dynamic --brief --json` 先看精简候选列表，命中后再用 `python -m motionforge inspire --id <ID>` 取完整配方/分镜表。参考片 `01-ref/` 直接用 `python -m motionforge frames <视频> --start <秒> --end <秒> --count 8 --max-edge 1536` 出多帧拼图看画面，**不要专门开浏览器去 `/references` 网页点播视频**。
-- 确有适合委派的批量工作时，可用 [全局 OAR MCP](../../OAR-DEPLOYMENT.md) 调用 DSH，并在 brief 记下实际执行路线。逐画板需要底图处理时，用 `python -m motionforge backgrounds` 读取已确认方案、接入即梦或应用本地运镜。遇到即梦要求积分批准时记录待确认状态，收到批准后复用原提交。
+- 确有适合委派的批量工作时，可用 [全局 OAR MCP](../../docs/operations/OAR-DEPLOYMENT.md) 调用 DSH，并在 brief 记下实际执行路线。逐画板需要底图处理时，用 `python -m motionforge backgrounds` 读取已确认方案、接入即梦或应用本地运镜。遇到即梦要求积分批准时记录待确认状态，收到批准后复用原提交。
 
 ### Blender 三维镜头
 
-Blender 只使用[原生制作模式](../../BLENDER.md)与 [wsmotion-blender](../../.agents/skills/wsmotion-blender/SKILL.md)，保留可编辑 `.blend`，通过本机 Blender 和可信 `bpy` 脚本执行，合成时只接收成品媒体。[本地素材库入口](blender/local-assets.md)。用户指定的成片参考贯穿试做、修改和交付；复原项目另用[原始资料核验还原度](blender/reconstruction.md)。在 brief 分开记录还原依据、参考片时间码与成片差距、实际审看范围、技术结果及用户确认。
+Blender 只使用[原生制作模式](../../docs/studio/BLENDER.md)与 [wsmotion-blender](../../.agents/skills/wsmotion-blender/SKILL.md)，保留可编辑 `.blend`，通过本机 Blender 和可信 `bpy` 脚本执行，合成时只接收成品媒体。[本地素材库入口](blender/local-assets.md)。用户指定的成片参考贯穿试做、修改和交付；复原项目另用[原始资料核验还原度](blender/reconstruction.md)。在 brief 分开记录还原依据、参考片时间码与成片差距、实际审看范围、技术结果及用户确认。
 
 ## 4. 画布与编码细节
 

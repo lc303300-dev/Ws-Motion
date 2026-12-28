@@ -54,6 +54,7 @@ class ReviewTests(unittest.TestCase):
         with patch.object(bridge, "_connect", return_value=True) as connect, \
                 patch.object(bridge, "_request") as request, \
                 patch.object(review_thread.subprocess, "run", return_value=Mock(returncode=0)) as run, \
+                patch("shutil.which", return_value="codex.exe"), \
                 patch.dict("os.environ", CODEX_APP_RUNTIME_CLI_PATH="codex.exe"):
             request.return_value = {"result": {"queuedSubmission": {"id": "ok"}}}
             review_thread.queue_message(thread, "测试", bridge)
@@ -85,9 +86,14 @@ class ReviewTests(unittest.TestCase):
                     submit(request, "demo", body.model_copy(update=change))
                 self.assertEqual(error.exception.status_code, status)
             queue.assert_not_called()
+            body.requestId = "1" * 32
             result = submit(request, "demo", body)
             self.assertTrue(result["queued"])
             token = result["receipt"]
+            self.assertEqual(token, body.requestId)
+            with self.assertRaises(HTTPException) as replay:
+                submit(request, "demo", body)
+            self.assertEqual(replay.exception.status_code, 409)
             history = self.get()
             self.assertEqual(history["notes"], [])
             self.assertEqual(len(history["rounds"]), 1)
@@ -114,6 +120,7 @@ class ReviewTests(unittest.TestCase):
             recorded = self.get()
             self.assertEqual(recorded["rounds"][0]["reply"], "已核对")
             self.assertEqual(recorded["rounds"][0]["state"], "received")
+            body.requestId = None  # Older clients let the server generate each receipt.
             other = submit(request, "demo", body)
             self.assertFalse(check(other["receipt"], "demo")["received"])
             self.assertEqual(len(self.get()["rounds"]), 2)
@@ -154,16 +161,43 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(before, project("demo"))
         self.assertEqual(json.loads(self.path.read_text(encoding="utf-8"))["notes"], sheet["notes"])
 
-    def queue_round(self, sheet, ids, site="same-origin"):
+    def queue_round(self, sheet, ids, site="same-origin", **options):
         req = Mock()
         req.client.host = req.url.hostname = "127.0.0.1"
         req.base_url = "http://127.0.0.1:8765/"
         req.headers = {"origin": req.base_url[:-1], "sec-fetch-site": site}
         payload = review_rounds.Submission(revision=sheet["revision"], fingerprint=sheet["fingerprint"],
-                                          ids=ids, destination=sheet.get("destination", ""))
+                                          ids=ids, destination=sheet.get("destination", ""), **options)
         jobs = Mock()
         self.routes["send_review"](req, "demo", payload, jobs)
         return jobs.add_task.call_args.args
+
+    def test_interrupted_write_after_restart_recovers_without_resubmission(self):
+        thread = "11112222-3333-4444-8555-666677778888"
+        with patch.object(review_thread, "current_thread", return_value=thread):
+            review_thread.bind(self.tasks, "demo")
+            sheet = self.send(self.get(), frame=0, text="中断请求")
+            self.queue_round(sheet, ["review01"])
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+            raw["rounds"][0]["createdAt"] = "2020-01-01T00:00:00+00:00"
+            atomic_json(self.path, raw)
+            reserved = self.path.read_bytes()
+            self.routes = self.open()
+            restored = self.get()
+            self.assertEqual(self.path.read_bytes(), reserved)
+            item, = restored["rounds"]
+            self.assertTrue(item["deliveryUncertain"])
+            self.assertEqual(item["state"], "failed")
+            with self.assertRaises(HTTPException) as err:
+                self.queue_round(restored, ["review01"])
+            self.assertIn("核对接收对话", err.exception.detail)
+            review_thread.receipt(self.tasks, "demo", item["id"], "迟到回执")
+            final = self.get()
+            answer, = final["rounds"]
+            self.assertEqual(answer["state"], "received")
+            self.assertFalse(answer["deliveryUncertain"])
+            with self.assertRaises(HTTPException):
+                self.queue_round(final, ["review01"], retryUnconfirmed=True)
 
     def test_direct_thread_queue_and_receipt(self):
         import uuid
@@ -177,10 +211,14 @@ class ReviewTests(unittest.TestCase):
             sheet = self.get()
             self.assertTrue(sheet["destination"])
             deliver, *args = self.queue_round(sheet, ["review01"])
-            with patch.object(review_thread.subprocess, "run", return_value=Mock(returncode=0)) as run:
+            with patch.object(review_thread.subprocess, "run", side_effect=[
+                Mock(returncode=0, stdout="--resume"), Mock(returncode=0, stderr="")
+            ]) as run:
                 deliver(*args)
             cmd = run.call_args.args[0]
+            self.assertEqual(run.call_args_list[0].args[0][1:], ["queue", "--help"])
             self.assertEqual(cmd[1:4], ["queue", "--thread", thread])
+            self.assertIn("--resume", cmd)
             self.assertNotIn("私有测试意见", cmd[-1])
             queued = self.get()
             item = queued["rounds"][0]

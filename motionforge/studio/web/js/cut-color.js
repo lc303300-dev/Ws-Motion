@@ -1,3 +1,4 @@
+import { CUT_EPSILON } from "./media-time.js";
 // 33³ RGB texture shared with the Skia colour pipeline. The browser only interpolates.
 const tables = new Map();
 let gpu, cpu, draft;
@@ -5,8 +6,17 @@ export function draftGrade(id, grade) { draft = grade ? {id,grade} : null; }
 
 function setup() {
   const canvas = document.createElement("canvas");
-  const gl = canvas.getContext("webgl2",{alpha:true,antialias:false,premultipliedAlpha:false});
+  const gl = canvas.getContext("webgl2",{alpha:true,antialias:false,premultipliedAlpha:false,
+                                         failIfMajorPerformanceCaveat:true});
   if (!gl) return null;
+  // Software WebGL uploads and reads back every pixel through an emulated
+  // driver. It can take longer than a 24 fps frame even at proxy resolution.
+  const info = gl.getExtension("WEBGL_debug_renderer_info");
+  if (info && /SwiftShader|llvmpipe|Microsoft Basic Render Driver/i.test(gl.getParameter(info.UNMASKED_RENDERER_WEBGL))) {
+    gl.getExtension("WEBGL_lose_context")?.loseContext();
+    return null;
+  }
+  canvas.addEventListener("webglcontextlost", () => { gpu = fallback; });
   const p = gl.createProgram();
   function shader(type,text) {
     const s = gl.createShader(type);
@@ -52,31 +62,90 @@ function setup() {
   };
 }
 
-function fallback(source,w,h,data) {
-  cpu ??= document.createElement("canvas").getContext("2d",{willReadFrequently:true});
-  cpu.canvas.width=w; cpu.canvas.height=h;
-  cpu.drawImage(source,0,0);
-  const image=cpu.getImageData(0,0,w,h), px=image.data;
-  for(let i=0;i<px.length;i+=4) {
-    const r=px[i]*32/255,g=px[i+1]*32/255,b=px[i+2]*32/255;
-    const x=Math.min(31,r|0),y=Math.min(31,g|0),z=Math.min(31,b|0);
-    const a=r-x,d=g-y,f=b-z;
-    for(let j=0;j<3;j++) {
-      const k=(x+33*y+1089*z)*3+j;
-      const plane=n => ((1-a)*data[n]+a*data[n+3])*(1-d)+((1-a)*data[n+99]+a*data[n+102])*d;
-      px[i+j]=plane(k)*(1-f)+plane(k+3267)*f;
+// The cube has 32 intervals. Locate each possible channel level once,
+// including 255 which sits on the far side of the last interval.
+const lower = Uint8Array.from({length:256}, (_, i) => Math.min(31, Math.floor(i*32/255)));
+const weight = Float64Array.from(lower, (x, i) => i*32/255 - x);
+const ramps = new WeakMap();
+// One bounded cache for the current mixed cube. Repeated source colors are
+// common near gradients and in consecutive video frames. Compare all 24 bits
+// on every hit, so collisions only cost a recalculation.
+let activeCube, inputs, outputs;
+
+function independent(data) {
+  if (ramps.has(data)) return ramps.get(data);
+  // Only use separate RGB lookups if *every* cross-section is identical.
+  for (let b=0,k=0; b<33; b++) for (let g=0; g<33; g++) for (let r=0; r<33; r++,k+=3) {
+    if (data[k]!==data[r*3] || data[k+1]!==data[g*99+1] || data[k+2]!==data[b*3267+2]) {
+      ramps.set(data, null);
+      return null;
     }
   }
+  const maps = [3,99,3267].map((step,c) => Uint8ClampedArray.from(lower,(v,i) => {
+    const k=v*step+c;
+    return data[k] + weight[i]*(data[k+step]-data[k]);
+  }));
+  ramps.set(data, maps);
+  return maps;
+}
+
+function interpolate(px, data) {
+  const maps=independent(data);
+  if (maps) {
+    const [red,green,blue]=maps;
+    for (let i=0;i<px.length;i+=4) {
+      px[i]=red[px[i]]; px[i+1]=green[px[i+1]]; px[i+2]=blue[px[i+2]];
+    }
+    return;
+  }
+  if (activeCube !== data) {
+    inputs ??= new Int32Array(65536);
+    outputs ??= new Uint32Array(65536);
+    inputs.fill(-1);
+    activeCube = data;
+  }
+  for(let i=0;i<px.length;i+=4) {
+    const r=px[i],g=px[i+1],b=px[i+2];
+    const rgb=(r<<16)|(g<<8)|b, slot=(r*373+g*23+b)&65535;
+    if (inputs[slot]===rgb) {
+      const hit=outputs[slot];
+      px[i]=hit>>>16; px[i+1]=(hit>>>8)&255; px[i+2]=hit&255;
+      continue;
+    }
+    const base=3*lower[r]+99*lower[g]+3267*lower[b];
+    const x=weight[r],y=weight[g],z=weight[b];
+    const p=(1-x)*(1-y),q=x*(1-y),s=(1-x)*y,u=x*y;
+    for(let c=0;c<3;c++) {
+      const k=base+c,n=k+3267;
+      const lo=p*data[k]+q*data[k+3]+s*data[k+99]+u*data[k+102];
+      const hi=p*data[n]+q*data[n+3]+s*data[n+99]+u*data[n+102];
+      px[i+c]=lo+(hi-lo)*z;
+    }
+    inputs[slot]=rgb;
+    outputs[slot]=(px[i]<<16)|(px[i+1]<<8)|px[i+2];
+  }
+}
+
+function fallback(source,w,h,data) {
+  cpu ??= document.createElement("canvas").getContext("2d",{willReadFrequently:true});
+  if(cpu.canvas.width!==w || cpu.canvas.height!==h) {
+    cpu.canvas.width=w; cpu.canvas.height=h;
+  }
+  cpu.globalCompositeOperation="copy";
+  cpu.drawImage(source,0,0);
+  const image=cpu.getImageData(0,0,w,h);
+  interpolate(image.data,data);
   cpu.putImageData(image,0,0);
   return cpu.canvas;
 }
 
-function colorTable(player,layer,t) {
-  const project=player.project, asset=project.spec.assets[layer.assetId];
-  const fx=project.spec.adjustments?.find(x=>x.kind==="lut" && x.enabled!==false && x.start<=t && t<x.end && x.amount!==0);
+export function colorTable(player,layer,t) {
+  const project=player.project, asset=project.spec.assets?.[layer.assetId] ?? project.assets?.[layer.assetId];
+  const fx=layer.type === "image" && !player.stillLane ? null :
+    project.spec.adjustments?.find(x=>x.kind==="lut" && x.enabled!==false && x.start<=t+CUT_EPSILON && t+CUT_EPSILON<x.end && x.amount!==0);
   const grade=layer.type==="solid"?null:draft?.id===layer.id ? draft.grade : layer.grade;
   if(!fx && (grade?.enabled===false || (!asset?.inputLut && !grade))) return null;
-  const key=JSON.stringify([project.projectId,asset?.inputLut,fx?.lut,fx?.amount,grade]);
+  const key=JSON.stringify([project.projectId,project.revision,project.mediaRevision,asset?.inputLut,fx?.lut,fx?.amount,grade]);
   if(!tables.has(key)) {
     const args=new URLSearchParams({project:project.projectId,revision:project.revision,layer:layer.id,t});
     tables.set(key,null);
@@ -88,7 +157,11 @@ function colorTable(player,layer,t) {
         tables.set(key,data);
         if(tables.size>48) tables.delete(tables.keys().next().value);
         player._scheduleRedraw();
-      }).catch(e=>{tables.delete(key); player.onStatus?.(e.message);});
+      }).catch(e=>{
+        // A missing LUT should not trigger one failed POST per frame.
+        setTimeout(()=>{ if (tables.get(key)===null) tables.delete(key); }, 2500);
+        if (player.project===project) player.onStatus?.(e.message);
+      });
   }
   return tables.get(key);
 }

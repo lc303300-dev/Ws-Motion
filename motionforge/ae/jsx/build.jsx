@@ -6,6 +6,7 @@
 (function () {
   var CFG = $.global.MOTIONFORGE;
   var OUT = CFG.out.replace(/\\/g, "/").replace(/\/$/, "") + "/";
+  var MEDIA = CFG.media ? CFG.media.replace(/\\/g, "/").replace(/\/$/, "") + "/" : OUT;
   var T0 = new Date().getTime();
   function sec() { return ((new Date().getTime() - T0) / 1000).toFixed(1) + "s"; }
   function writeFile(p, s, mode) { var f = new File(p); f.encoding = "UTF-8"; f.open(mode || "w"); f.write(s); f.close(); }
@@ -351,7 +352,7 @@
     function importFile(rel, opts) {
       var key = rel + (opts && opts.seq ? "#seq" : "");
       if (footage[key]) return footage[key];
-      var io = new ImportOptions(new File(OUT + rel));
+      var io = new ImportOptions(new File(MEDIA + rel));
       if (opts && opts.seq) { io.sequence = true; io.forceAlphabetical = true; }
       var it = proj.importFile(io);
       it.parentFolder = opts && opts.folder ? opts.folder : fFoot;
@@ -676,7 +677,7 @@
     // Keep the plate 2D. The outer layer retimes the whole shot, including any
     // user-added 3D annotations. A separate camera space also isolates dissolves.
     function cameraShot(L, item) {
-      var data = readJSON(OUT + L.cameraSync), frames = data.samples;
+      var data = readJSON(MEDIA + L.cameraSync), frames = data.samples;
       var w = data.width, h = data.height, s = data.units, duration = frames.length / data.fps;
       var shot = proj.items.addComp("3D - " + L.label, w, h, 1, duration, data.fps);
       shot.parentFolder = fComps;
@@ -762,7 +763,7 @@
         if (e.type === "blur") name = "ADBE Gaussian Blur 2";
         else if (e.type === "ramp") name = "ADBE Ramp";
         else if (e.type === "tint") name = "ADBE Tint";
-        else if (e.type === "hue_saturation") name = "ADBE HUE SATURATION";
+        else if (e.type === "hue_saturation") name = "ADBE Color Balance (HLS)";
         else name = "ADBE Drop Shadow";
         if (!group.canAddProperty(name) && e.type === "blur" && group.canAddProperty("ADBE Gaussian Blur")) {
           name = "ADBE Gaussian Blur";
@@ -778,13 +779,13 @@
           param(2).setValue(e.rgb);
           param(3).setValue(e.end);
           param(4).setValue(e.rgb2);
-          apply(param(8), e.opacity, function (v) { return (1-v[0])*100; });
+          apply(param(7), e.opacity, function (v) { return (1-v[0])*100; });
         } else if (e.type === "tint") {
           param(1).setValue(e.rgb);
           param(2).setValue(e.rgb);
           apply(param(3), e.opacity, function (v) { return v[0]*100; });
         } else if (e.type === "hue_saturation") {
-          apply(param(2), e.hue, scalarValue);
+          apply(param(1), e.hue, scalarValue);
           apply(param(3), e.saturation, scalarValue);
         } else {
           param(1).setValue(e.rgb);
@@ -820,7 +821,7 @@
         prefix = remap.expression ? remap.expression + "\nvar m=v;\n" : "var m=value;\n";
       }
       remap.expression = prefix +
-        (L.loop ? "m-Math.floor(m/" + duration + ")*" + duration : "Math.max(0,Math.min(m," + end + "))") + ";";
+        (L.loop ? "Math.max(0,m-Math.floor((m+1e-9)/" + duration + ")*" + duration + ")" : "Math.max(0,Math.min(m," + end + "))") + ";";
       layer.inPoint = t0;
       layer.outPoint = L.outF / FPS;
     }

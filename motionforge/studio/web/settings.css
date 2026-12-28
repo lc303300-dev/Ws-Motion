@@ -19,6 +19,9 @@
   min-width: 0; gap: 10px; padding: 12px 0; border-top: 1px solid var(--border);
 }
 .provider-row:last-child { padding-bottom: 0; }
+.provider-row:target {
+  outline: 1px solid var(--accent); outline-offset: 5px; border-radius: 5px; scroll-margin-top: 88px;
+}
 .provider-row .app-switch {
   order: 1; flex: 0 0 42px; height: 24px; padding: 3px;
   border: 0; border-radius: 99px; background: #56616d;

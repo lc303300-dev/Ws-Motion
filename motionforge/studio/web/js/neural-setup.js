@@ -68,6 +68,6 @@ async function refresh() {
     info.textContent = "无法读取环境状态，请重启更新后的 Studio 再检查。";
   } finally { check.disabled = false; }
 }
-trigger.onclick = () => { guide.showModal(); refresh(); };
+const initialCheck = setTimeout(refresh, document.getElementById("preview") ? 1200 : 0);
+trigger.onclick = () => { clearTimeout(initialCheck); guide.showModal(); refresh(); };
 check.onclick = refresh;
-refresh();

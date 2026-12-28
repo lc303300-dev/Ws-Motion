@@ -1,5 +1,5 @@
 import {action as styleAction} from "./actions.js";
-import {dreaminaDialog} from "./settings-dreamina.js?v=4";
+import {dreaminaDialog} from "./settings-dreamina.js";
 const $ = (id) => document.getElementById(id);
 const categories = { video: "视频", image: "图片", audio: "音频" };
 const modelCategoryOrder = ["video", "image", "audio", "text", "other"];
@@ -495,6 +495,9 @@ async function checkApp(name, action = "") {
     if (typeof result.enabled === "boolean") {
       toggle.setAttribute("aria-checked", String(result.enabled));
       toggle.disabled = false;
+      if (name === "codex" && action) {
+        try { localStorage.setItem("motion.codex.images", String(Date.now())); } catch {}
+      }
     }
     if (name === "wsmj" && typeof result.enabled === "boolean") {
       $("enable-wsmj").hidden = !result.enabled || !result.update;

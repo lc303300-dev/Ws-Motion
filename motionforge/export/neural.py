@@ -13,6 +13,7 @@ import av
 from PIL import Image
 
 from motionforge.core.animation import source_time
+from motionforge.core.encoding import mp4_options
 from motionforge.schema.project import resolve_asset
 
 
@@ -228,7 +229,7 @@ def process(root, source_id, asset, layer, req, stop, stage):
                 codec = ["-c:v","prores_ks","-profile:v","4","-pix_fmt","yuva444p10le"]
             else:
                 graph += ";[m]scale=out_color_matrix=bt709:out_range=tv,format=yuv420p[v]"
-                codec = ["-c:v","libx264","-crf","14","-preset","fast","-colorspace","bt709","-movflags","+faststart"]
+                codec = ["-c:v", "libx264", "-crf", "14", "-preset", "fast", "-colorspace", "bt709", *mp4_options(fps)]
             ff("-i", src, "-i", nr, "-filter_complex", graph, "-map", "[v]", "-an", "-r", fps, *codec, pending)
             if inspect(pending, stop) != (w,h,fps,total,alpha and full):
                 raise RuntimeError("合成验帧失败，未替换原片")
@@ -243,7 +244,7 @@ def process(root, source_id, asset, layer, req, stop, stage):
             graph = view(0,first)+";"+view(1,first-start)+";[p0][p1]hstack=shortest=1[p]"
             sample = tmp/"compare.mp4"
             ff("-i",src,"-i",plate,"-filter_complex",graph,"-map","[p]","-an","-r",fps,
-               "-c:v","libx264","-preset","veryfast","-crf","15","-movflags","+faststart",sample)
+               "-c:v", "libx264", "-preset", "veryfast", "-crf", "15", *mp4_options(fps), sample)
             sample.replace(compare)
     if full:
         video = dict(type="video", src=plate.relative_to(root).as_posix(), fps=float(fps),

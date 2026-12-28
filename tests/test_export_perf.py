@@ -1,4 +1,5 @@
 import json
+import subprocess
 import tempfile
 import time
 import unittest
@@ -15,7 +16,7 @@ from py_aep import parse
 from motionforge.ae.direct import export_direct
 from motionforge.ae.spec2ae import Compiler
 from motionforge.core.render_plan import continuous_plate
-from motionforge.export.ffmpeg_pipe import _stream_frames, render_project
+from motionforge.export.ffmpeg_pipe import _stream_frames, alpha_snapshot, render_project
 from motionforge.export.verify import verify
 from motionforge.renderer.skia_engine import Renderer
 from motionforge.schema.project import load_project
@@ -89,15 +90,17 @@ class ExportPerfTests(unittest.TestCase):
         for workers, alpha in ((1, False), (2, True)):
             with Renderer(project, self.root) as reference:
                 writes = []
+                start = 11 if workers > 1 else 0
 
                 class Pipe:
                     def write(self, data):
-                        expected = reference._pixels(len(writes) / 30, alpha=alpha, scale=1.0, destination=None, premul=alpha)
+                        expected = reference._pixels((start + len(writes)) / 30, alpha=alpha, scale=1.0,
+                                                     destination=None, premul=alpha)
                         rgba = np.frombuffer(expected, np.uint8).reshape(-1, 4)
                         writes.append(bytes(data) == rgba[:, [2, 1, 0, 3]].tobytes())
 
-                _stream_frames(project, self.root, Pipe(), 59, workers, alpha, None, None)
-                self.assertEqual(writes, [True] * 59)
+                _stream_frames(project, self.root, Pipe(), 59-start, workers, alpha, None, None, first_frame=start)
+                self.assertEqual(writes, [True] * (59-start))
 
     def test_video_destination_and_letterbox_keep_exact_pixels(self):
         project = load_project(self._fixture())
@@ -281,6 +284,28 @@ class ExportPerfTests(unittest.TestCase):
             with self.assertRaises(HTTPException) as error:
                 api["/api/export"](Export(format=kind, neural=False))
             self.assertEqual(error.exception.status_code, 422)
+            before = spec.read_bytes()
+            with self.assertRaises(HTTPException) as stale:
+                api["/api/export"](Export(format=kind, originalsOnly=True, fingerprint="stale"))
+            self.assertEqual(stale.exception.status_code, 409)
+            job = api["/api/export"](Export(format=kind, originalsOnly=True, outputName="未增强交接"))
+            for _ in range(300):
+                state = api["/api/export/{job_id}"](job["jobId"])
+                if state["status"] in ("done", "failed"):
+                    break
+                time.sleep(.02)
+            self.assertEqual(state["status"], "done", state)
+            self.assertEqual(spec.read_bytes(), before)
+            self.assertEqual(api["/api/project"]()["revision"], 0)
+            result = state["render"]
+            notes = result["neuralSettings"]
+            if kind == "jianying":
+                with zipfile.ZipFile(result["output"]) as archive:
+                    settings = json.loads(archive.read(notes))
+            else:
+                settings = json.loads((Path(result["resources"]) / notes).read_text(encoding="utf-8"))
+            self.assertTrue(settings["adjustments"][0]["enabled"])
+            self.assertEqual(settings["adjustments"][0]["id"], "ai")
         api["/api/spec/patch"](Patch(revision=0,operations=[dict(op="add",path="/adjustments/0/enabled",value=False)]))
         job = api["/api/export"](Export(format="jianying", outputName="交接包"))
         for _ in range(300):
@@ -355,6 +380,128 @@ class ExportPerfTests(unittest.TestCase):
                 self.assertAlmostEqual(stream.bit_rate / 1e6, rate, delta=rate * .15)
             self.assertTrue(verify(output, project)["pass"])
 
+    def test_batch_queues_one_per_input_and_keeps_prior_deliveries(self):
+        from motionforge.export.batch_runner import batch
+
+        doc = json.loads(self._fixture().read_text(encoding="utf-8"))
+        first = self.root / "spec.json"
+        second = self._write_spec(doc, "spec.v-two.json")
+        target = self.root / "batch"
+        one = batch([first], target)
+        self.assertTrue(one["pass"], one)
+        old = Path(one["jobs"][0]["render"]["output"])
+        saved = old.read_bytes()
+        two = batch([first, second, first], target, workers=2)
+        self.assertTrue(two["pass"], two)
+        self.assertEqual(two["clips"], 2)
+        self.assertEqual(old.read_bytes(), saved)
+        self.assertEqual(len(list(target.glob("*.mp4"))), 3)
+        for item in two["jobs"]:
+            path = Path(item["render"]["output"])
+            self.assertNotEqual(old, path)
+            self.assertEqual(item["verification"]["path"], str(path))
+            self.assertTrue(path.with_suffix(".verify.json").is_file())
+        with patch("motionforge.export.batch_runner.verify", return_value={
+                "pass": False, "playable": False, "issues": ["音轨损坏"]}):
+            bad = batch([first], target)
+            self.assertFalse(bad["pass"])
+            self.assertIn("音轨损坏", bad["jobs"][0]["error"])
+        self.assertEqual(len(list(target.glob("*.mp4"))), 3)
+        self.assertFalse(list(target.glob(".batch-*")))
+
+    def test_audio_sample_clock_handles_non_packet_boundary_and_opus_padding(self):
+        from motionforge.export.verify import probe
+
+        doc = json.loads(self._fixture().read_text(encoding="utf-8"))
+        doc["assets"]["sound"] = dict(type="audio", src="assets/tone.wav")
+        doc["audio"] = dict(tracks=[dict(id="sfx", assetId="sound", group="SFX", dur=1.5, start=.23)])
+        doc["meta"]["fps"] = 120
+        doc["meta"]["duration"] = doc["compositions"]["main"]["duration"] = .991
+        doc["compositions"]["main"]["layers"].pop()
+        project = load_project(self._write_spec(doc))
+        for ext in (".mp4", ".webm", ".mov"):
+            path = self.root / ("sound" + ext)
+            render_project(project, self.root, path)
+            with patch("motionforge.export.verify.probe", side_effect=AssertionError("duplicate probe")):
+                report = verify(path, project)
+            self.assertTrue(report["playable"], report)
+            self.assertLess(report["audio"]["durationDelta"], .002)
+            metadata = probe(path)["streams"]
+            video = next(s for s in metadata if s["codec_type"] == "video")
+            sound = next(s for s in metadata if s["codec_type"] == "audio")
+            self.assertEqual(report["audio"]["codec"], sound["codec_name"])
+            for field, key in [("codec", "codec_name"), ("width", "width"), ("height", "height"),
+                               ("pixelFormat", "pix_fmt"), ("colorSpace", "color_space"),
+                               ("colorPrimaries", "color_primaries"), ("colorTransfer", "color_transfer"),
+                               ("sampleAspectRatio", "sample_aspect_ratio"), ("colorRange", "color_range")]:
+                self.assertEqual(report["video"][field], video.get(key), (ext, field))
+            self.assertAlmostEqual(report["video"]["bitrateMbps"], int(video.get("bit_rate", 0)) / 1e6)
+
+    def test_webm_alpha_round_trip_frames_and_opus_duration(self):
+        from motionforge.core.media_video import VideoClip, generate_alpha_web_proxy, needs_web_proxy, video_clock
+
+        doc = json.loads(self._fixture().read_text(encoding="utf-8"))
+        doc["assets"]["sound"] = dict(type="audio", src="assets/tone.wav")
+        doc["audio"] = dict(tracks=[dict(id="sfx", assetId="sound", group="SFX", dur=1.5, start=.23)])
+        for layer in doc["compositions"]["main"]["layers"][:2]:
+            layer["excludeFromAlpha"] = True
+        project = load_project(self._write_spec(doc))
+        path = self.root / "test.webm"
+        render_project(project, self.root, path)
+        result = verify(path, project)
+        self.assertTrue(result["pass"], result)
+        self.assertEqual(result["video"]["maxKeyframeGapFrames"], 15)
+        self.assertEqual(result["alpha"]["framesWithTransparency"], 60)
+        self.assertEqual(result["audio"]["codec"], "opus")
+        self.assertEqual(video_clock(path)[1], 2)
+        self.assertFalse(needs_web_proxy(path))
+        self.assertEqual(generate_alpha_web_proxy(path, self.root / "proxies"), path)
+        video = VideoClip(path)
+        try:
+            with Renderer(alpha_snapshot(project), self.root) as renderer:
+                for i in (39, 19, 20, 21, 25, 31, 38, 16, 35):
+                    expected = np.frombuffer(renderer.rgba(i / 30, alpha=True), np.uint8).reshape(160, 256, 4)
+                    actual = video.at(i / 30).toarray()
+                    diff = np.abs(expected[:, :, 3].astype(int) - actual[:, :, 3])
+                    self.assertLessEqual(int(diff.max()), 2, (i, diff.mean()))
+        finally:
+            video.close()
+
+    def test_auto_encoder_recovers_after_successful_probe_without_masking_other_failures(self):
+        project = load_project(self._fixture())
+        output = self.root / "resilient.mp4"
+        start = subprocess.Popen
+        attempts, progress = [], []
+
+        def unavailable(cmd, *args, **kwargs):
+            if "-c:v" in cmd:
+                codec = cmd[cmd.index("-c:v") + 1]
+                attempts.append(codec)
+                if codec == "h264_nvenc":
+                    cmd = [x if x != codec else codec + "_unavailable" for x in cmd]
+            return start(cmd, *args, **kwargs)
+
+        with patch("motionforge.export.ffmpeg_pipe._nvenc_available", return_value=True), \
+                patch("subprocess.Popen", side_effect=unavailable):
+            result = render_project(project, self.root, output, progress=lambda i, n: progress.append(i))
+            self.assertEqual(attempts, ["h264_nvenc", "libx264"])
+            self.assertTrue(result["encoderFallback"])
+            self.assertEqual(result["encoder"], "libx264")
+            self.assertEqual(progress, sorted(set(progress)))
+            self.assertEqual(progress[-1], 60)
+            delivered = output.read_bytes()
+            with self.assertRaisesRegex(RuntimeError, "h264_nvenc_unavailable"):
+                render_project(project, self.root, output, use_nvenc=True)
+            self.assertEqual(attempts[-1], "h264_nvenc")
+            self.assertEqual(delivered, output.read_bytes())
+        self.assertTrue(verify(output, project)["pass"])
+        with patch("motionforge.export.ffmpeg_pipe._nvenc_available", return_value=True), \
+                patch("motionforge.export.ffmpeg_pipe._encode", return_value="h264_nvenc: No space left") as attempt:
+            with self.assertRaisesRegex(RuntimeError, "No space left"):
+                render_project(project, self.root, output)
+            self.assertEqual(attempt.call_count, 1)
+        self.assertFalse(list(self.root.glob(".*.tmp.mp4")))
+
     def test_parallel_mp4_export_nvenc_and_libx264_pass_verify(self):
         spec = {
             "schemaVersion": "1.0",
@@ -409,6 +556,12 @@ class ExportPerfTests(unittest.TestCase):
             render_project(project, self.root, out_x264, use_nvenc=False)
         report_x264 = verify(out_x264, project)
         self.assertTrue(report_x264["pass"], report_x264)
+        for report in (report_auto, report_x264):
+            video = report["video"]
+            self.assertEqual(video["sampleAspectRatio"], "1:1")
+            self.assertEqual(video["colorRange"], "tv")
+            for key in ("colorSpace", "colorTransfer", "colorPrimaries"):
+                self.assertEqual(video[key], "bt709", key)
 
     def test_compiler_bake_static_single_png_and_active_range(self):
         spec = {
@@ -512,7 +665,7 @@ class ExportPerfTests(unittest.TestCase):
             },
         }
         project = load_project(self._write_spec(spec))
-        result = export_direct(project, self.root, progress=lambda *_: None)
+        result = export_direct(project, self.root, progress=lambda *_: None, editable=False)
         self.assertEqual(result["bakedLayers"], ["card-blur", "headline"])
         baked_dirs = list((Path(result["aep"]).parent / "assets").glob("baked-*"))
         self.assertEqual(len(baked_dirs), 2)
@@ -573,7 +726,7 @@ class ExportPerfTests(unittest.TestCase):
             },
         }
         project = load_project(self._write_spec(spec))
-        result = export_direct(project, self.root, progress=lambda *_: None)
+        result = export_direct(project, self.root, progress=lambda *_: None, editable=False)
         self.assertEqual(result["bakedLayers"], ["tilted-card", "masked-slide"])
         baked_dirs = list((Path(result["aep"]).parent / "assets").glob("baked-*"))
         self.assertEqual(len(baked_dirs), 2)
@@ -621,7 +774,7 @@ class ExportPerfTests(unittest.TestCase):
             },
         }
         project = load_project(self._write_spec(spec))
-        result = export_direct(project, self.root, progress=lambda *_: None)
+        result = export_direct(project, self.root, progress=lambda *_: None, editable=False)
         self.assertEqual(result["bakedLayers"], [])
         parsed = parse(Path(result["aep"])).project
         main_comp = next(c for c in parsed.compositions if c.name == "主画面")

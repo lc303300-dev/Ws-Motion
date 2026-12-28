@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -19,10 +19,11 @@ from uuid import UUID
 from PIL import Image
 
 from motionforge.io import atomic_json
-from . import codex_queue
+from . import codex_queue, local_apps
 
 PARALLEL = 20
 PERMISSION = "codex-cli-builtin-images"
+DISABLED = "请在设置 → 本机应用中开启 Codex CLI，解锁批量生图。"
 ROOT = Path(__file__).resolve().parents[2]
 HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 INSTRUCTIONS = (
@@ -37,12 +38,31 @@ INSTRUCTIONS = (
 class ImageError(RuntimeError):
     """Safe, user-facing message, never raw provider or subprocess output."""
 
+    def __init__(self, message, status="未就绪"):
+        super().__init__(message)
+        self.status = status
+
+
+def authorization():
+    """A disabled and re-enabled switch cannot restart a previous batch."""
+    return local_apps.permission("codex")
+
+
+def require_access(expected=None):
+    current = authorization()
+    if not current:
+        raise ImageError(DISABLED, "未启用")
+    if expected is not None and current != expected:
+        raise ImageError("Codex CLI 授权已变化，未启动余下图片。")
+    return current
+
 
 @dataclass(frozen=True)
 class Worker:
     exe: str
     model: str
     effort: str
+    authorization: str | None = None
 
 
 def select_worker(exe, rows):
@@ -89,24 +109,28 @@ def environment():
 
 def preflight():
     from .api_settings import APISettings
+    access = require_access()
     policy = APISettings().catalog().get("policy", {})
     if not policy.get("image", "").startswith("default_agent_builtin"):
         raise ImageError("当前工作区没有启用 Agent 内置生图。")
     exe = codex_queue.executable()
     if not exe or not Path(exe).is_absolute() or not Path(exe).is_file():
-        raise ImageError("未找到 Codex CLI，请检查 Codex 安装。")
+        raise ImageError("请安装 Codex 或检查本机可执行程序路径。", "未安装")
     if os.name == "nt" and Path(exe).name.lower() != "codex.exe":
         raise ImageError("请使用 Codex 的本机可执行程序。")
+    env = environment()
     try:
         result = subprocess.run([exe, "login", "status"], capture_output=True, timeout=8,
-                                cwd=ROOT, env=environment(), encoding="utf-8", errors="replace", creationflags=HIDDEN)
+                                cwd=ROOT, env=env, encoding="utf-8", errors="replace", creationflags=HIDDEN)
     except (OSError, subprocess.SubprocessError):
         raise ImageError("无法检查 Codex CLI 的登录状态。") from None
     if result.returncode or "logged in using chatgpt" not in (result.stdout + result.stderr).lower():
-        raise ImageError("请先在 Codex CLI 用 ChatGPT 账号登录。不会改用付费 API。")
-    client = codex_queue.CodexQueue()
+        raise ImageError("请先在 Codex CLI 用 ChatGPT 账号登录。不会改用付费 API。", "未登录")
+    require_access(access)
+    client = codex_queue.CodexQueue(model_probe=(exe, env))
     try:
-        return select_worker(exe, client.models())
+        worker = select_worker(exe, client.models())
+        return replace(worker, authorization=require_access(access))
     except (OSError, ValueError, TypeError, AttributeError):
         raise ImageError("读取 Codex 可用模型失败，未提交。") from None
     finally:
@@ -166,6 +190,7 @@ def check_inputs(prompt, ratio, inputs):
 
 def run(config, prompt, ratio, inputs, folder: Path, shutdown=None):
     """Run once. A saved start record also protects against a second execution after interruption."""
+    access = require_access(config.authorization)
     paths = check_inputs(prompt, ratio, inputs)
     folder = folder.absolute()
     if folder.resolve() != folder or not folder.is_relative_to(ROOT):
@@ -182,6 +207,7 @@ def run(config, prompt, ratio, inputs, folder: Path, shutdown=None):
         raise ImageError("该行已有生成记录，不会重复提交。") from None
     env = environment()
     home = Path(env.get("CODEX_HOME") or Path.home()/".codex").resolve()
+    require_access(access)
     try:
         with subprocess.Popen(command(config, paths), cwd=folder, stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding="utf-8",

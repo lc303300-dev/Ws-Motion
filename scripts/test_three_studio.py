@@ -1,12 +1,10 @@
 """Real WebGL2/FFmpeg integration test using an isolated Studio and browser profile."""
-import base64
 import json
 import os
 import socket
 import struct
 import subprocess
 import tempfile
-import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -15,14 +13,13 @@ from pathlib import Path
 
 import av
 import numpy as np
-import uvicorn
 from websockets.sync.client import connect
 
 from motionforge.ae.spec2ae import Compiler
 from motionforge.__main__ import validate_project
 from motionforge.renderer.skia_engine import Renderer
 from motionforge.schema.project import Project
-from motionforge.studio.server import create_app
+from scripts.studio_acceptance import controls_server
 from scripts.test_studio_animation import BROWSER, ROOT
 
 
@@ -40,7 +37,13 @@ def triangle_glb():
 
 
 @unittest.skipUnless(BROWSER, "Local Chromium required")
-class TestThreeStudio(unittest.TestCase):
+class StudioBrowser(unittest.TestCase):
+    def fixture(self):
+        size = dict(width=2560, height=1440)
+        self.spec.write_text(json.dumps(dict(schemaVersion="1.0",
+            meta=dict(designCanvas=size, renderCanvas=size, fps=8, duration=1),
+            compositions=dict(main=dict(**size, duration=1, layers=[])))), encoding="utf-8")
+
     def setUp(self):
         cache = ROOT / "tasks/_cache"
         cache.mkdir(exist_ok=True)
@@ -49,26 +52,24 @@ class TestThreeStudio(unittest.TestCase):
         root = self.root = Path(directory.name)
         self.spec = root/"demo/project/spec.json"
         self.spec.parent.mkdir(parents=True)
-        size = dict(width=2560, height=1440)
-        self.spec.write_text(json.dumps(dict(schemaVersion="1.0",
-            meta=dict(designCanvas=size, renderCanvas=size, fps=8, duration=1),
-            compositions=dict(main=dict(**size, duration=1, layers=[])))), encoding="utf-8")
+        self.fixture()
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
-        app = create_app(self.spec, tasks=root)
-        server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
-        thread = threading.Thread(target=server.run, daemon=True)
-        thread.start()
-        self.addCleanup(lambda: (setattr(server, "should_exit", True), thread.join(10)))
-        self.wait(lambda: server.started)
+        self.enterContext(controls_server(self.spec, port))
         profile = root / "profile"
         browser = subprocess.Popen([BROWSER, "--headless", "--disable-background-networking",
             "--no-first-run", "--no-default-browser-check", "--use-angle=swiftshader",
             "--enable-unsafe-swiftshader", "--remote-debugging-port=0", "--window-size=1440,900",
             f"--user-data-dir={profile}", "about:blank"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             env={**os.environ, "TEMP": str(root), "TMP": str(root)})
-        self.addCleanup(lambda: (browser.kill(), browser.wait(timeout=10)))
+        def close_browser():
+            try:
+                browser.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                browser.kill()
+                browser.wait(timeout=10)
+        self.addCleanup(close_browser)
         devtools = profile / "DevToolsActivePort"
         self.wait(lambda: devtools.is_file() and devtools.stat().st_size)
         debug_port = int(devtools.read_text(encoding="utf-8").splitlines()[0])
@@ -78,9 +79,7 @@ class TestThreeStudio(unittest.TestCase):
         self.addCleanup(lambda: self.call("Browser.close"))
         self.seq = 0
         self.call("Runtime.enable")
-        self.call("Page.navigate", url=f"http://127.0.0.1:{port}/3d?project=demo")
-        self.wait(lambda: self.js("document.querySelector('#bake')?.disabled===false || document.querySelector('[data-error=true]')!==null"))
-        self.assertFalse(self.js("document.querySelector('#bake').disabled"),self.status())
+        self.address = f"http://127.0.0.1:{port}"
 
     def call(self, method, **params):
         self.seq += 1
@@ -107,6 +106,14 @@ class TestThreeStudio(unittest.TestCase):
 
     def status(self):
         return self.js("document.getElementById('status')?.textContent") or ""
+
+
+class TestThreeStudio(StudioBrowser):
+    def setUp(self):
+        super().setUp()
+        self.call("Page.navigate", url=self.address + "/3d?project=demo")
+        self.wait(lambda: self.js("document.querySelector('#bake')?.disabled===false || document.querySelector('[data-error=true]')!==null"))
+        self.assertFalse(self.js("document.querySelector('#bake').disabled"),self.status())
 
     def bake(self):
         self.js("document.getElementById('bake').click()")
@@ -136,8 +143,6 @@ class TestThreeStudio(unittest.TestCase):
         supported = not self.js("document.querySelector('#dlss5').disabled")
         self.assertEqual(self.js("document.querySelector('#dlss5').checked"), supported)
         time.sleep(.5)
-        screenshot = self.call("Page.captureScreenshot", format="png")
-        (ROOT/"tasks/_cache/three-studio.png").write_bytes(base64.b64decode(screenshot["data"]))
         self.js("document.querySelector('#key').click();document.querySelector('#next').click();document.querySelector('#key').click()")
         self.bake()
         p = Project.model_validate_json(self.spec.read_text(encoding="utf-8"))

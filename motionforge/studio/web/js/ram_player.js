@@ -1,33 +1,29 @@
+import { frameCount } from "./media-time.js";
+import { PreviewAudio } from "./preview-audio.js";
+
 const CHUNK_FRAMES = 16;
 const MAX_CONCURRENT_REQUESTS = 2;
 const MAX_BUFFER_FRAMES = 128;
 const MAX_BUFFER_BYTES = 128 * 1024 ** 2;
 const MAX_BLOB_CACHE_BYTES = 96 * 1024 ** 2;
-const sharedAudioBytes = new Map();
-
-export function fetchAudioBytes(url) {
-  let pending = sharedAudioBytes.get(url);
-  if (!pending) {
-    pending = fetch(url).then(response => {
-      if (!response.ok) throw new Error("无法读取音轨");
-      return response.arrayBuffer();
-    });
-    sharedAudioBytes.set(url, pending);
-    pending.catch(() => sharedAudioBytes.delete(url));
-  }
-  return pending;
-}
-
 export class RAMPlayer {
   constructor(paint, status, end) {
     this.paint = paint;
     this.status = status;
     this.end = end;
-    this.audioCache = new Map();
+    this.audio = new PreviewAudio();
     this.blobCache = new Map();
     this.blobBytes = 0;
     this.session = null;
-    this.sources = [];
+  }
+
+  setProject(project) {
+    const key = JSON.stringify([project.projectId, project.revision, project.fingerprint]);
+    if (key === this.scope) return false;
+    this.scope = key;
+    this.blobCache.clear();
+    this.blobBytes = 0;
+    return true;
   }
 
   _cacheBlob(revision, quality, index, meta, blob) {
@@ -49,8 +45,9 @@ export class RAMPlayer {
 
   begin(send, project, position, quality) {
     this.stop();
+    this.setProject(project);
     const fps = project.spec.meta.fps, duration = project.spec.meta.duration;
-    const end = Math.ceil(duration * fps - 1e-9);
+    const end = frameCount(duration, fps);
     const start = Math.min(end - 1, Math.max(0, Math.round(position * fps)));
     const limits = project.previewQualities?.[quality];
     let frameBudget = MAX_BUFFER_FRAMES;
@@ -60,8 +57,9 @@ export class RAMPlayer {
       const bytes = 4 * Math.max(1, Math.round(width * scale)) * Math.max(1, Math.round(height * scale));
       frameBudget = Math.min(frameBudget, Math.floor(MAX_BUFFER_BYTES / bytes));
     }
-    const capacity = Math.min(frameBudget, Math.max(CHUNK_FRAMES, Math.ceil(fps * 2.5)));
-    const preroll = Math.min(Math.ceil(fps * .5), Math.ceil(capacity / 2));
+    // One displayed frame and at least one successor, even for large canvases.
+    const capacity = Math.max(3, Math.min(frameBudget, Math.max(CHUNK_FRAMES, Math.ceil(fps * 2.5))));
+    const preroll = Math.max(2, Math.min(Math.ceil(fps * .5), Math.ceil(capacity / 2)));
     const chunkFrames = quality === "sharp" ? 8 : Math.min(32, Math.max(16, Math.round(fps / 2)));
     const session = { send, fps, duration, end, capacity, preroll, chunkFrames, quality,
       revision: project.revision, position: start, available: start, requested: start,
@@ -69,43 +67,11 @@ export class RAMPlayer {
     this.session = session;
     this.status("正在缓冲预览…");
     this.pump(session);
-    this.prepareAudio(project).then(audio => {
+    this.audio.prepare(project, start / fps).then(audio => {
       if (this.session !== session) return;
       session.audio = audio;
       this.playWhenReady(session);
     });
-  }
-
-  prefetchAudio(project) {
-    const tracks = project?.spec?.audio?.tracks?.filter(track => track.enabled !== false) ?? [];
-    for (const track of tracks) {
-      const url = project.assets[track.assetId]?.url;
-      if (url && !this.audioCache.has(url)) void fetchAudioBytes(url).catch(() => {});
-    }
-  }
-
-  async prepareAudio(project) {
-    if (!project.spec.audio?.tracks?.some(track => track.enabled !== false)) return [];
-    try {
-      const context = this.context ??= new AudioContext();
-      await context.resume();
-      return await this.audio(project);
-    } catch { return []; }
-  }
-
-  async audio(project) {
-    const tracks = project.spec.audio?.tracks?.filter(track => track.enabled !== false) ?? [];
-    return (await Promise.all(tracks.map(async track => {
-      const url = project.assets[track.assetId]?.url;
-      if (!url) return null;
-      if (!this.audioCache.has(url)) {
-        const loading = fetchAudioBytes(url).then(data => this.context.decodeAudioData(data.slice(0)));
-        this.audioCache.set(url, loading);
-        loading.catch(() => this.audioCache.delete(url));
-      }
-      try { return [track, await this.audioCache.get(url)]; }
-      catch { return null; }
-    }))).filter(Boolean);
   }
 
   _advance(session) {
@@ -120,7 +86,7 @@ export class RAMPlayer {
     while (session.requests.size < MAX_CONCURRENT_REQUESTS) {
       const start = session.requested;
       const stop = Math.min(session.end, start + session.chunkFrames, session.position + session.capacity);
-      if (start === stop) return;
+      if (start >= stop) return;
       if (stop - start < session.chunkFrames && stop < session.end && start - session.position > session.preroll) return;
 
       const cached = [];
@@ -193,15 +159,15 @@ export class RAMPlayer {
     const queued = session.available - session.position;
     if (session.clockStart !== null || session.audio === null
         || queued < Math.min(session.preroll, session.end - session.position)) return;
-    const usingAudio = session.audio.length > 0 && this.context?.state === "running";
-    session.clock = usingAudio ? () => this.context.currentTime : () => performance.now() / 1000;
+    const usingAudio = session.audio;
+    session.clock = usingAudio ? () => this.audio.time : () => performance.now() / 1000;
     session.clockStart = session.clock() + (usingAudio ? .04 : 0);
     session.playFrom = session.position;
     if (usingAudio) {
-      try { this.schedule(session.audio, session.clockStart, session.playFrom / session.fps, session.duration); }
+      try { this.audio.play(session.clockStart, session.playFrom / session.fps); }
       catch (error) { this.fail(error.message); return; }
     }
-    this.status("RAM 预览播放中");
+    this.status("RAM 预览播放中" + (this.audio.notice || ""));
     this.raf = requestAnimationFrame(() => this.tick(session));
   }
 
@@ -218,10 +184,11 @@ export class RAMPlayer {
         session.bitmaps.delete(past);
       }
       session.position = index;
+      if (session.audio) this.audio.advance(index / session.fps);
       this.pump(session);
     }
     if (target >= session.available) {
-      this.stopAudio();
+      this.audio.pause();
       session.clockStart = null;
       this.status("正在补充预览缓冲…");
       return;
@@ -234,43 +201,6 @@ export class RAMPlayer {
     this.raf = requestAnimationFrame(() => this.tick(session));
   }
 
-  schedule(tracks, start, from, to) {
-    const context = this.context;
-    for (const [track, buffer] of tracks) {
-      const trackStart = track.start ?? 0;
-      const trackEnd = trackStart + track.dur;
-      const at = Math.max(from, trackStart), end = Math.min(to, trackEnd);
-      const offset = (track.mediaStart ?? 0) + at - trackStart;
-      const length = Math.min(end - at, buffer.duration - offset);
-      if (length <= 0) continue;
-      const when = start + at - from;
-      const audio = context.createBufferSource();
-      audio.buffer = buffer;
-      const gain = context.createGain(), fadeIn = context.createGain(), fadeOut = context.createGain();
-      gain.gain.value = 10 ** ((track.gainDb || 0) / 20);
-      const schedule = (param, fadeStart, fadeEnd, up) => {
-        const curve = time => Math.min(1, Math.max(0, (time - fadeStart) / (fadeEnd - fadeStart)));
-        if (fadeEnd === fadeStart) return;
-        const first = curve(at), last = curve(at + length);
-        param.setValueAtTime(up ? first : 1 - first, when);
-        for (const time of [fadeStart, fadeEnd, at + length]) if (time > at && time <= at + length) {
-          const value = curve(time);
-          param.linearRampToValueAtTime(up ? value : 1 - value, when + time - at);
-        }
-      };
-      schedule(fadeIn.gain, trackStart, trackStart + (track.fadeIn ?? 0), true);
-      schedule(fadeOut.gain, trackEnd - (track.fadeOut ?? 0), trackEnd, false);
-      audio.connect(gain).connect(fadeIn).connect(fadeOut).connect(context.destination);
-      audio.start(when, offset, length);
-      this.sources.push(audio);
-    }
-  }
-
-  stopAudio() {
-    for (const source of this.sources) source.stop();
-    this.sources = [];
-  }
-
   fail(message) {
     const { position, fps } = this.session;
     this.stop();
@@ -279,7 +209,7 @@ export class RAMPlayer {
 
   stop() {
     cancelAnimationFrame(this.raf);
-    this.stopAudio();
+    this.audio.stop();
     if (this.session) for (const [image] of this.session.bitmaps.values()) image.close();
     this.session = null;
     this.status("");

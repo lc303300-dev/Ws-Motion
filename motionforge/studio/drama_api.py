@@ -286,10 +286,7 @@ def install(app, workspace, tasks, local_review, bridge, catalog):
         if cli:
             app.state.image_batches.start(store, path, project, item, exe)
             return {"queued": True, "receipt": item.id, "route": "codex", "folder": item.motion["draw"][0]["kind"]}
-        result = review_rounds.deliver(path, project, item, tasks, bridge())
-        if result.state == "failed":
-            raise HTTPException(503, result.reply)
-        return {"queued": True, "receipt": result.id}
+        return review_rounds.queue_receipt(path, project, item, tasks, bridge())
 
     @app.post("/api/story/drama/request")
     def send_drama_request(request: Request, project: str, body: ScriptRequest):
@@ -332,8 +329,10 @@ def install(app, workspace, tasks, local_review, bridge, catalog):
             _, context = request_context(store, project, intent, datetime.now(timezone.utc))
         rows = [dict(card=t["card"], name=t["name"], kind=t["kind"], ratio=t["ratio"],
                      references=len(t["inputs"])) for t in context["draw"]]
+        enabled = bool(codex_images.authorization())
         return dict(dryRun=True, queued=False, route="codex", total=len(rows), jobs=rows, folder=rows[0]["kind"],
-                    parallel=min(len(rows), app.state.image_batches.capacity),
+                    imageBatchEnabled=enabled, **({} if enabled else {"notice":codex_images.DISABLED}),
+                    parallel=min(len(rows), app.state.image_batches.capacity) if enabled else 0,
                     requestId=intent.requestId, previewId=preview_id(context))
 
     @app.post("/api/story/drama/docx")

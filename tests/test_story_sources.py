@@ -1,5 +1,6 @@
 """End-to-end checks of the board's source links, without contacting a generator."""
 import hashlib
+import os
 import unittest
 from unittest.mock import patch
 
@@ -74,6 +75,15 @@ class OriginalSubmissions(unittest.TestCase):
             self.routes["submitted_reference"]("demo", key)
         with self.assertRaises(HTTPException):
             self.save(dict(op="storyCard", card={}, fromReference=key))
+
+    def test_replaced_reference_with_original_timestamp_is_rechecked(self):
+        self.assertNotIn("missing", self.sources()[0]["refs"][1])
+        stamp = self.image.stat()
+        other = self.folder / "replacement.png"
+        other.write_bytes(b"x" * stamp.st_size)
+        os.utime(other, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        other.replace(self.image)
+        self.assertTrue(self.sources()[0]["refs"][1]["missing"])
 
     def test_untrusted_paths_do_not_resolve_outside_this_project_family(self):
         original = dict(self.links["references"][0])

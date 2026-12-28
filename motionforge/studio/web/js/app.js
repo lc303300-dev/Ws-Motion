@@ -1,20 +1,22 @@
-import { ViewportSocket, api, projectId } from "./ws.js?v=10";
-import { reviewMode } from "./review.js?v=35";
-import { Gizmo, inverseVector } from "./gizmo.js?v=2";
+import { frameCount } from "./media-time.js";
+import { ViewportSocket, api, projectId } from "./ws.js";
+import { requestProject } from "./initial-project.js";
+import { reviewMode } from "./review.js";
+import { Gizmo, inverseVector } from "./gizmo.js";
 import { alignDelta, canMove, canvasBox, references } from "./alignment.js";
-import { Timeline } from "./timeline.js?v=41";
-import { motionNeural } from "./motion-neural.js?v=2";
-import { clipNeighbors, cutDesk, cutting } from "./cut.js?v=29";
-import { editedValue, inspector, transformAt, transformPatch } from "./inspector.js?v=6";
-import { RAMPlayer } from "./ram_player.js?v=6";
-import { GPUPlayer, precisionReason } from "./gpu_player.js?v=19";
+import { Timeline } from "./timeline.js";
+import { motionNeural } from "./motion-neural.js";
+import { clipNeighbors, cutDesk, cutting } from "./cut.js";
+import { editedValue, inspector, transformAt, transformPatch } from "./inspector.js";
+import { RAMPlayer } from "./ram_player.js";
+import { GPUPlayer, precisionReason } from "./gpu_player.js";
+import { prefetchAudio } from "./preview-audio.js";
 import { audition } from "./cut-tracks.js";
 import { view as cutView, choice } from "./cut-view.js";
-import { SourceInspector } from "./media.js?v=6";
-import { motionComposer } from "./motion-message.js?v=9";
-import { confirmDelete } from "./confirm.js";
-import { versionTime } from "./version-time.js";
-
+import { SourceInspector } from "./media.js";
+import { motionComposer } from "./motion-message.js";
+import { conversationPicker } from "./conversation.js";
+import { bindVersions } from "./versions.js";
 const $ = id => document.getElementById(id);
 const stage = $("stage"), canvas = $("preview"), ctx = canvas.getContext("2d");
 const previewEngine = $("preview-engine"), previewQuality = $("preview-quality");
@@ -124,7 +126,7 @@ function selectedIndex(id = selected) { return id == null ? -1 : main().layers.f
 function selectedLayer(id = selected) { return main().layers[selectedIndex(id)]; }
 function totalFrames() {
   const { fps, duration } = project.spec.meta;
-  return Math.ceil(duration * fps - 1e-9);
+  return frameCount(duration, fps);
 }
 
 function frameAt(seconds) {
@@ -186,7 +188,7 @@ document.addEventListener("visibilitychange", () => {
 
 function frameTime(t) {
   const { fps, duration } = project.spec.meta;
-  return Math.min((Math.ceil(duration * fps - 1e-9) - 1) / fps, Math.max(0, Math.round(t * fps) / fps));
+  return Math.min((frameCount(duration, fps) - 1) / fps, Math.max(0, Math.round(t * fps) / fps));
 }
 
 function timecode(seconds) {
@@ -219,6 +221,7 @@ function qualityLabel(metadata) {
 }
 
 function draw(image, metadata, playing = false) {
+  delete canvas.dataset.pending;
   if (canvas.width !== image.width || canvas.height !== image.height) {
     canvas.width = image.width;
     canvas.height = image.height;
@@ -235,16 +238,20 @@ function draw(image, metadata, playing = false) {
   if (cutting) return;
   probe = metadata.hitBoxes;
   gizmo.update(probe, selected, main().width, main().height);
-  if ((metadata.settled || metadata.scale === 1) && !gizmo.drag && document.activeElement?.tagName !== "INPUT"
+  if ((metadata.settled || metadata.scale === 1 || pendingFull?.id === metadata.requestId)
+      && !gizmo.drag && document.activeElement?.tagName !== "INPUT"
       && document.activeElement?.tagName !== "TEXTAREA") refreshInspector();
 }
 
 function applyGpuFrame(metadata, playing = false) {
+  if (metadata.pending) canvas.dataset.pending = "true";
+  else delete canvas.dataset.pending;
   canvas.dataset.frame = metadata.t;
   canvas.dataset.scale = metadata.scale;
   canvas.dataset.revision = metadata.revision;
   canvas.dataset.serverMs = metadata.renderMs;
-  const info = `${metadata.width} × ${metadata.height}  ·  ${playing ? "实时 GPU 播放" : `实时 GPU · ${metadata.renderMs} ms`}`;
+  const info = `${metadata.width} × ${metadata.height}  ·  ${playing ? "实时 GPU 播放" :
+    metadata.pending ? "正在加载画面…" : `实时 GPU · ${metadata.renderMs} ms`}`;
   if ($("preview-info").textContent !== info) $("preview-info").textContent = info;
   if (playing) { setTime(metadata.t); return; }
   if (review.active) { review.position(metadata.t); return; }
@@ -349,7 +356,8 @@ function renderFull() {
   const scale = activeQuality() !== "sharp" && qEdge !== null ? .5 : 1;
   const maxEdge = scale === 1 ? viewportEdge() : qEdge;
   if (showSettled(maxEdge, scale, true)) return;
-  latest = socket.send({ cmd: "seek", t: time, scale, maxEdge, revision: project.revision });
+  latest = socket.send({ cmd: "seek", t: time, scale, maxEdge, revision: project.revision,
+    lossless: activeQuality() === "sharp" });
   pendingFull = { id: latest, key: `${project.revision}:${time}:${maxEdge}:${scale}` };
 }
 
@@ -723,14 +731,13 @@ function inlineEdit(id) {
 
 function hydrate(data, message) {
   clearSettled();
-  if (data.revision !== project?.revision) {
+  if (ram.setProject(data)) {
     stopPrecache();
     if (ram.session || gpu.session) stop();
     cachedRanges = [];
     timeline.setCachedFrames([]);
   }
   project = data;
-  composer.connect(data.projectId);
   $("story-mode").disabled = false;
   for (const id of ["motion-mode","cut-mode"]) {
     $(id).disabled = false;
@@ -776,9 +783,9 @@ function hydrate(data, message) {
     comparisonTime = resume.comparisonTime ?? null;
   }
   // Start decoders and the grading monitor at the restored playhead, not at frame zero.
+  gpu.setProject(isGpu() ? project : null, time, activeQuality());
   desk?.load(data, time);
-  gpu.setProject(isGpu() ? project : null, time);
-  gpu.setQuality(activeQuality());
+  composer.connect(data.projectId);
   ready = true;
   if (selected && !selectedLayer()) selected = null;
   if (selectedAudio !== null && !selectedClip().clip) selectedAudio = null;
@@ -812,13 +819,13 @@ function hydrate(data, message) {
   renderFull();
   clearTimeout(audioPrefetchTimer);
   audioPrefetchTimer = setTimeout(() => {
-    if (project) void ram.prefetchAudio(project);
+    if (project) prefetchAudio(cutting ? audition(project) : project, time);
   }, 150);
 }
 
 async function load(message = "已保存") {
   if (ram.session || gpu.session) stop();
-  try { hydrate(await api("project"), message); }
+  try { hydrate(await requestProject(), message); }
   catch (error) { status(error.message, true); }
 }
 
@@ -879,8 +886,7 @@ previewEngine.addEventListener("change", () => {
   if (ram.session || gpu.session) stop();
   if (isGpu()) {
     if (project) {
-      gpu.setProject(project);
-      gpu.setQuality(activeQuality());
+      gpu.setProject(project, time, activeQuality());
       gpu.seek(time);
     }
   } else {
@@ -925,7 +931,8 @@ const review = reviewMode({
   clipNeighbors,
   api, timecode, frameAt, totalFrames, editorState, prepareNavigation,
   project: () => project, time: () => time, playing: () => !!(ram.session || gpu.session),
-  displayed: () => canvas.dataset.revision === String(project.revision) ? Number(canvas.dataset.frame) : NaN,
+  displayed: () => !canvas.dataset.pending && canvas.dataset.revision === String(project.revision)
+    ? Number(canvas.dataset.frame) : NaN,
   pause: () => { if (ram.session || gpu.session) stop(); },
   seek, load,
   resize: () => {
@@ -938,10 +945,19 @@ const review = reviewMode({
   },
 });
 
+conversationPicker(() => project?.projectId, async confirmed => {
+  await composer.connect(project.projectId, true, confirmed);
+  if (review.active) await review.refresh();
+});
+
 $("export-link").onclick = async () => {
   if (!ready) return;
   await prepareNavigation();
-  if (!project.externalError) location.assign(workspaceURL("/export"));
+  if (!project.externalError) {
+    const url = new URL(workspaceURL("/export"), location.href);
+    if (selected) url.searchParams.set("rangeLayer", selected);
+    location.assign(url);
+  }
 };
 
 function workspaceURL(path) {
@@ -1031,187 +1047,20 @@ resizeGrip.onkeydown = event => {
   sizeTimeline(resizeGrip.parentElement.offsetHeight + (event.key === "ArrowUp" ? 24 : -24));
 };
 
-const versionsDialog = $("versions-dialog"), versionForm = $("version-form");
-function versionError(message) {
-  $("version-error").textContent = message;
-  $("version-error").hidden = !message;
-}
-const manager = $("versions");
-let versionRequest = 0;
-$("versions-link").onclick = () => {
-  if (!ready || manager.open) return;
-  if (ram.session || gpu.session) stop();
-  $("version-count").textContent = "";
-  $("version-list").textContent = "正在读取版本…";
-  manager.showModal();
-  void loadVersions();
-};
-$("manager-close").onclick = () => manager.close();
-manager.onclick = event => {
-  if (event.target !== manager) return;
-  const box = manager.getBoundingClientRect();
-  if (event.clientX < box.left || event.clientX > box.right ||
-      event.clientY < box.top || event.clientY > box.bottom) manager.close();
-};
-function revealVersion() {
-  const list = $("version-list"), current = list.querySelector("[aria-current]");
-  if (!current || !list.clientHeight) return;
-  const offset = current.getBoundingClientRect().top - list.getBoundingClientRect().top;
-  if (offset < 0 || offset + current.offsetHeight > list.clientHeight) list.scrollTop += offset - 6;
-}
-async function openVersion(id, replace = false) {
-  if (id === project.projectId) { manager.close(); return; }
-  await prepareNavigation();
-  versionsDialog.close();
-  manager.close();
-  const view = timeline.audioOnly ? "view-audio" : timeline.cut ? "view-cut" : "view-layers";
-  const url = "/?" + new URLSearchParams({ project: id, t: comparisonTime ?? time, view, zoom: timeline.zoom,
-    ...(cutting ? {mode: "cut"} : {}) });
-  navigating = true;
-  if (replace) location.replace(url);
-  else location.assign(url);
-}
-async function removeVersion(item) {
-  await prepareNavigation();
-  const current = item.id === project.projectId;
-  const prompt = "删除版本「" + item.name + "」？" + (current ? "删除后将切回主版本。" : "") +
-    "可以从版本列表底部的「已删除」恢复。素材、导出文件和其他版本都会保留。";
-  confirmDelete(prompt, async () => {
-    const result = await api("versions/delete", { versionId: item.id });
-    if (current) await openVersion(result.nextProjectId, true);
-    else await loadVersions();
-  }, loadVersions);
-}
-
-function versionLabel(item) {
-  const label = document.createElement("span");
-  label.className = "version-label";
-  label.append(item.name);
-  const stamp = versionTime(item);
-  if (stamp) {
-    const time = document.createElement("time");
-    time.dateTime = new Date(item.mtime * 1000).toISOString();
-    time.title = "最后更新 · 本地时间";
-    time.textContent = stamp;
-    label.append(time);
+bindVersions({
+  getProject: () => ready ? project : null,
+  pause: () => { if (ram.session || gpu.session) stop(); },
+  settle: () => chain, prepareNavigation, api, status,
+  seek,
+  navigate(id, replace, at) {
+    const view = timeline.audioOnly ? "view-audio" : timeline.cut ? "view-cut" : "view-layers";
+    const url = "/?" + new URLSearchParams({ project: id, t: at ?? comparisonTime ?? time, view, zoom: timeline.zoom,
+      ...(cutting ? {mode: "cut"} : {}) });
+    navigating = true;
+    if (replace) location.replace(url);
+    else location.assign(url);
   }
-  return label;
-}
-
-function versionRow(item) {
-  const row = document.createElement("div");
-  row.className = "version-row";
-  const open = document.createElement("button");
-  open.className = "version-open";
-  open.type = "button";
-  open.title = item.name + " · " + item.taskId;
-  const tags = [];
-  if (item.id === project.projectId) {
-    row.setAttribute("aria-current", "true");
-    tags.push("当前版本");
-  }
-  if (item.archived) tags.push("已归档");
-  open.append(versionLabel(item));
-  if (tags.length) {
-    const note = document.createElement("small");
-    note.textContent = tags.join(" · ");
-    open.append(note);
-  }
-  open.onclick = () => openVersion(item.id);
-  row.append(open);
-  if (item.canDelete) {
-    const remove = document.createElement("button");
-    remove.className = "quiet version-delete";
-    remove.type = "button";
-    remove.title = "删除版本";
-    remove.setAttribute("aria-label", "删除版本 " + item.name);
-    remove.innerHTML = '<svg viewBox="0 0 20 20" width="15" height="15" aria-hidden="true"><path d="M3 5h14M8 5V3h4v2m-7 0 1 12h8l1-12M8 8l.4 6m3.6-6-.4 6" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-    remove.onclick = () => removeVersion(item);
-    row.append(remove);
-  }
-  return row;
-}
-function deletedVersions(items, expanded) {
-  const details = document.createElement("details");
-  details.open = expanded;
-  const summary = document.createElement("summary");
-  summary.textContent = "已删除（" + items.length + "）";
-  details.append(summary);
-  for (const item of items) {
-    const row = document.createElement("div"), label = document.createElement("span");
-    row.className = "version-row";
-    label.className = "version-removed";
-    label.append(versionLabel(item));
-    const restore = document.createElement("button");
-    restore.type = "button";
-    restore.className = "quiet version-restore";
-    restore.textContent = "恢复";
-    restore.dataset.icon = "reset";
-    restore.setAttribute("aria-label", "恢复版本 " + item.name);
-    restore.onclick = async () => {
-      restore.disabled = true;
-      try {
-        await api("versions/restore", { versionId: item.id });
-        await loadVersions();
-        status("已恢复版本「" + item.name + "」");
-      } catch (error) {
-        restore.disabled = false;
-        status(error.message, true);
-      }
-    };
-    row.append(label, restore);
-    details.append(row);
-  }
-  return details;
-}
-async function loadVersions() {
-  if (!manager.open) return;
-  const request = ++versionRequest;
-  const list = $("version-list");
-  try {
-    await chain;
-    if (!manager.open || request !== versionRequest) return;
-    const data = await api("versions");
-    if (!manager.open || request !== versionRequest) return;
-    $("version-count").textContent = data.versions.length;
-    const expanded = !!list.querySelector("details[open]");
-    list.replaceChildren(...data.versions.map(versionRow));
-    if (data.deleted?.length) list.append(deletedVersions(data.deleted, expanded));
-    revealVersion();
-  } catch (error) {
-    if (manager.open && request === versionRequest) list.textContent = error.message;
-  }
-}
-$("versions-close").onclick = () => versionsDialog.close();
-$("version-create").onclick = async () => {
-  await prepareNavigation();
-  if (!manager.open || versionsDialog.open || project.externalError) return;
-  versionError("");
-  versionForm.reset();
-  versionsDialog.showModal();
-  $("version-name").focus();
-};
-document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && manager.open) void loadVersions();
 });
-versionForm.onsubmit = async event => {
-  event.preventDefault();
-  const button = versionForm.querySelector("button");
-  if (button.disabled) return;
-  button.disabled = $("versions-close").disabled = true;
-  versionsDialog.oncancel = event => event.preventDefault();
-  versionError("");
-  try {
-    const name = $("version-name").value.trim();
-    const result = await api("versions", { revision: project.revision, name });
-    await openVersion(result.id);
-  } catch (error) {
-    versionError(error.message);
-  } finally {
-    button.disabled = $("versions-close").disabled = false;
-    versionsDialog.oncancel = null;
-  }
-};
 import { connectAgent } from "./agent.js";
 let pointerDown = false;
 addEventListener("pointerdown", () => pointerDown = true, true);
@@ -1238,7 +1087,7 @@ connectAgent(() => {
   switch (op) {
     case "verify": break;
     case "seek":
-      if (value < 0 || value >= Math.ceil(duration*fps)) throw Error("frame outside timeline");
+      if (value < 0 || value >= frameCount(duration, fps)) throw Error("frame outside timeline");
       timeline.callbacks.seek(value/fps,true);
       break;
     case "panel":

@@ -8,11 +8,13 @@ import subprocess
 import sys
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
+from motionforge.ae.package import publish_legacy, stage_assets
 from motionforge.ae.spec2ae import Compiler
-from motionforge.io import atomic_json, atomic_text
+from motionforge.io import atomic_json, atomic_text, replace_file
 from motionforge.versions import delivery_for
 from motionforge.schema import load_project
 
@@ -87,20 +89,41 @@ def delivery_directory(spec: Path):
 
 
 def build_project(spec: Path, *, inspect=False, compile_only=False, support_files=None, progress=None,
-                  project_override=None, check_cancel=None, before_publish=None, output_dir=None):
+                  project_override=None, check_cancel=None, before_publish=None, output_dir=None,
+                  exclusive=False):
     ensure_ae_supported()
     spec = spec.resolve(strict=True)
     output = output_dir or delivery_directory(spec)
     project = project_override or load_project(spec)
-    compiler = Compiler(project, spec.parent, output)
     if compile_only:
-        compiler.compile(progress=(lambda n, total: progress("packaging", n, total)) if progress else None)
+        with ExitStack() as stack:
+            work = output
+            if exclusive:
+                output.parent.mkdir(parents=True, exist_ok=True)
+                work = Path(stack.enter_context(TemporaryDirectory(prefix=".studio-ae-", dir=output.parent)))
+            compiler = Compiler(project, spec.parent, work)
+            compiler.compile(progress=(lambda n, total: progress("packaging", n, total)) if progress else None)
+            if exclusive:
+                if before_publish:
+                    before_publish()
+                # The native compiler is Windows-only. Directory rename is
+                # atomic on this volume and refuses a late name collision.
+                work.rename(output)
         return {"manifest": str(output / "manifest.json"), "stage": "compiled"}
     afterfx, aerender = resolve_ae(support_files)
-    with engine_lock():
+    with engine_lock(), ExitStack() as stack:
+        work = output
+        if exclusive:
+            output.parent.mkdir(parents=True, exist_ok=True)
+            if output.exists() or output.is_symlink():
+                raise FileExistsError(f"导出目录已存在：{output.name}")
+            work = Path(stack.enter_context(TemporaryDirectory(prefix=".studio-ae-", dir=output.parent)))
+        compiler = Compiler(project, spec.parent, work)
         if progress:
             progress("packaging")
         compiler.compile(progress=(lambda n, total: progress("packaging", n, total)) if progress else None)
+        if exclusive:
+            stack.enter_context(stage_assets(work, output, progress, exclusive=True))
         if progress:
             progress("building")
         indices = None
@@ -108,17 +131,21 @@ def build_project(spec: Path, *, inspect=False, compile_only=False, support_file
             from motionforge.ae.verify_ae import sample_points
 
             indices = sample_points(project)
-        result, queue = execute(output, afterfx, indices, progress=progress, check_cancel=check_cancel,
-                                defer_publish=before_publish is not None)
-        staged = Path(result["aep"]) if before_publish else None
+        result, queue = execute(work, afterfx, indices, progress=progress, check_cancel=check_cancel,
+                                defer_publish=exclusive or before_publish is not None, media=output)
+        staged = Path(result["aep"]) if exclusive or before_publish else None
         try:
             if inspect:
                 inspect_build(spec, project, result, queue, aerender, indices, progress)
             if staged is not None:
-                before_publish()
-                path = output / "project.aep"
-                os.replace(staged, path)
-                result["aep"] = str(path)
+                if before_publish:
+                    before_publish()
+                if exclusive:
+                    publish_legacy(work, output, staged, result)
+                else:
+                    path = output / "project.aep"
+                    replace_file(staged, path)
+                    result["aep"] = str(path)
                 staged = None
             return result
         finally:
@@ -150,9 +177,10 @@ def inspect_build(spec, project, result, queue, aerender, indices, progress):
     result["verification"]["report"] = str(report)
 
 
-def execute(output, afterfx, indices, *, progress=None, check_cancel=None, defer_publish=False):
+def execute(output, afterfx, indices, *, progress=None, check_cancel=None, defer_publish=False, media=None):
+    media = media or output
     token = uuid.uuid4().hex[:12]
-    temporary = output / (f".build-{token}.aep")
+    temporary = media / (f".build-{token}.aep")
     project = output / "project.aep"
     status = output / "ae_status.txt"
     wrapper = output / "run_build.jsx"
@@ -160,14 +188,28 @@ def execute(output, afterfx, indices, *, progress=None, check_cancel=None, defer
     queue = frames / "queue.aep"
     if indices:
         frames.mkdir(parents=True)
-    config = {"out": output.as_posix(), "aep": temporary.as_posix(), "intoOpen": False, "srgb": True,
+    config = {"out": output.as_posix(), "media": media.as_posix(),
+              "aep": temporary.as_posix(), "intoOpen": False, "srgb": True,
               "frames": frames.as_posix() if indices else None,
               "verificationAep": queue.as_posix() if indices else None, "indices": indices}
     status.unlink(missing_ok=True)
-    atomic_text(wrapper, "$.global.MOTIONFORGE = " + json.dumps(config) + ";\n" +
-                "$.evalFile(new File(" + json.dumps(BUILDER.as_posix()) + "));\n" +
-                "app.beginSuppressDialogs();\n" +
-                "if (app.project) app.project.close(CloseOptions.DO_NOT_SAVE_CHANGES);\napp.quit();\n")
+    atomic_text(wrapper, """(function () {
+  if (app.project && (app.project.file || app.project.numItems || app.project.dirty)) {
+    var status = new File(%s);
+    status.encoding = "UTF-8";
+    if (status.open("w")) {
+      status.write("[guard] FAILED: After Effects already has an open project.");
+      status.close();
+    }
+    return;
+  }
+  $.global.MOTIONFORGE = %s;
+  $.evalFile(new File(%s));
+  app.beginSuppressDialogs();
+  if (app.project) app.project.close(CloseOptions.DO_NOT_SAVE_CHANGES);
+  app.quit();
+})();
+""" % (json.dumps(status.as_posix()), json.dumps(config), json.dumps(BUILDER.as_posix())))
     start = time.perf_counter()
     process = None
     keep_staged = False
@@ -175,8 +217,12 @@ def execute(output, afterfx, indices, *, progress=None, check_cancel=None, defer
     try:
         if check_cancel:
             check_cancel()
-        process = subprocess.Popen([str(afterfx), "-r", str(wrapper)], stdout=subprocess.DEVNULL,
-                                   stderr=subprocess.DEVNULL, encoding="utf-8")
+        # Compiling images can take minutes. Recheck immediately before
+        # launch and run the wrapper in its own instance.
+        ensure_ae_idle()
+        process = subprocess.Popen([str(afterfx), "-m", "-r", str(wrapper)], stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, encoding="utf-8",
+                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         while time.perf_counter() - start < 240:
             if check_cancel:
                 check_cancel()
@@ -229,7 +275,7 @@ def execute(output, afterfx, indices, *, progress=None, check_cancel=None, defer
         if defer_publish:
             project = temporary
         else:
-            os.replace(temporary, project)
+            replace_file(temporary, project)
         built = round(time.perf_counter() - start, 3)
         result = {"aep": str(project), "manifest": str(output / "manifest.json"), "buildSeconds": built,
                   "audit": str(output / "native_audit.txt"), "log": str(output / "ae_build_log.txt")}
@@ -255,16 +301,24 @@ def aerender_frames(aerender, aep, frames, expected, *, progress=None):
     def completed():
         return sum(1 for path in frames.iterdir() if path.suffix.casefold() in {".tif", ".tiff"} and path.stat().st_size)
 
-    with log.open("w", encoding="utf-8") as transcript, subprocess.Popen(
-        [str(aerender), "-project", str(aep)], stdout=transcript, stderr=subprocess.STDOUT, encoding="utf-8"
+    # AE's child processes can outlive aerender and inherit its file handles.
+    # Drain the pipe first and write the log ourselves, so temporary files
+    # never remain locked after a successful project publication on Windows.
+    with subprocess.Popen(
+        [str(aerender), "-project", str(aep)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ) as process:
         try:
-            while process.poll() is None:
+            while True:
                 if time.perf_counter() - start >= 300:
                     raise TimeoutError(f"AE 对帧渲染超时。详见 {log}")
-                if progress:
-                    progress(completed(), expected)
-                time.sleep(.25)
+                try:
+                    output, _ = process.communicate(timeout=.25)
+                    log.write_bytes(output)
+                    break
+                except subprocess.TimeoutExpired:
+                    if progress:
+                        progress(completed(), expected)
         finally:
             if process.poll() is None:
                 process.kill()

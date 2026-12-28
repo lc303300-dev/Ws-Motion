@@ -4,14 +4,19 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>MotionForge Studio Lite</title>
-  <link rel="stylesheet" href="/static/style.css?v=24">
-  <link rel="stylesheet" href="/static/edit.css?v=13">
-  <link rel="stylesheet" href="/static/review.css?v=24">
-  <link rel="stylesheet" href="/static/cut.css?v=27">
-  <link rel="stylesheet" href="/static/looks.css?v=3">
-  <link rel="stylesheet" href="/static/navigation.css?v=5">
-  <link rel="stylesheet" href="/static/actions.css?v=1">
-  <script type="module" src="/static/js/navigation.js?v=5"></script>
+  <script type="module" async src="/static/js/initial-project.js"></script>
+  <link rel="modulepreload" href="/static/js/ws.js">
+  <link rel="modulepreload" href="/static/js/app.js">
+  <link rel="modulepreload" href="/static/js/gpu_player.js">
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/conversation.css">
+  <link rel="stylesheet" href="/static/edit.css">
+  <link rel="stylesheet" href="/static/review.css">
+  <link rel="stylesheet" href="/static/cut.css">
+  <link rel="stylesheet" href="/static/looks.css">
+  <link rel="stylesheet" href="/static/navigation.css">
+  <link rel="stylesheet" href="/static/actions.css">
+  <script type="module" src="/static/js/navigation.js"></script>
 </head>
 <body>
   <header class="toolbar">
@@ -40,6 +45,7 @@
       </button>
     </div>
     <div class="workspace-actions">
+    <button data-agent-connect type="button" disabled aria-haspopup="dialog">连接 Agent</button>
     <button id="versions-link" type="button" aria-controls="versions" aria-haspopup="dialog" disabled data-icon="versions" title="版本">
       <span class="version-caption">版本</span><span id="current-version"></span>
     </button>
@@ -54,6 +60,7 @@
     <button id="review-back" data-icon="back">返回</button>
     <strong>审阅</strong>
     <span id="review-title"></span>
+    <button data-agent-connect type="button" disabled aria-haspopup="dialog">连接 Agent</button>
     <button id="review-paste" title="预览并勾选微信消息，确认后加入本轮" disabled data-icon="paste">粘贴微信</button>
     <button id="review-send" disabled title="交给独立的只读 Codex 整理清单，结果回到本页" data-icon="send">发送给 Agent</button>
     <button id="review-copy" disabled title="备用复制" aria-label="备用复制" data-icon="copy" data-icon-only>复制</button>
@@ -123,7 +130,7 @@
             <option value="eighth">1/8 · 极速</option>
             <option value="quarter">1/4 · 流畅</option>
             <option value="half">1/2 · 均衡</option>
-            <option value="sharp">清晰 · ≤1440 px</option>
+            <option value="sharp" title="Skia 精校停帧从原片无损取图，播放最长边 1440 px">清晰 · 播放 ≤1440 px</option>
           </select>
         </div>
       </div>
@@ -400,10 +407,26 @@
         <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
       </button>
     </header>
+    <div id="version-tools" hidden>
+      <input type="search" id="version-filter" placeholder="搜索版本、日期或项目编号" aria-label="搜索版本" autocomplete="off" aria-controls="version-list">
+      <select id="version-sort" aria-label="版本排序">
+        <option value="default">默认顺序</option>
+        <option value="recent">最近更新</option>
+      </select>
+    </div>
     <nav id="version-list" aria-label="版本列表"></nav>
     <footer>
       <button id="version-create" type="button" aria-haspopup="dialog" disabled data-icon="versions">另存为新版本</button>
     </footer>
+  </dialog>
+  <dialog id="version-changes" class="confirm-dialog" aria-labelledby="changes-title">
+    <header>
+      <h2 id="changes-title">版本对比</h2>
+      <button type="button" class="quiet" id="changes-close" autofocus>返回列表</button>
+    </header>
+    <p class="minor" id="changes-summary" role="status"></p>
+    <section id="changes-rows" aria-label="时间线变化"></section>
+    <p class="minor" id="changes-note">按工程记录对比。点击时间可定位到对应版本，素材文件内容不参与比较。</p>
   </dialog>
   <dialog id="versions-dialog" class="confirm-dialog" aria-labelledby="versions-title">
     <header>
@@ -465,6 +488,6 @@
     <form method="dialog" class="confirm-actions"><button data-icon="close" data-icon-only aria-label="关闭" title="关闭">关闭</button></form>
   </dialog>
   <dialog id="chat-photo" aria-label="查看原图"><button data-icon="close" data-icon-only aria-label="关闭" title="关闭">关闭</button><img alt="反馈原图"></dialog>
-  <script type="module" src="/static/js/app.js?v=115"></script>
+  <script type="module" src="/static/js/app.js"></script>
 </body>
 </html>

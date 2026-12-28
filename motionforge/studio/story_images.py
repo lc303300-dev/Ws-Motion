@@ -71,8 +71,8 @@ def submit(store,tasks,key,body,bridge,batches=None):
             store._check(body.revision)
             if store.digest()!=body.fingerprint:
                 raise Conflict("版本已变化")
-            if body.send and ((not body.destination and not body.parallel) or
-                              body.destination!=review_thread.tag(review_thread.bound_thread(tasks,key))):
+            if body.send and not body.parallel and (
+                    not body.destination or body.destination!=review_thread.tag(review_thread.bound_thread(tasks,key))):
                 raise HTTPException(409,"请先核对目标对话。")
             if body.send:
                 review.review_path(store.path,tasks,key)
@@ -90,6 +90,8 @@ def submit(store,tasks,key,body,bridge,batches=None):
                 sources = {ident:shot_input(updated,store.path.parent,ident)[0] for ident in ids}
             answer=dict(requestId=body.requestId,taskIds=ids,dryRun=body.dryRun,queued=False)
             if body.dryRun:
+                if body.parallel and not codex_images.authorization():
+                    answer.update(imageBatchEnabled=False, warning=codex_images.DISABLED)
                 return answer
             if not ops:
                 raise Conflict("批次已登记")
@@ -119,6 +121,9 @@ def submit(store,tasks,key,body,bridge,batches=None):
     if body.parallel:
         batches.start(store,path,key,item,exe)
         return {**answer,"receipt":item.id,"queued":True,"route":"codex"}
-    result=review_rounds.deliver(path,key,item,tasks,bridge)
-    return dict(answer,receipt=result.id,queued=result.state!="failed",
-                warning=result.reply if result.state=="failed" else "")
+    # The batch itself is already recorded. Retain its IDs even if delivery
+    # failed, including the distinction between rejection and a lost receipt.
+    result = review_rounds.deliver(path, key, item, tasks, bridge)
+    return dict(answer, receipt=result.id, queued=result.state != "failed",
+                deliveryUncertain=result.deliveryUncertain,
+                warning=result.reply if result.state in {"failed", "queued"} else "")

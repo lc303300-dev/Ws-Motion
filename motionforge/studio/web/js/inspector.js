@@ -1,5 +1,5 @@
 const defaults = { x: 0, y: 0, rotation: 0, skew: 0, opacity: 100, anchor: [0, 0], scale: [100, 100] };
-import { valueAt as trackValue } from "./timeline_eval.js?v=2";
+import { valueAt as trackValue } from "./timeline_eval.js";
 export { trackValue };
 
 export function transformAt(layer, t) {
@@ -121,6 +121,16 @@ export function inspector(dom, layer, t, warnings, callbacks, audio) {
     input.value = fill.slice(0, 7);
     input.onchange = () => callbacks.numeric("fill", layer.fill, input.value + fill.slice(7));
     field.append("颜色", input);
+    grid.append(field);
+  }
+  if (layer.type !== "null") {
+    const field = document.createElement("label"), input = document.createElement("input");
+    field.className = "alpha-layer wide";
+    input.type = "checkbox";
+    input.checked = !!layer.excludeFromAlpha;
+    input.onchange = () => callbacks.field("excludeFromAlpha", input.checked);
+    field.title = "只影响透明 MOV 和 WebM，普通预览和 MP4 保留此层";
+    field.append(input, "透明导出时隐藏此层");
     grid.append(field);
   }
   const warning = warnings.find(item => item.layerId === layer.id && item.composition === "main");
