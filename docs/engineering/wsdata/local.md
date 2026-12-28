@@ -1,6 +1,6 @@
-# WsData 单版本本地归档
+# WsData 单版本归档与后台上传
 
-归档一个明确指定的 Studio 版本，生成离线分析用的 ZIP 容器，扩展名为 `.wsdata`。默认生成完整时间线无声代理，包含未脱敏的生成提示词、逐帧专业意见及结构化参数。归纳和共享前另做脱敏。仅显式执行 upload 会联网。没有全库采集或启动任务。
+归档一个明确指定的 Studio 版本，生成扩展名为 `.wsdata` 的 ZIP 包。**create 默认把校验通过的包在后台上传到 macmini-ts 的 ~/WsData/inbox。** 完整包包含未脱敏的生成提示词、逐帧专业意见、结构化参数、原片采样和完整时间线无声代理。仅对已纳入共享范围的版本使用默认命令。需要先做脱敏、留在本机或准备连通测试时使用 `--local-only`。
 
 ## 操作
 
@@ -11,6 +11,8 @@ $py = ".venv\Scripts\python.exe"
 & $py -m motionforge workspace projects --fields id,versions --limit 20
 & $py -m motionforge wsdata plan "<版本ID>"
 & $py -m motionforge wsdata create "<版本ID>"
+& $py -m motionforge wsdata status
+& $py -m motionforge wsdata create "<仅本地版本ID>" --local-only
 & $py -m motionforge wsdata verify "<create 返回的 package 路径>"
 & $py -m motionforge wsdata video "<create 返回的 package 路径>"
 & $py -m motionforge wsdata compare "<同作品旧包>" "<同作品新包>"
@@ -29,9 +31,19 @@ create 一次完成提取、渲染、打包、逐帧回读与发布。video 可�
 - verify 不需要打开原工程，在当前工作区内检查包成员、字节数、SHA-256、结构关系和代理的实际帧数、像素格式、画布与相对呈现时间序列。验证失败退出码为 1。摘要用于发现损坏，不提供来源鉴别。
 - 命令只回显计数和状态，不展示原文。unredacted 为真表示完整本地包。videoSource 区分 timeline 与 delivery。包标识区分工程、原文、归档模式、渲染依赖的文件版本或指定视频内容、代理档位。审阅更新可触发新包，内层 snapshot 仍代表工程状态。
 
-## 单包上传到 Mac mini
+## 后台上传到 Mac mini
 
-仅用于管理端手动传送一个已明确纳入归档范围的本地包。使用本机 OpenSSH 的 macmini-ts 连接和既有主机密钥。Mac 端使用已有的 SFTP 服务，无需 Codex、额外端口、收件进程或任务台账户。不要将管理端的 SSH 私钥分发给员工端。
+create 新建或复用本地包后即返回，无需等网络传输。结构包和指定交付视频的包同样默认上传。每次 Studio 服务启动时，后台检查 `outputs/wsdata/` 直属的正式归档包，即使旧包从未入队，也会核对并补传。只处理文件名符合 `pkg_<32位小写十六进制编号>.wsdata` 的普通文件，上传前校验包内容、编号及摘要。已有远端同名包会先回读比对。打开、保存、导出工程不会自动打包。
+
+`--local-only` 将包单独保存在 `outputs/wsdata/local/`，启动检查跳过所有子目录。此选项不会撤销此前已发布到上级目录的归档。旧版放在上级目录的包也在检查范围内。plan、verify、video、compare 和 status 均不联网。
+
+- `upload.state` 为 `queued` 表示已在本机排队。通过 `wsdata status` 读取本机记录，只有 `verified` 表示远端曾回读通过。同一编号及摘要已核验时复用回执。如需重新检查远端文件，使用下方单包命令。
+- 队列与回执在 `.motionforge/wsdata/`。断网时标为 `retry`，间隔 15 秒、60 秒各重试一次。后台进程启动失败或重试耗尽时保留记录。下次启动 Studio 或提交新的上传任务时继续处理。启动时也会复查失败包，只有与原摘要相符的文件才会重新入队。
+- `failed` 表示需要处理，例如包缺失、内容变化、同编号冲突或队列不可写。核对后可再次执行 create。离线和上传失败不影响已发布的本地包。归档返回的 `ok` 表示本地归档成功，上传结果另看回执。
+
+使用本机 OpenSSH 的 macmini-ts 连接和既有主机密钥。Mac 端使用已有的 SFTP 服务，无需 Codex、额外端口、收件进程或任务台账户。不要将管理端的 SSH 私钥分发给员工端。
+
+## 手动复核与连通测试
 
 ~~~powershell
 $py = ".venv\Scripts\python.exe"
@@ -84,4 +96,4 @@ v3 实片回归使用同一份 80 秒、24 fps 工程。53 条原文，11 个主
 .venv\Scripts\python.exe -B -m unittest discover -s tests -p test_workspace_agent.py
 ~~~
 
-单元测试使用本仓库临时夹具，覆盖命名版本、回收目录、关键帧、三维、变速、变帧率、无效媒体、冲突、损坏、重复执行和路径限制。没有部署任何任务执行器或传输服务。
+单元测试使用本仓库临时夹具，覆盖命名版本、回收目录、关键帧、三维、变速、变帧率、无效媒体、冲突、损坏、重复执行和路径限制。后台传输测试模拟 SFTP，覆盖入队、仅本地、断网恢复、回执复用和排队后文件被替换等情况。

@@ -4,7 +4,6 @@ import hashlib
 import json
 import os
 import time
-from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
@@ -13,7 +12,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from motionforge.core.timebase import frame_count
-from motionforge.io import atomic_json
+from motionforge.io import atomic_json, writer_lock
 from motionforge.studio.review_images import attachment, save_images, save_media, media_path
 from motionforge.versions import regression_fixture_id, split_key, version_key, version_name
 
@@ -99,21 +98,6 @@ def review_path(spec: Path, tasks: Path, key: str):
     if path.resolve() != path and path.resolve() != path:
         raise HTTPException(403, "审阅文件不能使用链接路径。")
     return path
-
-
-@contextmanager
-def writer_lock(path, *, wait=True):
-    # Studio instances on different ports may edit the same version.
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.with_suffix(".lock").open("a+b") as handle:
-        handle.seek(0)
-        if os.name == "nt":
-            import msvcrt
-            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK if wait else msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(handle, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
-        yield  # closing the file releases the lock
 
 
 def read_sheet(path, key):

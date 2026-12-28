@@ -51,6 +51,47 @@ class ArchiveCases(unittest.TestCase):
         self.assertEqual(archive.process("one",root=self.root,structure_only=True)["action"],"plan")
         self.assertFalse((self.root/"outputs").exists())
 
+    def test_cli_enqueues_only_verified_creates(self):
+        from argparse import ArgumentParser
+        from functools import partial
+        from motionforge.io import file_digest
+        from motionforge.wsdata import add_command, outbox
+        parser = ArgumentParser()
+        add_command(parser.add_subparsers())
+        report = self.enterContext(patch("motionforge.__main__.report"))
+        self.enterContext(patch.object(archive, "process", partial(archive.process, root=self.root)))
+        self.enterContext(patch.object(outbox, "enqueue", partial(outbox.enqueue, root=self.root)))
+        start = self.enterContext(patch.object(outbox, "start"))
+
+        def invoke(*args):
+            parsed = parser.parse_args(["wsdata", *args])
+            self.assertEqual(parsed.handler(parsed), 0)
+            return report.call_args.args[0]
+
+        invoke("plan", "one", "--structure-only")
+        local = invoke("create", "one", "--structure-only", "--local-only")
+        self.assertEqual(local["upload"]["state"], "local_only")
+        invoke("verify", local["package"])
+        outbox.discover(self.root)
+        start.assert_not_called()
+        self.assertFalse(outbox.status(self.root)["uploads"])
+        original = self.create()
+        self.assertNotEqual(original["package"], local["package"])
+        reused = invoke("create", "one", "--structure-only")
+        self.assertEqual(reused["action"], "reused")
+        self.assertEqual(reused["upload"]["state"], "queued")
+        self.assertEqual(reused["sha256"], file_digest(Path(original["package"])))
+        start.assert_called_once()
+        self.doc["meta"]["duration"] = 3
+        self.save()
+        new = invoke("create", "one", "--structure-only")
+        self.assertEqual(new["action"], "created")
+        self.assertEqual(new["upload"]["state"], "queued")
+        Path(new["package"]).write_bytes(b"broken")
+        with self.assertRaises(ValueError):
+            invoke("create", "one", "--structure-only")
+        self.assertEqual(start.call_count, 2)
+
     def test_single_project_and_privacy(self):
         before = self.spec.read_bytes()
         pkg = self.create()

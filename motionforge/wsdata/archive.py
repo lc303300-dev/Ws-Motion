@@ -200,7 +200,7 @@ def video_copy(path, *, root=ROOT):
 
 
 def process(key, movie=None, edge=960, *, create=False, root=ROOT, structure_only=False,
-            outcome="unknown", evidence_id=None):
+            outcome="unknown", evidence_id=None, local_only=False):
     from . import evidence
     decision = evidence.decision(outcome, evidence_id)
     tasks = root/"tasks"
@@ -226,6 +226,9 @@ def process(key, movie=None, edge=960, *, create=False, root=ROOT, structure_onl
             before.extend(file_version(local(p,tasks).stat()) for p in deps)
             source = token("inputs",before[1:])
     folder = root/"outputs"/"wsdata"
+    if local_only:
+        # Publish outside the startup scan, even if Studio starts during creation.
+        folder = folder/"local"
     if folder.resolve() != folder:
         raise ValueError("归档目录不能为链接")
     package_id = token("pkg", FORMAT, EXTRACTOR, family, key, digest, source, edge if src else 0)
@@ -244,11 +247,15 @@ def process(key, movie=None, edge=960, *, create=False, root=ROOT, structure_onl
             raise ValueError("取证素材已变化，请重新归档")
 
     def reused():
+        version = file_version(local(target, root).stat())
         checked = verify(target, root=root, expected_id=package_id)
         if checked["snapshot"] != token("s", token("v", key), digest):
             raise ValueError("已有包与目标工程不一致")
+        checksum = file_digest(target)
+        if file_version(local(target, root).stat()) != version:
+            raise ValueError("已有包在复核时发生变化")
         unchanged()
-        return dict(checked, action="reused")
+        return dict(checked, action="reused", sha256=checksum)
 
     if not create:
         snap, _ = project_snapshot(spec,key,tasks,family,digest)
@@ -291,6 +298,7 @@ def process(key, movie=None, edge=960, *, create=False, root=ROOT, structure_onl
             research = evidence.build(snap,pro,detail,sources,decision)
         write(pending, snap, detail, proxy, media, package_id, pro, mode,research)
         checked = verify(pending,root=root,expected_id=package_id)
+        checksum = file_digest(pending)
         unchanged()
         if src and file_digest(src) != source:
             raise ValueError("源视频在处理中发生变化")
@@ -298,4 +306,4 @@ def process(key, movie=None, edge=960, *, create=False, root=ROOT, structure_onl
             publish_new(pending,target)
         except FileExistsError:
             return reused()
-        return dict(checked, package=str(target), action="created")
+        return dict(checked, package=str(target), action="created", sha256=checksum)

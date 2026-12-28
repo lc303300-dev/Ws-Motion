@@ -783,6 +783,9 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None, 
         # Codex connects on the first conversation or queue operation.
         watcher = asyncio.create_task(watch_project())
         proxy_task = asyncio.create_task(prepare_proxies())
+        if tasks == TASKS:
+            from motionforge.wsdata.outbox import resume
+            asyncio.get_running_loop().run_in_executor(None, resume)
         try:
             yield
         finally:

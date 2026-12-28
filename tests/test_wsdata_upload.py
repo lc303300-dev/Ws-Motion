@@ -4,7 +4,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from motionforge.wsdata import upload
+from motionforge.io import file_digest, writer_lock
+from motionforge.wsdata import outbox, upload
 
 
 class Transfers(unittest.TestCase):
@@ -19,6 +20,7 @@ class Transfers(unittest.TestCase):
         self.ident = "pkg_" + "1"*32
         self.name = self.ident + ".wsdata"
         self.remote = {}
+        self.directory = "WsData/checks"
         self.writes = 0
         self.network = patch.object(upload, "batch", side_effect=self.fake)
         self.transport = self.network.start()
@@ -30,7 +32,7 @@ class Transfers(unittest.TestCase):
 
     def fake(self, folder, host, directory, *commands):
         self.assertEqual(host,"macmini-ts")
-        self.assertEqual(directory,"WsData/checks")
+        self.assertEqual(directory, self.directory)
         for command in commands:
             op, name, *rest = command.split()
             if op in ("-get", "get"):
@@ -52,6 +54,149 @@ class Transfers(unittest.TestCase):
 
     def send(self):
         return upload.upload(self.package,host="macmini-ts",root=self.root,check=True)
+
+    def prepare_order(self):
+        self.directory = "WsData/inbox"
+        target = self.root / "outputs" / "wsdata" / self.name
+        target.parent.mkdir(parents=True)
+        self.package.rename(target)
+        self.package = target
+        self.order = dict(packageId=self.ident, sha256=file_digest(target))
+        self.worker = self.enterContext(patch.object(outbox, "start"))
+        self.sleep = self.enterContext(patch.object(outbox.time, "sleep"))
+
+    def enqueue(self):
+        return outbox.enqueue(self.order, root=self.root)
+
+    def test_default_delivery_receipt_and_deduplication(self):
+        self.prepare_order()
+        outbox.drain(self.root)
+        self.assertFalse(self.remote)  # Only Studio startup discovers old packages.
+        self.assertEqual(self.enqueue()["state"], "queued")
+        self.worker.assert_called_once()
+        self.transport.assert_not_called()
+        outbox.drain(self.root)
+        receipt, = outbox.status(self.root)["uploads"]
+        self.assertEqual(receipt["state"], "verified")
+        self.assertTrue(receipt["readback"])
+        self.assertEqual(receipt["sha256"], self.order["sha256"])
+        self.assertEqual(self.remote, {self.name: self.package.read_bytes()})
+        self.assertEqual(self.enqueue()["state"], "verified")
+        self.worker.assert_called_once()
+        outbox.drain(self.root)
+        self.assertEqual(self.writes, 1)
+
+    def test_startup_discovers_old_packages_and_skips_verified(self):
+        self.prepare_order()
+        folder = self.package.parent
+        (folder / "unrelated.wsdata").write_bytes(b"unrelated")
+        (folder / "local").mkdir()
+        (folder / "local" / ("pkg_" + "2"*32 + ".wsdata")).write_bytes(b"private")
+        with patch.object(outbox, "ROOT", self.root):
+            outbox.resume()
+            self.worker.assert_called_once()
+            self.transport.assert_not_called()
+            self.assertEqual(len(outbox.status(self.root)["uploads"]), 1)
+            outbox.drain(self.root)
+            self.assertEqual(self.remote, {self.name: self.package.read_bytes()})
+            self.transport.reset_mock()
+            with patch.object(outbox, "file_digest", side_effect=AssertionError("reread")):
+                outbox.resume()
+            self.worker.assert_called_once()
+            self.transport.assert_not_called()
+
+    def test_startup_recovers_existing_remote_without_uploading_again(self):
+        self.prepare_order()
+        self.remote[self.name] = self.package.read_bytes()
+        outbox.discover(self.root)
+        outbox.drain(self.root)
+        receipt, = outbox.status(self.root)["uploads"]
+        self.assertEqual((receipt["state"], receipt["action"]), ("verified", "reused"))
+        self.assertEqual(self.writes, 0)
+
+    def test_failed_order_recovered_only_after_original_restored(self):
+        self.prepare_order()
+        outbox.discover(self.root)
+        original = self.package.read_bytes()
+        self.package.unlink()
+        outbox.drain(self.root)
+        self.package.write_bytes(b"replacement")
+        outbox.discover(self.root)
+        outbox.drain(self.root)
+        self.transport.assert_not_called()
+        self.package.write_bytes(original)
+        outbox.discover(self.root)
+        outbox.drain(self.root)
+        self.assertEqual(self.writes, 1)
+
+    def test_startup_rejects_archive_id_mismatch_before_network(self):
+        self.prepare_order()
+        self.valid.return_value["packageId"] = "pkg_" + "2"*32
+        outbox.discover(self.root)
+        outbox.drain(self.root)
+        self.transport.assert_not_called()
+        self.assertEqual(outbox.status(self.root)["uploads"][0]["state"], "failed")
+
+    def test_offline_retries_then_resume(self):
+        self.prepare_order()
+        self.worker.side_effect = OSError("cannot spawn")
+        self.assertEqual(self.enqueue()["reason"], "worker_unavailable")
+        self.transport.side_effect = RuntimeError("offline")
+        outbox.drain(self.root)
+        self.assertEqual(self.transport.call_count, 3)
+        self.assertEqual(outbox.status(self.root)["uploads"][0]["state"], "retry")
+        self.worker.side_effect = None
+        with patch.object(outbox, "ROOT", self.root):
+            outbox.resume()
+            self.assertEqual(self.worker.call_count, 2)
+            self.transport.side_effect = self.fake
+            outbox.drain(self.root)
+            outbox.resume()
+            self.assertEqual(self.worker.call_count, 2)
+        self.assertEqual(self.writes, 1)
+
+    def test_busy_and_replaced_archive(self):
+        self.prepare_order()
+        self.enqueue()
+        path, _ = next(outbox.jobs(self.root))
+        with writer_lock(path):
+            outbox.drain(self.root)
+            self.assertEqual(self.enqueue()["state"], "queued")
+        self.package.write_bytes(b"replacement")
+        outbox.drain(self.root)
+        self.assertEqual(outbox.status(self.root)["uploads"][0]["state"], "failed")
+        self.transport.assert_not_called()
+
+    def test_queued_conflict_is_terminal(self):
+        self.prepare_order()
+        self.remote[self.name] = b"other"
+        self.enqueue()
+        outbox.drain(self.root)
+        self.assertEqual(outbox.status(self.root)["uploads"][0]["state"], "failed")
+        self.assertEqual(self.remote[self.name], b"other")
+        self.assertEqual(self.writes, 0)
+        self.sleep.assert_not_called()
+
+    def test_bad_final_readback_never_marks_verified(self):
+        self.prepare_order()
+        self.enqueue()
+
+        def corrupt(folder, host, remote, *commands):
+            self.fake(folder, host, remote, *commands)
+            if commands[0].startswith("ln "):
+                (folder / "published").write_bytes(b"truncated")
+
+        self.transport.side_effect = corrupt
+        outbox.drain(self.root)
+        failed, = outbox.status(self.root)["uploads"]
+        self.assertEqual(failed["state"], "failed")
+        self.assertNotIn("readback", failed)
+        self.transport.side_effect = self.fake
+        self.enqueue()
+        outbox.drain(self.root)
+        receipt, = outbox.status(self.root)["uploads"]
+        self.assertEqual((receipt["state"], receipt["action"]), ("verified", "reused"))
+        self.assertEqual(self.writes, 1)
 
     def test_publish_and_reuse(self):
         self.assertEqual(self.send()["action"], "uploaded")
