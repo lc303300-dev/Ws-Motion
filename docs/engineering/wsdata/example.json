@@ -1,0 +1,37 @@
+{
+  "schema_version": "1.0", "extractor": "fixture_v1", "scope": "simulation",
+  "work": "w_a", "variant": "v_a", "snapshot": "s_b", "parent": "s_a",
+  "observed_by": "fixture", "fps": [24, 1], "canvas": [1920, 1080], "frame_count": 96,
+  "assets": [
+    {"id": "a_ref", "kind": "image"},
+    {"id": "a_raw", "kind": "video", "time_base": [1, 24], "duration_ticks": 192},
+    {"id": "a_fx", "kind": "video", "source": "a_raw", "operation": "neural",
+     "time_base": [1, 24], "duration_ticks": 192}
+  ],
+  "shots": [
+    {"id": "q_a", "origin": "explicit", "set_complete": null,
+     "takes": [
+       {"id": "t_one", "origin": "explicit", "state": "ready", "asset": "a_raw", "references": ["a_ref"]},
+       {"id": "t_two", "origin": "explicit", "state": "failed"}
+     ], "selected": "t_one"}
+  ],
+  "placements": [
+    {"id": "p_a", "shot": "q_a", "asset": "a_fx", "frames": [0, 96], "enabled": true,
+     "mapping": "linear", "anchors": [[0, 24], [96, 96]]}
+  ],
+  "outputs": [{"id": "o_a", "link": "verified", "state": "exported"}],
+  "samples": [
+    {"id": "m_a", "target": "o_a", "role": "proxy", "size": [960, 540], "audio": "withheld"},
+    {"id": "m_b", "target": "a_raw", "role": "handles", "size": [1152, 648],
+     "layout": [3, 3], "ticks": [12, 23, 24, 36, 60, 84, 95, 96, 108]}
+  ],
+  "facts": [
+    {"target": "p_a", "domain": "cut", "key": "speed", "origin": "derived",
+     "method": "source_delta_v1", "value": 0.75, "unit": "ratio"},
+    {"target": "q_a", "domain": "intent", "key": "role", "origin": "declared",
+     "method": "fixture_v1", "value": "reveal", "unit": "category"},
+    {"target": "o_a", "domain": "outcome", "key": "client_pass", "origin": "observed",
+     "method": "fixture_v1", "value": null, "unit": "bool", "reason": "unknown"}
+  ],
+  "gaps": {"audio": "not_retained", "cost": "unknown"}
+}

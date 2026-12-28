@@ -1,0 +1,47 @@
+"""Single-version WsData archives. Only the explicit upload command uses SFTP."""
+
+
+def add_command(commands):
+    cmd = commands.add_parser("wsdata", help="Local archive for one selected Studio version")
+    actions = cmd.add_subparsers(dest="action", required=True)
+    for verb in ("plan", "create"):
+        sub = actions.add_parser(verb, help="Inspect one version" if verb == "plan" else "Publish a verified local package")
+        sub.add_argument("project", help="Exact Studio project or version ID")
+        mode = sub.add_mutually_exclusive_group()
+        mode.add_argument("--movie", help="Use this delivery MP4 instead of rendering the full timeline")
+        mode.add_argument("--structure-only", action="store_true", help="Omit raw project text and video")
+        sub.description = "Default: include unredacted project prompts, timed feedback and a silent timeline proxy locally."
+        sub.add_argument("--edge", type=int, choices=[640, 960], default=960, help="Silent proxy long edge")
+        sub.add_argument("--outcome", choices=["unknown","internal_pass","approved","rejected","published"],default="unknown")
+        sub.add_argument("--evidence-id", help="Reference to an existing acceptance record for this version")
+    actions.add_parser("verify", help="Recheck one local package and its media").add_argument("package")
+    actions.add_parser("video", help="Verify and copy the silent proxy beside the package").add_argument("package")
+    compare = actions.add_parser("compare", help="Compare stable placements and proxy samples of two packages")
+    compare.add_argument("before")
+    compare.add_argument("after")
+    send = actions.add_parser("upload", help="Send one named archive over SSH/SFTP to the Mac mini")
+    send.add_argument("package", help="One .wsdata file in the workspace. Full archives contain unredacted text and images.")
+    send.add_argument("--to", required=True, choices=["macmini-ts"], help="Configured operator SSH alias")
+    send.add_argument("--check", action="store_true", help="Use the separate checks folder instead of the production inbox")
+    cmd.set_defaults(handler=run)
+
+
+def run(args):
+    from pathlib import Path
+    from motionforge.__main__ import report
+    from .archive import process, verify, video_copy
+    if args.action == "upload":
+        from .upload import upload
+        result = upload(Path(args.package), host=args.to, check=args.check)
+    elif args.action == "compare":
+        from .compare import compare
+        result = compare(args.before,args.after)
+    elif args.action == "verify":
+        result = verify(Path(args.package))
+    elif args.action == "video":
+        result = video_copy(Path(args.package))
+    else:
+        result = process(args.project, args.movie, args.edge, create=args.action == "create",
+                         structure_only=args.structure_only, outcome=args.outcome, evidence_id=args.evidence_id)
+    report(result)
+    return 0

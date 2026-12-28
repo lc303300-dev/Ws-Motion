@@ -1,0 +1,749 @@
+{
+  "$defs": {
+    "Asset": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[a-z][a-z0-9_]{0,47}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "image",
+            "video",
+            "audio"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z][a-z0-9_]{0,47}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source"
+        },
+        "operation": {
+          "anyOf": [
+            {
+              "enum": [
+                "neural",
+                "crop",
+                "retime",
+                "color",
+                "render",
+                "other"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Operation"
+        },
+        "time_base": {
+          "anyOf": [
+            {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Time Base"
+        },
+        "duration_ticks": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Duration Ticks"
+        }
+      },
+      "required": [
+        "id",
+        "kind"
+      ],
+      "title": "Asset",
+      "type": "object"
+    },
+    "Fact": {
+      "additionalProperties": false,
+      "properties": {
+        "target": {
+          "pattern": "^[a-z][a-z0-9_]{0,47}$",
+          "title": "Target",
+          "type": "string"
+        },
+        "domain": {
+          "enum": [
+            "intent",
+            "story",
+            "generation",
+            "selection",
+            "cut",
+            "motion",
+            "spatial",
+            "color",
+            "audio",
+            "visual",
+            "change",
+            "cost",
+            "quality",
+            "outcome"
+          ],
+          "title": "Domain",
+          "type": "string"
+        },
+        "key": {
+          "pattern": "^[a-z][a-z0-9_]{0,47}$",
+          "title": "Key",
+          "type": "string"
+        },
+        "origin": {
+          "enum": [
+            "declared",
+            "observed",
+            "derived",
+            "estimated",
+            "inferred"
+          ],
+          "title": "Origin",
+          "type": "string"
+        },
+        "method": {
+          "pattern": "^[a-z][a-z0-9_]{0,47}$",
+          "title": "Method",
+          "type": "string"
+        },
+        "unit": {
+          "pattern": "^[a-z][a-z0-9_]{0,47}$",
+          "title": "Unit",
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "items": {
+                "type": "number"
+              },
+              "type": "array"
+            },
+            {
+              "pattern": "^[a-z][a-z0-9_]{0,47}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Value"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "enum": [
+                "unknown",
+                "missing_source",
+                "not_applicable",
+                "not_retained",
+                "extraction_failed"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        },
+        "evidence": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z][a-z0-9_]{0,47}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Evidence"
+        }
+      },
+      "required": [
+        "target",
+        "domain",
+        "key",
+        "origin",
+        "method",
+        "unit",
+        "value"
+      ],
+      "title": "Fact",
+      "type": "object"
+    },
+    "Output": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[a-z][a-z0-9_]{0,47}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "link": {
+          "enum": [
+            "verified",
+            "same_version_only",
+            "unknown"
+          ],
+          "title": "Link",
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "exported",
+            "submitted",
+            "internal_pass",
+            "approved",
+            "rejected",
+            "published",
+            "unknown"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "evidence": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z][a-z0-9_]{0,47}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Evidence"
+        }
+      },
+      "required": [
+        "id",
+        "link",
+        "state"
+      ],
+      "title": "Output",
+      "type": "object"
+    },
+    "Placement": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[a-z][a-z0-9_]{0,47}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "shot": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z][a-z0-9_]{0,47}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Shot"
+        },
+        "asset": {
+          "pattern": "^[a-z][a-z0-9_]{0,47}$",
+          "title": "Asset",
+          "type": "string"
+        },
+        "frames": {
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            }
+          ],
+          "title": "Frames",
+          "type": "array"
+        },
+        "enabled": {
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "mapping": {
+          "enum": [
+            "linear",
+            "curve",
+            "loop",
+            "freeze",
+            "still",
+            "unknown"
+          ],
+          "title": "Mapping",
+          "type": "string"
+        },
+        "anchors": {
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "minimum": 0,
+                "type": "integer"
+              }
+            ],
+            "type": "array"
+          },
+          "title": "Anchors",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "shot",
+        "asset",
+        "frames",
+        "enabled",
+        "mapping"
+      ],
+      "title": "Placement",
+      "type": "object"
+    },
+    "Sample": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[a-z][a-z0-9_]{0,47}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "target": {
+          "pattern": "^[a-z][a-z0-9_]{0,47}$",
+          "title": "Target",
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "proxy",
+            "overview",
+            "source",
+            "handles",
+            "cut",
+            "pair",
+            "motion",
+            "reference"
+          ],
+          "title": "Role",
+          "type": "string"
+        },
+        "size": {
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            }
+          ],
+          "title": "Size",
+          "type": "array"
+        },
+        "layout": {
+          "anyOf": [
+            {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Layout"
+        },
+        "ticks": {
+          "items": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "title": "Ticks",
+          "type": "array"
+        },
+        "audio": {
+          "default": "unknown",
+          "enum": [
+            "absent",
+            "withheld",
+            "present",
+            "unknown"
+          ],
+          "title": "Audio",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "target",
+        "role",
+        "size"
+      ],
+      "title": "Sample",
+      "type": "object"
+    },
+    "Shot": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[a-z][a-z0-9_]{0,47}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "origin": {
+          "enum": [
+            "explicit",
+            "timeline",
+            "unknown"
+          ],
+          "title": "Origin",
+          "type": "string"
+        },
+        "set_complete": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Set Complete"
+        },
+        "takes": {
+          "items": {
+            "$ref": "#/$defs/Take"
+          },
+          "title": "Takes",
+          "type": "array"
+        },
+        "selected": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z][a-z0-9_]{0,47}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Selected"
+        }
+      },
+      "required": [
+        "id",
+        "origin",
+        "set_complete",
+        "takes",
+        "selected"
+      ],
+      "title": "Shot",
+      "type": "object"
+    },
+    "Take": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[a-z][a-z0-9_]{0,47}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "origin": {
+          "enum": [
+            "explicit",
+            "timeline",
+            "unknown"
+          ],
+          "title": "Origin",
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "ready",
+            "failed",
+            "pending",
+            "generating"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "asset": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z][a-z0-9_]{0,47}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Asset"
+        },
+        "references": {
+          "items": {
+            "pattern": "^[a-z][a-z0-9_]{0,47}$",
+            "type": "string"
+          },
+          "title": "References",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "origin",
+        "state"
+      ],
+      "title": "Take",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "extractor": {
+      "pattern": "^[a-z][a-z0-9_]{0,47}$",
+      "title": "Extractor",
+      "type": "string"
+    },
+    "scope": {
+      "enum": [
+        "simulation",
+        "internal_statistics"
+      ],
+      "title": "Scope",
+      "type": "string"
+    },
+    "work": {
+      "pattern": "^[a-z][a-z0-9_]{0,47}$",
+      "title": "Work",
+      "type": "string"
+    },
+    "variant": {
+      "pattern": "^[a-z][a-z0-9_]{0,47}$",
+      "title": "Variant",
+      "type": "string"
+    },
+    "snapshot": {
+      "pattern": "^[a-z][a-z0-9_]{0,47}$",
+      "title": "Snapshot",
+      "type": "string"
+    },
+    "parent": {
+      "anyOf": [
+        {
+          "pattern": "^[a-z][a-z0-9_]{0,47}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Parent"
+    },
+    "observed_by": {
+      "enum": [
+        "inventory",
+        "export",
+        "review",
+        "delivery",
+        "fixture"
+      ],
+      "title": "Observed By",
+      "type": "string"
+    },
+    "fps": {
+      "maxItems": 2,
+      "minItems": 2,
+      "prefixItems": [
+        {
+          "exclusiveMinimum": 0,
+          "type": "integer"
+        },
+        {
+          "exclusiveMinimum": 0,
+          "type": "integer"
+        }
+      ],
+      "title": "Fps",
+      "type": "array"
+    },
+    "canvas": {
+      "maxItems": 2,
+      "minItems": 2,
+      "prefixItems": [
+        {
+          "exclusiveMinimum": 0,
+          "type": "integer"
+        },
+        {
+          "exclusiveMinimum": 0,
+          "type": "integer"
+        }
+      ],
+      "title": "Canvas",
+      "type": "array"
+    },
+    "frame_count": {
+      "minimum": 0,
+      "title": "Frame Count",
+      "type": "integer"
+    },
+    "assets": {
+      "items": {
+        "$ref": "#/$defs/Asset"
+      },
+      "title": "Assets",
+      "type": "array"
+    },
+    "shots": {
+      "items": {
+        "$ref": "#/$defs/Shot"
+      },
+      "title": "Shots",
+      "type": "array"
+    },
+    "placements": {
+      "items": {
+        "$ref": "#/$defs/Placement"
+      },
+      "title": "Placements",
+      "type": "array"
+    },
+    "outputs": {
+      "items": {
+        "$ref": "#/$defs/Output"
+      },
+      "title": "Outputs",
+      "type": "array"
+    },
+    "samples": {
+      "items": {
+        "$ref": "#/$defs/Sample"
+      },
+      "title": "Samples",
+      "type": "array"
+    },
+    "facts": {
+      "items": {
+        "$ref": "#/$defs/Fact"
+      },
+      "title": "Facts",
+      "type": "array"
+    },
+    "gaps": {
+      "patternProperties": {
+        "^[a-z][a-z0-9_]{0,47}$": {
+          "enum": [
+            "unknown",
+            "missing_source",
+            "not_applicable",
+            "not_retained",
+            "extraction_failed"
+          ],
+          "type": "string"
+        }
+      },
+      "title": "Gaps",
+      "type": "object"
+    }
+  },
+  "required": [
+    "schema_version",
+    "extractor",
+    "scope",
+    "work",
+    "variant",
+    "snapshot",
+    "parent",
+    "observed_by",
+    "fps",
+    "canvas",
+    "frame_count",
+    "assets",
+    "shots",
+    "placements",
+    "outputs",
+    "samples",
+    "facts",
+    "gaps"
+  ],
+  "title": "Snapshot",
+  "type": "object"
+}

@@ -1423,6 +1423,8 @@ def parser():
     commands = app.add_subparsers(dest="command", required=True)
     from motionforge.workspace import add_command as add_workspace
     add_workspace(commands)
+    from motionforge.wsdata import add_command as add_wsdata
+    add_wsdata(commands)
     from motionforge.review_cli import add_command as add_review
     add_review(commands)
     quick = commands.add_parser("quick", help="Local Studio shortcuts without an Agent")
@@ -1862,7 +1864,7 @@ def main(argv=None):
     # These commands already have explicit paging or a protocol/text contract.
     direct = {"review", "workspace", "cut", "spec", "edit", "handoff", "quick", "studio",
               "dreamina", "dreamina-guides", "dreamina-prompt", "inspire", "shot-plan",
-              "pack", "unpack", "relink"}
+              "pack", "unpack", "relink", "wsdata"}
     raw = args.raw or os.environ.get("MOTIONFORGE_RAW") == "1" or args.command in direct
     token = COMMAND.set(None if raw else args.command)
     try:
