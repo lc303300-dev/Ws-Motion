@@ -160,6 +160,7 @@ class LocalAppsTest(unittest.TestCase):
     @patch("plugins.wsmj.controller.subprocess.run")
     @patch("pathlib.Path.is_file", return_value=True)
     def test_mj_status_is_offline_and_private(self, exists, run):
+        self.enterContext(patch("plugins.wsmj.controller.authorized", return_value=True))
         for code, output, expected in [
             (1, "running=False desktop=0 ready=False", "已就绪"),
             (0, "running=True visible=0 ready=True", "已连接"),
@@ -182,6 +183,7 @@ class LocalAppsTest(unittest.TestCase):
     @patch("pathlib.Path.is_file", return_value=True)
     @patch("plugins.wsmj.controller.subprocess.run")
     def test_mj_start_rechecks_endpoint(self, run, exists):
+        self.enterContext(patch("plugins.wsmj.controller.authorized", return_value=True))
         run.side_effect = [
             subprocess.CompletedProcess([], 0),
             subprocess.CompletedProcess([], 0, "running=True ready=True"),
@@ -200,6 +202,8 @@ class LocalAppsTest(unittest.TestCase):
     @patch("plugins.wsmj.controller.configure")
     @patch("pathlib.Path.is_file", return_value=False)
     def test_disabled_mj_never_installs_or_starts(self, exists, configure, run):
+        self.enterContext(patch("plugins.wsmj.controller.HOME", self.apps / "mj"))
+        self.assertEqual(mj_status(start=True)[0], "未启用")
         for start in (False, True):
             self.assertIn(check_app("wsmj", start=start)["status"], ("未启用", "不支持"))
         configure.assert_not_called()

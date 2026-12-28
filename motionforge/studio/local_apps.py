@@ -163,10 +163,16 @@ def codex_status():
 
 def permission(name):
     try:
-        info = (APP_DIR / name).lstat()
+        marker = APP_DIR.parent / "wsmj/enabled" if name == "wsmj" else APP_DIR / name
+        info = marker.lstat()
     except OSError:
         return ""
     return file_version(info) if regular_file(info) else ""
+
+
+def app_permissions():
+    """Read user switches only, never locate or launch an application."""
+    return {name: bool(permission(name)) for name in APP_ACTIONS}
 
 
 def _off(name):
@@ -234,4 +240,4 @@ def check_app(name, *, start=False, action="status"):
         status, detail = "检测超时", "请稍后重新检测。"
     except (OSError, ValueError, KeyError, AttributeError):
         status, detail = "检测失败", "请检查本机程序和接入工具是否正常。"
-    return {"status": status, "detail": detail, "enabled": (APP_DIR / name).is_file()}
+    return {"status": status, "detail": detail, "enabled": bool(permission(name))}

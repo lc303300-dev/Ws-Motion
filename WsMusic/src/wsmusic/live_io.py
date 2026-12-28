@@ -143,7 +143,8 @@ def record(client, target, info, rate):
 
 
 def run(client, target, args):
-    if not (RUNS.parent.parent / ".motionforge/apps/ableton").is_file():
+    from .host import enabled
+    if not enabled():
         raise ValueError("Enable Ableton in Studio settings")
     dest = args.out.resolve()
     if dest.exists() or not dest.is_relative_to(RUNS.resolve()):

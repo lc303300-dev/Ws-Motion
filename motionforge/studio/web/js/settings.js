@@ -507,8 +507,12 @@ async function checkApp(name, action = "") {
     detail.textContent = "请确认 Studio 服务已启动并重试。";
   }
   label.dataset.error = String(label.dataset.ok !== "true" && label.textContent !== "未启用");
-  if (download) download.hidden = label.dataset.ok === "true";
+  if (download) download.hidden = label.dataset.ok === "true" || toggle.ariaChecked !== "true";
   row.ariaBusy = "false";
+  if (action || toggle.disabled) void refreshSwitches();
+  if (action) {
+    try { localStorage.setItem("motion.app-switch", String(Date.now())); } catch {}
+  }
 }
 
 const appPanel = $("apps-heading").closest("section");
@@ -517,6 +521,7 @@ async function checkApps() {
   $("check-apps").disabled = true;
   try {
     await Promise.all(appRows.map(row => checkApp(row.id)));
+    await refreshSwitches();
   } finally {
     $("check-apps").disabled = false;
   }
@@ -530,7 +535,46 @@ for (const row of appRows) {
     button.addEventListener("click", () => checkApp(row.id, button.id.split("-")[0]));
   }
 }
-checkApps();
+let switchRead = 0;
+async function refreshSwitches() {
+  const ticket = ++switchRead;
+  try {
+    const response = await fetch("/api/settings/apps", {cache:"no-store"});
+    if (response.status === 404 && appRows.some(row => !row.querySelector(".app-switch").disabled)) return;
+    if (!response.ok) throw Error();
+    const flags = await response.json();
+    if (ticket !== switchRead) return;
+    for (const row of appRows) {
+      if (row.ariaBusy === "true" || typeof flags[row.id] !== "boolean") continue;
+      const toggle = row.querySelector(".app-switch");
+      const enabled = flags[row.id];
+      if (!toggle.disabled && toggle.ariaChecked === String(enabled)) continue;
+      toggle.ariaChecked = String(enabled);
+      toggle.disabled = false;
+      const status = row.querySelector("b");
+      status.textContent = enabled ? "已开启" : "未启用";
+      status.dataset.ok = String(enabled);
+      status.dataset.error = "false";
+      row.querySelector("span").textContent = enabled ? "按需调用，点「重新检测」检查连接。" : "已禁止新调用。";
+      for (const control of row.querySelectorAll("button[id], .app-download")) {
+        control.hidden = !enabled || !control.id.startsWith("start-");
+      }
+    }
+  } catch {
+    if (ticket !== switchRead) return;
+    for (const row of appRows) {
+      if (row.ariaBusy === "true") continue;
+      row.querySelector("b").textContent = "授权状态未知";
+      row.querySelector("span").textContent = "请重新检测，旧版服务需更新。";
+      row.querySelector(".app-switch").disabled = true;
+      for (const control of row.querySelectorAll("button[id]")) control.hidden = true;
+    }
+  }
+}
+addEventListener("focus", refreshSwitches);
+addEventListener("storage", event => { if (event.key === "motion.app-switch") void refreshSwitches(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) void refreshSwitches(); });
+void refreshSwitches();
 load().then(() => {
   const row = state.pool.find(item => item.kind === "dreamina");
   if (location.hash === "#dreamina" && row?.installed && row.enabled) openAccounts(row);

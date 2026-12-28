@@ -38,10 +38,22 @@ class ShotPlanTests(unittest.TestCase):
     def test_routes(self):
         for need, route in (("material", "dreamina"), ("change", "dreamina"), ("space", "dreamina"),
                             ("performance", "dreamina"), ("graphics", "motion"), ("edit", "motion"),
-                            ("geometry", "blender")):
+                            ("geometry", "three")):
             shot = dict(self.shot, needs=[need])
             self.assertEqual(review_shot(shot)["route"], route)
             self.assertEqual(review_shot(dict(shot, covered=True))["route"], "reuse")
+
+    def test_native_geometry_first_even_with_blender_and_no_disabled_override(self):
+        from unittest.mock import patch
+        shot = dict(self.shot, needs=["geometry", "graphics"], proposed="three")
+        for permission in ("", "granted"):
+            with patch("motionforge.studio.local_apps.permission", return_value=permission):
+                native = review_shot(shot)
+                self.assertEqual(native["route"], "three")
+                self.assertNotIn("review", native)
+                old = review_shot(dict(shot, proposed="blender", override="已有 .blend"))
+                self.assertEqual("review" in old, not permission)
+                self.assertEqual("override" in old, bool(permission))
 
     def test_plan(self):
         with tempfile.TemporaryDirectory() as tmp:

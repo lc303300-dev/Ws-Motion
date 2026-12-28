@@ -780,7 +780,7 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None, 
     async def lifespan(_):
         nonlocal bridge
         bridge = codex_queue.CodexQueue(studio_port=port)
-        warmup = asyncio.create_task(asyncio.to_thread(bridge.warm))
+        # Codex connects on the first conversation or queue operation.
         watcher = asyncio.create_task(watch_project())
         proxy_task = asyncio.create_task(prepare_proxies())
         try:
@@ -794,7 +794,6 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None, 
                 item.close_bake()
             from . import cut_live
             cut_live.close()
-            await asyncio.gather(warmup, return_exceptions=True)
             await asyncio.to_thread(bridge.close)
             bridge = None
             metadata_cache.close()
@@ -1033,6 +1032,11 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None, 
     @app.get("/api/settings")
     def read_api_settings():
         return api_settings.read(studio=True)
+
+    @app.get("/api/settings/apps")
+    def app_switches():
+        from motionforge.studio.local_apps import app_permissions
+        return app_permissions()
 
     @app.post("/api/settings/apps/{name}/{action}")
     def control_local_app(name: str, action: str, request: Request):

@@ -281,7 +281,7 @@ function render(c,stamp=signature(c)){
   if(c.mode==="notes"){c.redrawMentions?.();updateComposer(c);}
   if(c.mode==="prompt"){
     const d=s.direction;
-    const routes={motion:"动效与剪辑",dreamina:"即梦",blender:"三维",reuse:"复用已有画面"};
+    const routes={motion:"动效与剪辑",dreamina:"即梦",three:"内置三维",blender:"Blender",reuse:"复用已有画面"};
     referenceUI.prompt(c,[[s.episode,s.scene].filter(Boolean).join(" · "),s.summary,s.characters.join("、"),
       d&&"画面目标　"+d.goal,d?.borrow&&"借用　"+d.borrow,d?.exclude&&"不带入　"+d.exclude,
       d?.protect&&"保留　"+d.protect,d&&"已有依据　"+d.evidence,

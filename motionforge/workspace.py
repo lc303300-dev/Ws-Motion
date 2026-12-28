@@ -8,7 +8,7 @@ from .io import read_spec
 from .versions import Library, delivery_for, split_key, task_projects
 
 GLOBAL = ("commands", "guides", "projects", "settings", "neural", "search", "report")
-PROJECT = ("overview", "deliveries", "blender", "music", "backgrounds", "motion", "three", "audio", "fonts", "assets", "color", "grade",
+PROJECT = ("overview", "deliveries", "motion", "three", "music", "backgrounds", "blender", "audio", "fonts", "assets", "color", "grade",
            "review", "versions", "references", "bin", "exports", "timeline", "story", "drama", "ad")
 LIVE = {"gradeJob":"grade/job", "exportJob":"export/latest", "sessions":"agent/sessions"}
 AREAS = ("areas", *GLOBAL, *PROJECT, *LIVE)
@@ -121,10 +121,9 @@ def global_data(area, query, job):
                      archived=all(m.startswith("_archive/") for m in members))
                 for k,members in catalog.groups.items()]
     if area == "settings":
-        from .studio.local_apps import APP_DIR, NATIVE
+        from .studio.local_apps import app_permissions
         from .studio.api_settings import APISettings
-        apps = {key:(APP_DIR/key).is_file() for key in NATIVE}
-        apps["wsmj"] = (APP_DIR.parent/"wsmj"/"enabled").is_file()
+        apps = app_permissions()
         api = APISettings()
         flags = ("id","name","kind","group","categories","models","enabled","available","hasKey","account","browser")
         pool = api.read()["pool"]
@@ -203,7 +202,11 @@ def project_data(area, spec, key, tasks):
 def inspect(area="areas", project=None, path="", fields=None, limit=8, offset=0,
             since=None, query="", resultId=None, port=8765):
     if area == "areas":
-        return {"local":GLOBAL,"project":PROJECT,"live":list(LIVE),
+        from .studio.local_apps import app_permissions
+        apps = app_permissions()
+        return {"local":GLOBAL,"project":tuple(k for k in PROJECT if k != "blender" or apps["blender"]),
+                "live":list(LIVE), "apps":apps,
+                "3d":"首选内置三维工作室、Three.js render-3d、Cinema。查 guides/THREE-STUDIO。关闭的应用禁探测和调用。",
                 "help":"path: main/layers/ID or scene/objects/0. Page via offset. Repeat with since:cursor."}
     if area not in AREAS:
         raise ValueError("未知模块，请查 workspace areas")
@@ -212,11 +215,19 @@ def inspect(area="areas", project=None, path="", fields=None, limit=8, offset=0,
     try:
         if area == "guides":
             data = guide(path)
+        elif area == "settings" and (path == "apps" or path.startswith("apps/")):
+            from .studio.local_apps import app_permissions
+            data = {"apps": app_permissions()}
         elif area in GLOBAL:
             data = global_data(area, query, resultId)
             if area == "commands" and not path and not fields:
                 # Listing command names must not expand every subparser's options.
-                data = [key for key in data if not key.startswith("-")]
+                from .studio.local_apps import app_permissions
+                apps = app_permissions()
+                gated = {"blender":"blender", "live":"ableton", "mj":"wsmj"}
+                data = [key for key in data if not key.startswith("-") and
+                        (key not in gated or apps[gated[key]])]
+                data.sort(key=lambda key: key != "render-3d")
         else:
             if not project:
                 raise ValueError("请指定任务或完整版本 ID")

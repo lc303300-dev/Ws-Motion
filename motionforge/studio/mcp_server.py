@@ -172,7 +172,7 @@ TOOLS = [
 
 TOOLS.append({
     "name": "wsmotion_workspace",
-    "description": "Read any workspace area. Start with areas. Drill into JSON path, page, compare since cursor.",
+    "description": "Start with areas for app permissions. 3D: built-in Three.js render-3d or Cinema first. Never probe disabled apps. Query path, page, since.",
     "inputSchema": {"type": "object", "additionalProperties": False, "properties": {
         **{k:{"type":"string"} for k in ("area","project","path","since","query","resultId")},
         **{k:{"type":"integer"} for k in ("offset","limit","port")},

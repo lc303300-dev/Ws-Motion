@@ -93,6 +93,7 @@ class WorkspaceTests(unittest.TestCase):
             self.assertFalse(workspace.inspect("settings",path="apps")["data"]["codex"])
             (self.temp/"codex").touch()
             self.assertTrue(workspace.inspect("settings",path="apps")["data"]["codex"])
+            read.assert_called_once()
             self.assertNotIn("apiKey",data)
             self.assertFalse(data["enabled"])
             self.assertTrue(data["available"])
@@ -119,8 +120,22 @@ class WorkspaceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             output.read_result("../../private")
 
+    def test_disabled_apps_not_advertised(self):
+        with patch("motionforge.studio.local_apps.APP_DIR", self.temp/"apps"), \
+                patch("shutil.which", side_effect=AssertionError), patch("subprocess.run", side_effect=AssertionError):
+            areas = workspace.inspect("areas")
+            self.assertFalse(any(areas["apps"].values()))
+            self.assertIn("three",areas["project"])
+            self.assertNotIn("blender",areas["project"])
+            commands = workspace.inspect("commands",limit=50)["data"]
+            self.assertEqual(commands[0],"render-3d")
+            self.assertIn("cinema", commands)
+            self.assertFalse({"live","mj","blender"}.intersection(commands))
+            (self.temp/"apps").mkdir(exist_ok=True)
+            (self.temp/"apps/blender").touch()
+            self.assertIn("blender",workspace.inspect("commands",limit=50)["data"])
+
     def test_discovery_guides_and_receipts(self):
-        self.assertIn("blender",workspace.inspect("commands",limit=50)["data"])
         self.assertIn("data", workspace.inspect("guides",path="production-workflow/0"))
         with self.assertRaises(ValueError):
             workspace.inspect("guides",path="../.env")

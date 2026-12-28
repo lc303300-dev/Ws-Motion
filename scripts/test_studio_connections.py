@@ -373,6 +373,22 @@ class ConnectionBrowser(StudioBrowser):
         self.wait(lambda:self.client.submit.call_count == 1)
         self.assertEqual(self.client.submit.call_args.args[0], self.thread)
 
+    def test_settings_open_reads_flags_without_probes_and_reflects_revocation(self):
+        apps = self.root / "test-apps"
+        apps.mkdir()
+        (apps / "blender").touch()
+        self.enterContext(patch.object(local_apps, "APP_DIR", apps))
+        self.enterContext(patch("motionforge.studio.api_settings.APISettings.read",return_value=dict(pool=[])))
+        probe = self.enterContext(patch.object(local_apps, "check_app",side_effect=AssertionError))
+        self.call("Page.navigate",url=self.address+"/settings?project=demo")
+        self.wait(lambda:self.js("!!document.querySelector('#blender .app-switch:enabled')"))
+        self.assertEqual(self.js("document.querySelector('#blender .app-switch').ariaChecked"), "true")
+        (apps / "blender").unlink()
+        self.js("window.dispatchEvent(new Event('focus'))")
+        self.wait(lambda:self.js("document.querySelector('#blender .app-switch').ariaChecked==='false'"))
+        probe.assert_not_called()
+        self.client.warm.assert_not_called()
+
     def test_codex_batch_switch_preserves_draft_and_requires_separate_confirmation(self):
         apps = self.root / "test-apps"
         self.enterContext(patch.object(local_apps, "APP_DIR", apps))

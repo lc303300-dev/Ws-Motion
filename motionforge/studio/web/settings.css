@@ -35,6 +35,7 @@
 .provider-row .app-switch[aria-checked="true"] { background: #139d80; }
 .app-switch[aria-checked="true"]::before { transform: translateX(18px); }
 .app-switch:hover:not(:disabled) { filter: brightness(1.15); }
+.provider-row:not([aria-busy="true"]) .app-switch:disabled { visibility: hidden; }
 .provider-row > div:first-child { flex: 1 1 210px; overflow-wrap: anywhere; display: grid; gap: 3px; }
 .provider-result { order: 2; flex-basis: 100%; margin: 0; }
 .settings-status { margin: 10px 0; color: var(--muted); }

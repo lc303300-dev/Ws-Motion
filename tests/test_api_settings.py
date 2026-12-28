@@ -37,6 +37,8 @@ class APISettingsTests(unittest.TestCase):
             self.settings.execute({"action": "toggle", "id": DREAMINA_ID, "enabled": True})
         with self.assertRaises(SettingsError):
             self.settings.execute({"action": "test", "id": DREAMINA_ID})
+        self.settings.read()
+        cli.assert_not_called()
         self.enable(DREAMINA_ID)
         with self.assertRaisesRegex(SettingsError, "指定"):
             self.settings.dreamina_command()
@@ -212,7 +214,9 @@ class APISettingsTests(unittest.TestCase):
             reader.execute({"action": "select", "category": "image", "id": provider_id})
 
         self.enable(provider_id)
-        updated = self.settings.execute({**form, "id": provider_id, "categories": ["image"]})
+        with self.assertRaises(SettingsError):
+            self.settings.execute({**form, "id": provider_id, "categories": ["image"]})
+        updated = self.settings.execute({**form, "id": provider_id, "categories": ["image"]}, studio=True)
         self.assertTrue(next(r for r in updated["pool"] if r["id"] == provider_id)["enabled"])
         self.assertTrue(next(row for row in updated["pool"] if row["id"] == provider_id)["hasStoredKey"])
 
@@ -221,7 +225,7 @@ class APISettingsTests(unittest.TestCase):
 
     def test_discovered_dreamina_selection_recovers_when_cli_returns(self):
         with patch("motionforge.studio.api_settings.dreamina_executable", return_value="dreamina-canvas"):
-            self.assertEqual(self.settings.read()["pool"][0]["id"], DREAMINA_ID)
+            self.assertEqual(self.settings.read(studio=True)["pool"][0]["id"], DREAMINA_ID)
             self.enable(DREAMINA_ID)
             self.bind()
         with patch("motionforge.studio.api_settings.dreamina_executable", return_value=None):
@@ -230,6 +234,30 @@ class APISettingsTests(unittest.TestCase):
             self.assertTrue(offline["pool"][0]["enabled"])
         with patch("motionforge.studio.api_settings.dreamina_executable", return_value="dreamina-canvas"):
             self.assertTrue(self.settings.read()["pool"][0]["available"])
+
+    def test_decomposition_obeys_switch_provider_category_and_models(self):
+        from motionforge.importers.layer_decomp import load_api_key
+        row = dict(action="save", name="Sample", kind="atlas", categories=["image"],
+                   apiKey="example", models=["allowed"])
+        pid = self.settings.execute(row)["changedId"]
+        other = self.settings.execute({**row, "name":"Other", "kind":"http",
+                                       "baseUrl":"https://example.org", "testPath":"/models"})["changedId"]
+        self.enable(other)
+        with patch("motionforge.studio.api_settings.APISettings", return_value=self.settings), \
+                patch.dict("os.environ", {"ATLASCLOUD_API_KEY":"external"}):
+            with self.assertRaises(SettingsError):
+                load_api_key("allowed")
+            self.enable(pid)
+            self.assertEqual(load_api_key("allowed"), "example")
+            with self.assertRaises(SettingsError):
+                load_api_key("allowed", other)
+            with self.assertRaises(SettingsError):
+                load_api_key("unlisted")
+            with self.assertRaises(SettingsError):
+                self.settings.execute({**row, "id":pid, "models":[]})
+            self.enable(pid, False)
+            with self.assertRaises(SettingsError):
+                load_api_key("allowed", pid)
 
     def test_audio_credentials_follow_selected_provider(self):
         form = {"action": "save", "name": "Atlas", "kind": "atlas", "categories": ["audio"]}
@@ -284,7 +312,7 @@ class APISettingsTests(unittest.TestCase):
             "categories": ["video", "image", "audio"], "apiKey": "secret-123",
         })
         pid = saved["changedId"]
-        rows = {row["id"]: row for row in self.settings.read()["pool"]}
+        rows = {row["id"]: row for row in self.settings.read(studio=True)["pool"]}
         self.assertEqual(rows[DREAMINA_ID]["group"], "cli")
         self.assertEqual(rows[pid]["group"], "api")
         self.assertEqual(rows[pid]["models"], [])

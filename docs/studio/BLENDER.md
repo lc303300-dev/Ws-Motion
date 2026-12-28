@@ -1,5 +1,7 @@
 # Blender 原生制作
 
+普通三维优先[内置三维工作室和 Three.js](THREE-STUDIO.md)或 [Cinema](CINEMA.md)。仅在任务需要 Blender 时先查 `python -m motionforge workspace settings --path apps/blender`。关闭时禁止搜索安装路径、自检或调用。
+
 Blender 独立负责场景、动画、模拟、渲染与合成。WsMotion 按原顺序转发命令行参数，记录进程结果，按需验收视频和入轨。制作阶段无需 Studio、浏览器、MCP、Three.js 场景或 `spec.json`。**所有场景先保留材质本身的属性**（反射、粗糙度、法线、凹凸、透光等），按干湿和磨损补缺项，避免整场纯漫射质感；详见[材质保留与核验](../../knowledge/guides/blender/lookdev.md#场景材质的保留与核验)。
 
 ## 如何选用当前能力

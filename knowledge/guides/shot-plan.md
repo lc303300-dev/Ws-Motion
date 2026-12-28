@@ -32,7 +32,7 @@
 | --- | --- | --- |
 | 已有镜头确实包含目标动作，covered 为 true | reuse | 复用合格段落，Motion 控节奏、包装与声音（仅叠加 graphics/edit 时 proposed 填 reuse 或 motion 均可） |
 | performance 表演、interaction 多主体互动、material 真实物理布料/流体/光影、space 真实空间穿越或新视角、change 物理形态演化 | dreamina | 优先整镜或连续段生成；按画面需要自由选用多模态参考（m2v）、首尾帧或文生，需继承原运动时考虑视频参考或补拍 |
-| geometry 精确结构、尺寸或机械轨迹 | blender | 保留可控几何。可分离的环境运动另评即梦。建筑题材本身不等于精确建模需求 |
+| geometry 精确结构、厚卡片、真实透视、投影或机械轨迹 | three | 优先[内置三维工作室、Three.js render-3d](../../docs/studio/THREE-STUDIO.md) 或 Cinema。可分离环境运动另评即梦。仅确需 Blender 且开关已开启时才以 blender 和 override 说明原因 |
 | graphics 精确字标/版式/数据动画/2D 扫光/卡片视差/矢量路径变形，或 edit 剪辑、明确的二维重构图 | motion | 由 Motion、Cinema 或 Three.js 等可控工具完成。与即梦混用时保留原字形、版式、产品标识 |
 
 同镜有独立的精确结构和生成动作时拆成关联镜号分别评估，保持有接触关系的主体一起生成。`override` 保持轻量开放：基于用户约束、实测效果或画质取舍时，直接写明判断即可（结果会在 `overridden` 中如实保留供复看）。仅禁止以省积分、写代码省事或等待生成为由降级成效果更差的方案。

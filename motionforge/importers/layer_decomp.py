@@ -8,21 +8,19 @@
 
 子命令：
     1) 提交并拆层（默认走 127.0.0.1:7897 海外代理）：
-       python tasks/_reference/tools/layer_decomp.py decompose <image_path> <out_dir> \
+       python -m motionforge.importers.layer_decomp decompose <image_path> <out_dir> \
            [--prompt "..."] [--size auto] [--model bytedance/seedream-v5.0-pro/layer-decomposition] \
            [--target-box x,y,w,h] [--auto-upscale]
 
     2) 恢复已提交的 prediction_id（断线重连，不重复计费）：
-       python tasks/_reference/tools/layer_decomp.py resume <prediction_id> <out_dir> \
+       python -m motionforge.importers.layer_decomp resume <prediction_id> <out_dir> \
            [--orig-image <image_path>] [--target-box x,y,w,h]
 
     3) 离线原位拼接与质量核验（零 API 调用）：
-       python tasks/_reference/tools/layer_decomp.py compose <response_json> <layers_dir> <out_dir> \
+       python -m motionforge.importers.layer_decomp compose <response_json> <layers_dir> <out_dir> \
            [--orig-image <image_path>] [--target-box x,y,w,h]
 
-凭证读取优先级（禁止在仓库内硬编码 Key）：
-    --api-key > 环境变量 ATLASCLOUD_API_KEY > --key-file / 环境变量 ATLASCLOUD_KEY_FILE
-    > 工作区 .atlascloud.key > ~/Downloads/Key.txt
+联网操作仅使用 Studio 已授权的 Atlas 图片服务及允许的模型。
 """
 from __future__ import annotations
 
@@ -52,41 +50,12 @@ POLL_URL_TMPL = "https://api.atlascloud.ai/api/v1/model/prediction/{pred_id}"
 USER_AGENT = "OpenMotionWork-LayerDecomp/1.0"
 
 
-def load_api_key(cli_key: str | None = None, key_file: str | None = None) -> str:
-    if cli_key:
-        return cli_key.strip()
-    env_key = os.environ.get("ATLASCLOUD_API_KEY", "").strip()
-    if env_key:
-        return env_key
-
-    candidates: list[Path] = []
-    if key_file:
-        candidates.append(Path(key_file))
-    if os.environ.get("ATLASCLOUD_KEY_FILE"):
-        candidates.append(Path(os.environ["ATLASCLOUD_KEY_FILE"]))
-    candidates.extend([
-        Path(".atlascloud.key"),
-        Path.home() / "Downloads" / "Key.txt",
-    ])
-
-    for p in candidates:
-        if p.is_file():
-            text = p.read_text(encoding="utf-8-sig").strip()
-            for raw_line in text.splitlines():
-                line = raw_line.strip()
-                if not line or line.startswith("#"):
-                    continue
-                if "=" in line:
-                    k, v = line.split("=", 1)
-                    if "ATLAS" in k.upper() or "KEY" in k.upper():
-                        val = v.strip().strip('"').strip("'")
-                        if val:
-                            return val
-                else:
-                    return line.strip('"').strip("'")
-    raise RuntimeError(
-        "未找到 Atlas Cloud API Key。请通过 --api-key、环境变量 ATLASCLOUD_API_KEY 或 --key-file 提供。"
+def load_api_key(model: str, provider_id: str | None = None) -> str:
+    from motionforge.studio.api_settings import APISettings
+    _, secret, _ = APISettings().resolve_api(
+        "image", provider_id=provider_id, model=model, provider_kind="atlas"
     )
+    return secret.get_secret_value()
 
 
 def build_opener(proxy: str | None) -> urllib.request.OpenerDirector:
@@ -468,11 +437,12 @@ def poll_until_done(
 
 
 def cmd_decompose(args: argparse.Namespace) -> int:
+    api_key = load_api_key(args.model, args.provider_id)
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     layers_dir = out_dir / "layers"
 
-    api_key = load_api_key(args.api_key, args.key_file)
+
     proxy = None if args.no_proxy else args.proxy
     opener = build_opener(proxy)
     target_box = parse_target_box(args.target_box)
@@ -521,11 +491,12 @@ def cmd_decompose(args: argparse.Namespace) -> int:
 
 
 def cmd_resume(args: argparse.Namespace) -> int:
+    api_key = load_api_key(args.model, args.provider_id)
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     layers_dir = out_dir / "layers"
 
-    api_key = load_api_key(args.api_key, args.key_file)
+
     proxy = None if args.no_proxy else args.proxy
     opener = build_opener(proxy)
     target_box = parse_target_box(args.target_box)
@@ -562,8 +533,7 @@ def main() -> int:
 
     def add_common(p: argparse.ArgumentParser, need_auth: bool = True) -> None:
         if need_auth:
-            p.add_argument("--api-key", default=None, help="Atlas Cloud API Key（不传则读环境变量/Key文件）")
-            p.add_argument("--key-file", default=None, help="API Key 文件路径")
+            p.add_argument("--provider-id", help="指定已开启的 Atlas 图片服务 ID")
             p.add_argument("--proxy", default=DEFAULT_PROXY, help=f"代理地址（默认 {DEFAULT_PROXY}）")
             p.add_argument("--no-proxy", action="store_true", help="禁用代理直连")
             p.add_argument("--timeout", type=int, default=240, help="轮询超时秒数（默认 240）")
@@ -585,6 +555,7 @@ def main() -> int:
     p_res = sub.add_parser("resume", help="断点续查已提交的 prediction_id 并下载生成清单")
     p_res.add_argument("prediction_id", help="Atlas Cloud prediction ID")
     p_res.add_argument("out_dir", help="输出目录")
+    p_res.add_argument("--model", default=DEFAULT_MODEL, help="原任务的模型 ID")
     add_common(p_res, need_auth=True)
 
     p_cmp = sub.add_parser("compose", help="离线读取 response.json + layers/ 重新生成 manifest/reconstructed/preview")

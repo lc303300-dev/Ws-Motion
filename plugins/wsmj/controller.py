@@ -5,13 +5,21 @@ import tarfile
 from .install import HOME, FLAGS, configure, current
 
 
+def authorized():
+    from motionforge.io import regular_file
+    try:
+        return regular_file((HOME / "enabled").lstat())
+    except OSError:
+        return False
+
+
 def manage(action):
     if os.name != "nt":
         return {"status": "不支持", "detail": "WsMJ 插件需要 Windows x64 和 Chrome。"}
-    enabled = (HOME / "enabled").is_file()
+    enabled = authorized()
 
     def result(status, detail, **extra):
-        return dict(status=status, detail=detail, enabled=enabled, **extra)
+        return dict(status=status, detail=detail, enabled=authorized(), **extra)
 
     if action in ("enable", "disable"):
         try:
@@ -40,7 +48,7 @@ def manage(action):
 
 
 def execute(operation, options):
-    if os.name != "nt" or not (HOME / "enabled").is_file() or not current():
+    if os.name != "nt" or not authorized() or not current():
         raise ValueError("请先在设置 → 本机应用中启用或更新 WsMJ。")
     scripts = {"mcp": "upload/server.mjs", "call": "upload/call.mjs", "doctor": "upload/smoke.mjs",
                "plan": ".agents/skills/mj-prompt-hylan/scripts/plan.mjs"}
@@ -56,6 +64,8 @@ def execute(operation, options):
 
 
 def mj_status(*, start=False):
+    if not authorized():
+        return "未启用", "已禁止调用 WsMJ。"
     tray = HOME / "releases" / "WsMJ.Tray.exe"
     if not tray.is_file():
         return "未找到", "请在设置中重新启用插件。"
@@ -63,6 +73,8 @@ def mj_status(*, start=False):
         return "安装不完整", "缺少 WsMJ 的 tray/start-browser.mjs。"
 
     def run(action, timeout):
+        if not authorized():
+            raise ValueError("WsMJ 已停用。")
         return subprocess.run(
             [tray, action], cwd=HOME, stdin=subprocess.DEVNULL,
             capture_output=True, encoding="utf-8", errors="replace", timeout=timeout,

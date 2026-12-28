@@ -63,6 +63,10 @@
 - 需要寻找同类动效灵感或构图参考时（按需参考，已有明确创意方案或用户参考片时无需强查或强套案例），可从题材和镜头动作提炼 3–5 个关键词，用 `python -m motionforge inspire --query "..." --dynamic --brief --json` 先看精简候选列表，命中后再用 `python -m motionforge inspire --id <ID>` 取完整配方/分镜表。参考片 `01-ref/` 直接用 `python -m motionforge frames <视频> --start <秒> --end <秒> --count 8 --max-edge 1536` 出多帧拼图看画面，**不要专门开浏览器去 `/references` 网页点播视频**。
 - 确有适合委派的批量工作时，可用 [全局 OAR MCP](../../docs/operations/OAR-DEPLOYMENT.md) 调用 DSH，并在 brief 记下实际执行路线。逐画板需要底图处理时，用 `python -m motionforge backgrounds` 读取已确认方案、接入即梦或应用本地运镜。遇到即梦要求积分批准时记录待确认状态，收到批准后复用原提交。
 
+### 三维镜头优先内置工具
+
+优先[三维工作室与 Three.js](../../docs/studio/THREE-STUDIO.md) 或 [Cinema](../../docs/studio/CINEMA.md)。三维卡片、真实厚度、透视相机、灯光和动态投影用 Three.js 脚本。先读 workspace settings --path apps，关闭时不得查找、检测或调用外部应用。
+
 ### Blender 三维镜头
 
 Blender 只使用[原生制作模式](../../docs/studio/BLENDER.md)与 [wsmotion-blender](../../.agents/skills/wsmotion-blender/SKILL.md)，保留可编辑 `.blend`，通过本机 Blender 和可信 `bpy` 脚本执行，合成时只接收成品媒体。[本地素材库入口](blender/local-assets.md)。用户指定的成片参考贯穿试做、修改和交付；复原项目另用[原始资料核验还原度](blender/reconstruction.md)。在 brief 分开记录还原依据、参考片时间码与成片差距、实际审看范围、技术结果及用户确认。

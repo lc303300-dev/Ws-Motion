@@ -22,7 +22,7 @@ python -m motionforge workspace overview --project ID
 | 工程 | ad、drama | [广告片](ad.md)和[短剧](drama.md)按作品名分别查看脚本、素材与分组。广告片可按 `片名/ad/rows` 分页读取 |
 | 工程 | grade、color | 调色工作台方案、工程调整及主合成图层调色 |
 | 工程 | assets、fonts、bin | 工程资源、字体、素材库 |
-| 工程 | music、backgrounds、blender | 任务目录下的配乐和背景生成记录、Blender 工作文件 |
+| 工程 | music、backgrounds、blender | 任务目录下的配乐和背景生成记录、Blender 工作文件。文件清单不代表应用已获授权 |
 | 工程 | exports、deliveries | 导出记录、当前版本交付目录中的媒体及 AE 等文件 |
 | 在线 | gradeJob、exportJob、sessions | 调色作业、最近导出、当前项目的 Studio 会话 |
 

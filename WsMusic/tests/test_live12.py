@@ -12,6 +12,23 @@ from wsmusic.host import MAJOR, TARGET
 
 
 class Host(TestCase):
+    def test_disabled_host_never_connects_and_revocation_stops_an_open_client(self):
+        from wsmusic import host
+        with TemporaryDirectory() as temp, patch.object(host, "SWITCH", Path(temp)/"ableton"), \
+                patch.object(live.socket, "socket") as sock:
+            self.assertFalse(host.installation()["enabled"])
+            with self.assertRaisesRegex(ValueError, "Ableton"):
+                live.execute(SimpleNamespace(live="status"))
+            with self.assertRaisesRegex(ValueError, "Ableton"):
+                live.Client()
+            sock.assert_not_called()
+            host.SWITCH.touch()
+            with live.Client() as client:
+                host.SWITCH.unlink()
+                with self.assertRaisesRegex(ValueError, "Ableton"):
+                    client.call("status")
+            sock.return_value.send.assert_not_called()
+
     def test_block_non_target_before_command(self):
         for status in [
             {"version": [11, 3], "protocol": 2},

@@ -6,6 +6,26 @@ import { diagnose } from './diagnose.mjs'
 import { trayContext } from '../tray/session.mjs'
 import { allowed } from './config.mjs'
 import {withSpeed} from './speed.mjs'
+import {lstatSync} from 'node:fs'
+
+// The MCP server can outlive a settings change. A new grant must not revive
+// an old batch. Installation may still perform the offline tools/list handshake.
+const switchFile = new URL('../enabled', import.meta.url)
+function permission() {
+  try {
+    const file = lstatSync(switchFile, {bigint:true})
+    return file.isFile() ? [file.ino, file.birthtimeNs, file.mtimeNs].join('/') : null
+  } catch { return null }
+}
+const initialPermission = permission()
+
+function withPermission(tool) {
+  return Object.freeze({...tool, async handler(...args) {
+    if (!initialPermission || initialPermission !== permission())
+      throw Error('WsMJ 授权未开启或已变更，请核对本机应用设置。')
+    return tool.handler(...args)
+  }})
+}
 
 const files = z.array(z.string().min(1)).min(1).max(4)
   .describe('Paths under this project’s references/ folder. PNG, JPEG or WebP, up to 12 MiB each. Order is preserved.')
@@ -89,6 +109,7 @@ export function withReferences(tool, resolve = resolveHandle) {
 
 const tools=[...upstream.definition.tools.map(t=>withReferences(t)), ...additions].filter(t=>allowed.includes(t.name))
   .map(t=>withSpeed(t,process.env.WSMJ_BATCH_SPEED==='1'))
+  .map(withPermission)
 for(const tool of tools){
   const generation=['imagine','submit_imagine','submit_architecture'].includes(tool.name)
   if(tool.risk==='destructive'||Boolean(tool.spends)!==generation||(generation&&!tool.requireConfirm))

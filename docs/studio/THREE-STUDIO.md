@@ -1,5 +1,7 @@
 # WsMotion 三维制作
 
+三维首先使用内置工具，无需查找 Blender。带厚度的卡片、透视相机、动态投影和自定义几何可用 Three.js 脚本和 `render-3d`，可编辑场景用三维工作室，摄影与布光也可用 [Cinema](CINEMA.md)。用 `workspace three --project ID` 查当前场景。
+
 复杂镜头可直接交付视频。日常调整物体、材质和镜头可使用 Studio 里的「三维工作室」。两条路径都以固定帧时间采样，通过 WebGL 读取像素交给 FFmpeg，不依赖录屏、Node.js、npm 或外部 CDN。
 
 ## 三维烘焙默认增强

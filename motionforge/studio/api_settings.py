@@ -364,7 +364,9 @@ class APISettings:
 
     def read(self, *, studio=False):
         with closing(self._connect()) as connection:
-            return _public(self._load(connection), dreamina_executable(), studio=studio)
+            doc = self._load(connection)
+        cli = dreamina_executable() if studio or DREAMINA_ID in doc["enabled"] else None
+        return _public(doc, cli, studio=studio)
 
     def _dreamina_config(self):
         with closing(self._connect()) as connection:
@@ -464,6 +466,7 @@ class APISettings:
         *,
         provider_id: str | None = None,
         model: str | None = None,
+        provider_kind: str | None = None,
     ) -> tuple[dict, SecretStr, str | None]:
         label = {"video": "视频", "image": "图片", "audio": "音频"}[category]
         with closing(self._connect()) as connection:
@@ -471,7 +474,7 @@ class APISettings:
         pool, enabled = doc["pool"], doc["enabled"]
         if provider_id is not None:
             row = pool.get(provider_id)
-            if not row or provider_id not in enabled:
+            if not row or provider_id not in enabled or (provider_kind and row["kind"] != provider_kind):
                 raise SettingsError(f"请先在设置的 AI 服务中开启指定的{label} API。")
             if category not in (row.get("categories") or ()):
                 raise SettingsError(f"所选 API 未勾选「{label}」分类。")
@@ -486,7 +489,7 @@ class APISettings:
             return public_row, SecretStr(key), resolved_model
         for pid in enabled:
             row = pool.get(pid)
-            if not row or category not in (row.get("categories") or ()):
+            if not row or (provider_kind and row["kind"] != provider_kind) or category not in (row.get("categories") or ()):
                 continue
             allowed = row.get("models") or []
             if model and allowed and model not in allowed:
@@ -525,7 +528,6 @@ class APISettings:
                 return self._account_action(command)
             except dreamina.AccountError as exc:
                 raise SettingsError(str(exc)) from None
-        cli = dreamina_executable()
         if not studio and command.action == "toggle":
             raise SettingsError("请由用户在设置的 AI 服务中操作开关。")
         if not studio and command.action == "set_models":
@@ -551,6 +553,12 @@ class APISettings:
         with closing(self._connect()) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
             doc = self._load(connection)
+            if not studio and command.action == "save" and command.id in doc["enabled"]:
+                old = doc["pool"].get(command.id, {})
+                if (set(command.categories) - set(old.get("categories", ())) or
+                        command.models is not None and _clean_model_ids(command.models) != old.get("models", [])):
+                    raise SettingsError("请由用户在设置中变更已开启服务的授权范围。")
+            cli = dreamina_executable() if studio or DREAMINA_ID in doc["enabled"] else None
             changed_id = self._update(doc, command, cli)
             connection.execute("INSERT OR REPLACE INTO settings VALUES (1, ?)", (json.dumps(doc, ensure_ascii=False),))
         return {**_public(doc, cli, studio=studio), "changedId": changed_id}

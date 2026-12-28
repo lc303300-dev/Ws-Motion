@@ -8,7 +8,7 @@ import time
 import uuid
 from .score import read, save
 from .build import check
-from .host import TARGET, installation, require_host
+from .host import TARGET, installation, require_enabled, require_host
 
 URL = "/wsmusic/call"
 COLORS = [0xCE936A, 0xFFCC59, 0x347BA8, 0x6DA599, 0x9175BE, 0xDB6866, 0x76BED1]
@@ -16,6 +16,7 @@ COLORS = [0xCE936A, 0xFFCC59, 0x347BA8, 0x6DA599, 0x9175BE, 0xDB6866, 0x76BED1]
 
 class Client:
     def __init__(self, port=11000, reply=11001, timeout=5):
+        require_enabled()
         self.timeout = timeout
         self.host_checked = False
         self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -44,6 +45,7 @@ class Client:
         return result
 
     def _exchange(self, op, **kwargs):
+        require_enabled()
         from pythonosc.osc_message_builder import OscMessageBuilder
         from pythonosc.osc_message import OscMessage
 
@@ -377,6 +379,8 @@ def arguments(commands):
 
 
 def execute(a):
+    if a.live != "plan":
+        require_enabled()
     if a.live in ("save", "export"):
         from .live_io import run
         with Client() as client:

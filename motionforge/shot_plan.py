@@ -12,7 +12,7 @@ SCENE = {
     "change": "形态演化和前后状态连贯",
 }
 NEEDS = set(SCENE) | {"edit", "graphics", "geometry"}
-ROUTES = {"reuse", "motion", "dreamina", "blender"}
+ROUTES = {"reuse", "motion", "three", "dreamina", "blender"}
 
 
 def review_shot(shot):
@@ -33,11 +33,11 @@ def review_shot(shot):
     if shot["covered"]:
         route, reason = "reuse", "已有素材满足目标，按验收点核对选段"
     elif "geometry" in needs:
-        route, reason = "blender", "精确几何或机械约束需要可控三维"
+        route, reason = "three", "优先内置三维工作室、Three.js render-3d 或 Cinema，见 THREE-STUDIO"
         if scene:
-            post.append("分离精确结构，评估即梦生成可独立合成的环境或表演")
+            post.append("分离精确结构，仅在即梦已开启时评估用它生成可独立合成的环境或表演")
     elif scene:
-        route, reason = "dreamina", "整镜优先，" + "、".join(scene)
+        route, reason = "dreamina", "仅在已授权且可用时整镜优先，" + "、".join(scene)
     else:
         route, reason = "motion", "可由剪辑、图形或精确排版完成"
     compatible = {route}
@@ -51,6 +51,11 @@ def review_shot(shot):
     if not isinstance(proposed, str) or proposed not in ROUTES:
         raise ValueError(f"{shot['id']} proposed 请选择 {sorted(ROUTES)}")
     result = dict(id=shot["id"], route=route, reason=reason, post=post, check=shot["check"])
+    if proposed == "blender":
+        from .studio.local_apps import permission
+        if not permission("blender"):
+            result["review"] = "Blender 未授权，不能探测或调用。三维优先使用内置 Three.js 或 Cinema。"
+            return result
     if proposed not in compatible:
         why = shot.get("override")
         if not isinstance(why, str) or not why.strip():
