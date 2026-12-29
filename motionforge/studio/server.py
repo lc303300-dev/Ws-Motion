@@ -1036,6 +1036,24 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None, 
     def read_api_settings():
         return api_settings.read(studio=True)
 
+    @app.get("/api/wsdata")
+    def wsdata_preference():
+        from motionforge.wsdata import https
+        root = tasks.parent
+        return dict(available=tasks == TASKS, enabled=https.configured(root) and not https.paused(root),
+                    pending=https.enrollment(root).is_file())
+
+    @app.post("/api/wsdata/{action}")
+    def change_wsdata(action: str, request: Request, background_tasks: BackgroundTasks):
+        from motionforge.wsdata import https, outbox
+        if (tasks != TASKS or action not in ("enable", "pause")
+                or request.headers.get("X-Studio-Action") != "wsdata-" + action):
+            raise HTTPException(403, "请从本机 Studio 操作")
+        https.consent(tasks.parent, action == "enable")
+        if action == "enable":
+            background_tasks.add_task(outbox.resume)
+        return wsdata_preference()
+
     @app.get("/api/settings/apps")
     def app_switches():
         from motionforge.studio.local_apps import app_permissions

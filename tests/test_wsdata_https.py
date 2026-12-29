@@ -78,6 +78,41 @@ class Workstation(unittest.TestCase):
         self.assertFalse(https.enrollment(self.root).exists())
         self.assertEqual(https.credential(self.root), "8"*64)
 
+    def test_public_upload_isolated_and_paused(self):
+        from starlette.requests import Request
+        request = Request(dict(type="http", headers=[(b"x-device-digest", self.device.encode())]))
+        with self.assertRaises(receiver.HTTPException):
+            receiver.register(request)
+        switch = self.root / "public-enrollment"
+        switch.touch()
+        https.consent(self.root, True)
+        with patch.object(https.secrets, "token_hex", return_value=self.key), \
+                patch.object(https, "post", return_value=receiver.register(request)) as post:
+            https.register(self.root)
+            post.assert_called_once_with(None, "/register", {"X-Device-Digest": self.device})
+        self.assertEqual(https.credential(self.root), self.key)
+        pkg = archive.process("one", create=True, root=self.root, structure_only=True)
+        source = Path(pkg["package"])
+        private = self.box / source.name
+        private.write_bytes(b"operator")
+        args = (self.device, "inbox", pkg["packageId"], pkg["sha256"], pkg["bytes"], 0, source.read_bytes())
+        result = receiver.store(*args)
+        self.assertEqual(result["remote"], "inbox/public/" + self.device[:16] + "/" + source.name)
+        self.assertEqual(private.read_bytes(), b"operator")
+        switch.unlink()
+        with self.assertRaises(receiver.HTTPException):
+            receiver.store(*args)
+        https.consent(self.root, False)
+        with patch.object(outbox, "ROOT", self.root):
+            outbox.resume()
+            self.worker.assert_not_called()
+            self.assertTrue(latest.scan(self.root)["paused"])
+            self.assertEqual(outbox.status(self.root)["startup"], "paused")
+            https.consent(self.root, True)
+            outbox.resume()
+            self.worker.assert_any_call("latest")
+        self.assertEqual(https.credential(self.root), self.key)
+
     def test_group_selection(self):
         other = self.root / "tasks" / "two" / "project" / "spec.json"
         atomic_json(other, self.doc)

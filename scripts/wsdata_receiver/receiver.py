@@ -5,6 +5,7 @@ import re
 import shutil
 import threading
 import time
+import tempfile
 import zipfile
 import json
 from pathlib import Path
@@ -49,9 +50,14 @@ def check(request: Request):
 
 @app.post(PREFIX + "/register")
 def register(request: Request):
-    invite = digest_header(request)
-    if not (DEVICES / ("enroll-" + invite)).is_file():
-        raise HTTPException(401)
+    if "authorization" not in request.headers:
+        if not (DEVICES / "public-enrollment").is_file():
+            raise HTTPException(401)
+        invite = "public"
+    else:
+        invite = digest_header(request)
+        if not (DEVICES / ("enroll-" + invite)).is_file():
+            raise HTTPException(401)
     key = request.headers.get("x-device-digest", "")
     if not re.fullmatch("[a-f0-9]{64}", key):
         raise HTTPException(400)
@@ -60,10 +66,14 @@ def register(request: Request):
     with LOCK:
         dest = REGISTERED / key
         if not dest.exists():
+            if (DEVICES / key).exists():
+                raise HTTPException(409)
             if sum(1 for _ in REGISTERED.iterdir()) >= 1000:
                 raise HTTPException(429)
-            with dest.open("x", encoding="utf-8") as f:
+            with tempfile.NamedTemporaryFile("w", dir=REGISTERED, encoding="utf-8",
+                                             delete=False, prefix=".pending-") as f:
                 f.write(invite[:16])
+            os.replace(f.name, dest)
     return {"device": key[:16], "ok": True}
 
 
@@ -89,6 +99,13 @@ def valid_manifest(file, ident):
 
 def store(key, box, ident, sha, size, offset, body):
     folder = DATA / box
+    registration = REGISTERED / key
+    if registration.is_file() and registration.read_text(encoding="utf-8") == "public":
+        # Untrusted senders never see or reserve names in the operator inbox.
+        if not (DEVICES / "public-enrollment").is_file():
+            raise HTTPException(403)
+        folder = folder / "public" / key[:16]
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     final = folder / (ident + ".wsdata")
     partial = folder / f".{key}.{ident}.{sha}.part"
     with LOCK:
@@ -125,7 +142,8 @@ def store(key, box, ident, sha, size, offset, body):
         if final.stat().st_size != size or digest(final) != sha:
             raise HTTPException(409)
         partial.unlink(missing_ok=True)
-        return dict(action=action, readback=True, sha256=sha, packageId=ident, bytes=size)
+        return dict(action=action, readback=True, sha256=sha, packageId=ident, bytes=size,
+                    remote=final.relative_to(DATA).as_posix())
 
 
 @app.post(PREFIX + "/{box}/{ident}")

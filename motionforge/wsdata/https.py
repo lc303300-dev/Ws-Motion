@@ -26,6 +26,24 @@ def configured(root):
     return settings(root).is_file() or enrollment(root).is_file()
 
 
+def paused(root):
+    return settings(root).with_name("paused").exists()
+
+
+def consent(root, enable):
+    target = settings(root)
+    if target.parent.resolve() != target.parent:
+        raise ValueError("WsData 目录不能为链接")
+    marker = target.with_name("paused")
+    with writer_lock(target.with_name("consent")):
+        if enable:
+            if not configured(root):
+                atomic_text(enrollment(root), "public")
+            marker.unlink(missing_ok=True)
+        else:
+            atomic_text(marker, "paused")
+
+
 def register(root):
     invite = enrollment(root)
     with writer_lock(invite):
@@ -34,7 +52,7 @@ def register(root):
         if settings(root).exists():
             raise ValueError("设备已配对，请移除重复的登记文件")
         code = local(invite, root).read_text(encoding="utf-8").strip()
-        if not re.fullmatch("[a-f0-9]{64}", code):
+        if code != "public" and not re.fullmatch("[a-f0-9]{64}", code):
             raise ValueError("WsData 登记文件错误")
         pending = invite.with_name("pending.key")
         if not pending.exists():
@@ -43,7 +61,7 @@ def register(root):
         if not re.fullmatch("[a-f0-9]{64}", key):
             raise ValueError("WsData 本机凭证格式错误")
         sha = hashlib.sha256(key.encode()).hexdigest()
-        result = post(code, "/register", {"X-Device-Digest": sha})
+        result = post(None if code == "public" else code, "/register", {"X-Device-Digest": sha})
         if result.get("device") != sha[:16] or result.get("ok") is not True:
             raise RuntimeError("WsData 登记失败")
         pending.replace(settings(root))
@@ -66,7 +84,8 @@ def post(key, route, headers=None, body=b""):
     connection = http.client.HTTPSConnection(HOST, timeout=100)
     try:
         connection.request("POST", PREFIX + route, body, {
-            "Authorization": "Bearer " + key, "Content-Type": "application/octet-stream",
+            **({"Authorization": "Bearer " + key} if key else {}),
+            "Content-Type": "application/octet-stream",
             **(headers or {})})
         response = connection.getresponse()
         if response.status == 401:
@@ -124,5 +143,10 @@ def send(path, key, box, ident, sha):
             or result.get("readback") is not True or result.get("sha256") != sha
             or result.get("action") not in ("uploaded", "reused")):
         raise RuntimeError("远端回执校验失败")
+    name = f"{box}/{ident}.wsdata"
+    public = f"{box}/public/{hashlib.sha256(key.encode()).hexdigest()[:16]}/{ident}.wsdata"
+    remote = result.get("remote", name)
+    if remote not in (name, public):
+        raise RuntimeError("远端目录与设备不匹配")
     return dict(ok=True, host=HOST, action=result["action"], readback=True,
-                remote=f"~/WsData/{box}/{ident}.wsdata", packageId=ident, sha256=sha, bytes=size)
+                remote=f"~/WsData/{remote}", packageId=ident, sha256=sha, bytes=size)
