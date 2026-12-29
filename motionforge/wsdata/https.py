@@ -26,22 +26,24 @@ def configured(root):
     return settings(root).is_file() or enrollment(root).is_file()
 
 
-def paused(root):
-    return settings(root).with_name("paused").exists()
+def public_invite(root):
+    invite = enrollment(root)
+    if not invite.is_file() or invite.resolve() != invite:
+        return False
+    try:
+        return local(invite, root).read_text(encoding="utf-8").strip() == "public"
+    except (OSError, ValueError):
+        return False
 
 
-def consent(root, enable):
+def activate(root):
     target = settings(root)
     if target.parent.resolve() != target.parent:
         raise ValueError("WsData 目录不能为链接")
-    marker = target.with_name("paused")
-    with writer_lock(target.with_name("consent")):
-        if enable:
-            if not configured(root):
-                atomic_text(enrollment(root), "public")
-            marker.unlink(missing_ok=True)
-        else:
-            atomic_text(marker, "paused")
+    with writer_lock(target.with_name("enable")):
+        target.with_name("paused").unlink(missing_ok=True)
+        if not configured(root):
+            atomic_text(enrollment(root), "public")
 
 
 def register(root):
@@ -108,7 +110,9 @@ def post(key, route, headers=None, body=b""):
 
 def pair(file, root=ROOT):
     target = settings(root)
-    if target.resolve() != target or configured(root):
+    invite = enrollment(root)
+    replacing = not target.exists() and public_invite(root)
+    if target.resolve() != target or (configured(root) and not replacing):
         raise ValueError("设备已配对或配置路径异常，未覆盖")
     key = Path(file).read_text(encoding="utf-8").strip()
     if not re.fullmatch("[0-9a-f]{64}", key):
@@ -117,6 +121,9 @@ def pair(file, root=ROOT):
     if result.get("ok") is not True or result.get("device") != hashlib.sha256(key.encode()).hexdigest()[:16]:
         raise RuntimeError("设备验证失败")
     atomic_text(target, key)
+    if replacing:
+        invite.unlink(missing_ok=True)
+        invite.with_name("pending.key").unlink(missing_ok=True)
     return dict(result, host=HOST, startup="latest")
 
 

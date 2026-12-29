@@ -44,7 +44,7 @@ def jobs(root):
 def status(root=ROOT):
     paired = https.configured(root)
     result = dict(ok=True, host=https.HOST if paired else HOST,
-                  startup="paused" if https.paused(root) else "latest" if paired else "packages",
+                  startup="latest" if paired else "packages",
                   uploads=[dict(job, packageId=path.stem) for path, job in jobs(root)])
     report = directory(root) / "latest.json"
     if https.settings(root).is_file():
@@ -96,8 +96,6 @@ def discover(root):
 
 def resume():
     try:
-        if https.paused(ROOT):
-            return
         discover(ROOT)
         if any(job["state"] in PENDING for _, job in jobs(ROOT)):
             start()
@@ -139,7 +137,7 @@ def deliver(path, root):
     # Re-read under the OS lock. A terminated worker leaves an eligible order.
     with writer_lock(path, wait=False):
         job = read_job(path)
-        if job["state"] not in PENDING or https.paused(root):
+        if job["state"] not in PENDING:
             return False
         package = root / "outputs" / "wsdata" / (path.stem + ".wsdata")
         try:

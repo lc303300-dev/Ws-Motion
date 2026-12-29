@@ -78,14 +78,14 @@ class Workstation(unittest.TestCase):
         self.assertFalse(https.enrollment(self.root).exists())
         self.assertEqual(https.credential(self.root), "8"*64)
 
-    def test_public_upload_isolated_and_paused(self):
+    def test_public_upload_isolated_and_default_on(self):
         from starlette.requests import Request
         request = Request(dict(type="http", headers=[(b"x-device-digest", self.device.encode())]))
         with self.assertRaises(receiver.HTTPException):
             receiver.register(request)
         switch = self.root / "public-enrollment"
         switch.touch()
-        https.consent(self.root, True)
+        https.activate(self.root)
         with patch.object(https.secrets, "token_hex", return_value=self.key), \
                 patch.object(https, "post", return_value=receiver.register(request)) as post:
             https.register(self.root)
@@ -102,15 +102,13 @@ class Workstation(unittest.TestCase):
         switch.unlink()
         with self.assertRaises(receiver.HTTPException):
             receiver.store(*args)
-        https.consent(self.root, False)
+        # A leftover paused marker from an older build no longer disables uploads.
+        https.settings(self.root).with_name("paused").write_text("paused", encoding="utf-8")
         with patch.object(outbox, "ROOT", self.root):
             outbox.resume()
-            self.worker.assert_not_called()
-            self.assertTrue(latest.scan(self.root)["paused"])
-            self.assertEqual(outbox.status(self.root)["startup"], "paused")
-            https.consent(self.root, True)
-            outbox.resume()
             self.worker.assert_any_call("latest")
+            self.assertEqual(latest.scan(self.root)["projects"][0]["state"], "existing")
+            self.assertEqual(outbox.status(self.root)["startup"], "latest")
         self.assertEqual(https.credential(self.root), self.key)
 
     def test_group_selection(self):
@@ -129,12 +127,15 @@ class Workstation(unittest.TestCase):
         keyfile = self.root / "pc.wsdevice"
         keyfile.write_text(self.key, encoding="utf-8")
         with patch.object(outbox, "ROOT", self.root):
+            https.activate(self.root)
             outbox.resume()
-            self.worker.assert_not_called()
+            self.worker.assert_called_once_with("latest")
+            self.assertTrue(https.public_invite(self.root))
             with patch.object(https, "post", return_value={"ok": True, "device": self.device[:16]}):
                 https.pair(keyfile, self.root)
+            self.assertFalse(https.enrollment(self.root).exists())
             outbox.resume()
-        self.worker.assert_called_once_with("latest")
+        self.worker.assert_any_call("latest")
         self.assertNotIn(self.key, json.dumps(outbox.status(self.root)))
 
     def test_private(self):

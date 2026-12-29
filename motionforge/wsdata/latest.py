@@ -58,8 +58,6 @@ def scan(root=ROOT):
     from .outbox import PENDING, directory, discover, jobs, start
     report = directory(root) / "latest.json"
     with writer_lock(report, wait=False):
-        if https.paused(root):
-            return {"paused": True}
         rows = []
         state = dict(started=int(time.time()), projects=rows)
         if https.enrollment(root).is_file():
@@ -75,9 +73,6 @@ def scan(root=ROOT):
             atomic_json(report, state)
             return state
         for family, key in list(selected(root)):
-            if https.paused(root):
-                state["paused"] = True
-                break
             row = dict(project=family, version=key, state="failed")
             if key:
                 try:
