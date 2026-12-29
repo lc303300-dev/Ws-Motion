@@ -13,7 +13,7 @@
 | 三维制作 | [三维工作室](studio/THREE-STUDIO.md) · [Blender](studio/BLENDER.md) · [Cinema](studio/CINEMA.md) |
 | 本机部署和台账 | [Windows 安装](../WINDOWS-DEPLOYMENT.md) · [OAR](operations/OAR-DEPLOYMENT.md) · [任务台账](../TASKS.md) · [空白模板](operations/TASKS.template.md) |
 | 开发和维护 | [架构](../architecture_blueprint.md) · [开发与制作规范](../AGENT-WORKFLOWS.md) · [性能与验收](engineering/performance.md) · [回归测试](../tests/) |
-| WsData归档 | [归档命令与上传设置](engineering/wsdata/local.md) · [WsData 1.0 规范](engineering/wsdata/README.md) · [本机模拟报告](engineering/wsdata/pilot.md) · [核心数据示例](engineering/wsdata/example.json) |
+| WsData归档 | [归档命令与使用说明](engineering/wsdata/local.md) · [WsData 1.0 规范](engineering/wsdata/README.md) · [本机模拟报告](engineering/wsdata/pilot.md) · [核心数据示例](engineering/wsdata/example.json) |
 
 ## 目录分工
 

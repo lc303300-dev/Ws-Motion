@@ -27,7 +27,7 @@ if not exist ".venv\Scripts\python.exe" goto :wrong
 if not exist "motionforge\studio\server.py" goto :wrong
 git branch --show-current | findstr /x /c:"main" >nul || goto :wrong
 git remote get-url origin | findstr /i /x /l /c:"https://github.com/lc303300-dev/Ws-Motion.git" /c:"https://github.com/lc303300-dev/Ws-Motion" /c:"git@github.com:lc303300-dev/Ws-Motion.git" >nul || goto :wrong
-echo WsMotion team update - automatic upload of latest saved projects including drafts to data.wsstudio.cc
+echo WsMotion team update - WsData archive for the latest saved projects including drafts
 git pull --ff-only origin main || goto :failed
 ".venv\Scripts\python.exe" -B -X utf8 scripts\wsdata_device.py activate "%~f0" || goto :failed
 echo Ready. Start Studio again. Future updates only need git pull.
@@ -59,7 +59,7 @@ def activate(launcher):
         raise ValueError("不支持链接目录")
     if not configured(ROOT):
         atomic_text(dest, match[1])
-    print("启动 Studio 后将自动上传各工程最新保存的版本，包括草稿、提示词、审阅意见和无声画面。")
+    print("启动 Studio 后将执行 WsData归档，包含每个工程最新保存的版本和草稿。")
     print("AI 神经增强环境", status()["state"])
 
 

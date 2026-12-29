@@ -11,7 +11,7 @@ def install(root, source):
     folder = root / "motionforge" / "wsdata"
     server = root / "motionforge" / "studio" / "server.py"
     if folder.resolve() != folder or not server.is_file() or "wsdata.outbox import resume" not in server.read_text(encoding="utf-8"):
-        raise ValueError("请先更新到支持 WsData 启动补传的 WsMotion 版本。")
+        raise ValueError("请先更新到支持 WsData归档的 WsMotion 版本。")
     if (root / ".motionforge").resolve() != root / ".motionforge":
         raise ValueError("配置目录不能为链接。")
     invite = source / "enroll.wsdevice"
@@ -63,7 +63,7 @@ def install(root, source):
         raise
     if not team:
         (source / "workstation.wsdevice").unlink()
-    print("更新完成。下次启动 Studio 时会自动登记，并归档上传每个工程最新保存的版本，包括草稿。")
+    print("更新完成。下次启动 Studio 时会执行 WsData归档，包含每个工程最新保存的版本和草稿。")
     print("完整归档包含提示词、审阅意见及无声画面。请勿公开安装包或提交到 Git。")
     from motionforge.studio.neural_setup import status
     print("AI 神经增强环境", status()["state"])

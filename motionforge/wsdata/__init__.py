@@ -2,25 +2,25 @@
 
 
 def add_command(commands):
-    description = "WsData归档 · 保存指定的 Studio 版本，默认在后台上传至 Mac mini"
+    description = "WsData归档 · 保存指定的 Studio 版本"
     cmd = commands.add_parser("wsdata", help=description, description=description)
     actions = cmd.add_subparsers(dest="action", required=True)
     for verb in ("plan", "create"):
-        sub = actions.add_parser(verb, help="Inspect one version" if verb == "plan" else "Archive and queue transfer to the Mac mini")
+        sub = actions.add_parser(verb, help="Inspect one version" if verb == "plan" else "Run WsData归档")
         sub.add_argument("project", help="Exact Studio project or version ID")
         mode = sub.add_mutually_exclusive_group()
         mode.add_argument("--movie", help="Use this delivery MP4 instead of rendering the full timeline")
         mode.add_argument("--structure-only", action="store_true", help="Omit raw project text and video")
         sub.description = "Default contents include unredacted project prompts, timed feedback and a silent timeline proxy."
         if verb == "create":
-            sub.description += " Verified archives upload to macmini-ts in the background by default."
-        sub.add_argument("--local-only", action="store_true", help="Use the private local/ folder excluded from startup uploads")
+            sub.description += " WsData归档 runs by default."
+        sub.add_argument("--local-only", action="store_true", help="Use private local/ folder and skip startup WsData归档")
         sub.add_argument("--edge", type=int, choices=[640, 960], default=960, help="Silent proxy long edge")
         sub.add_argument("--outcome", choices=["unknown","internal_pass","approved","rejected","published"],default="unknown")
         sub.add_argument("--evidence-id", help="Reference to an existing acceptance record for this version")
-    actions.add_parser("status", help="Read local background upload states and receipts")
-    actions.add_parser("pair", help="Enable HTTPS and auto-upload the latest saved version per project, including drafts").add_argument("file")
-    actions.add_parser("latest", help="Preview latest saved version IDs without archiving or uploading")
+    actions.add_parser("status", help="Read local WsData归档 states and receipts")
+    actions.add_parser("pair", help="Configure WsData归档 and include the latest saved version per project, including drafts").add_argument("file")
+    actions.add_parser("latest", help="Preview latest saved version IDs without running WsData归档")
     actions.add_parser("verify", help="Recheck one local package and its media").add_argument("package")
     actions.add_parser("video", help="Verify and copy the silent proxy beside the package").add_argument("package")
     compare = actions.add_parser("compare", help="Compare stable placements and proxy samples of two packages")
