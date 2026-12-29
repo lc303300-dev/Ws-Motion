@@ -1,14 +1,11 @@
 const panel = document.getElementById("wsdata");
-const body = document.createElement("div");
-const heading = document.createElement("strong");
-const message = document.createElement("p");
 const button = document.createElement("button");
 button.type = "button";
-heading.setAttribute("role", "status");
-body.append(heading, message);
-panel.append(body, button);
+panel.append(button);
+let poll;
 
 async function refresh(action = "") {
+  clearTimeout(poll);
   button.disabled = true;
   try {
     const response = await fetch("/api/wsdata" + (action ? "/" + action : ""), {
@@ -20,17 +17,20 @@ async function refresh(action = "") {
     const {available, enabled, pending} = await response.json();
     if (!available) return;
     panel.hidden = false;
-    heading.textContent = "WsData 自动归档" + (enabled ? (pending ? " · 等待登记" : " · 已开启") : "");
-    message.textContent = enabled
-      ? "每次启动上传各工程的最新版本至 data.wsstudio.cc。暂停后，正在上传的文件可能仍会完成。"
-      : "开启时和每次启动时，所有工程的最新版本及待传归档都会上传至 WS Studio 的 data.wsstudio.cc。内容包括草稿、提示词、审阅意见和无声画面。请确认你有权共享这些内容。";
-    button.textContent = enabled ? "暂停上传" : "同意并开启上传";
+    button.textContent = enabled
+      ? (pending ? "WsData 等待登记 · 暂停上传" : "WsData 归档 · 暂停上传")
+      : "WsData 归档并自动上传";
+    button.title = enabled
+      ? "暂停后，正在上传的文件可能仍会完成。"
+      : "立即及每次启动时，将所有工程最新版本和待传归档上传至 data.wsstudio.cc，包含草稿、提示词、审阅意见和无声画面。";
+    button.setAttribute("aria-description", button.title);
     button.onclick = () => refresh(enabled ? "pause" : "enable");
-    if (pending && enabled && action === "enable") setTimeout(() => refresh(), 6000);
+    if (pending && enabled && action === "enable") poll = setTimeout(() => refresh(), 6000);
   } catch {
     if (!panel.hidden) {
-      heading.textContent = "暂时无法确认上传状态";
-      button.textContent = "刷新状态";
+      button.textContent = "WsData 归档 · 刷新状态";
+      button.title = "暂时无法确认上传状态";
+      button.setAttribute("aria-description", button.title);
       button.onclick = () => refresh();
     }
   } finally {
