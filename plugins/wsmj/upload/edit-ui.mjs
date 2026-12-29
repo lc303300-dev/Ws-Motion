@@ -1,4 +1,5 @@
 import {setTimeout as delay} from 'node:timers/promises'
+import {fastAllowed} from './speed.mjs'
 import {listJobs} from '../vendor/@thenavidm/midjourney-mcp-cli/dist/api/jobs.js'
 
 // Executed in the existing project tab. Match the UI's own drag references,
@@ -83,13 +84,14 @@ export async function submitEdit(client,urls,text,body,signal,{history=listJobs,
   const recent=async()=>(await history(client,{limit:25})).jobs
   const before=new Set((await recent()).map(j=>j.id))
   signal?.throwIfAborted()
+  if(!fastAllowed())text=text.replace(/ --(?:fast|turbo)$/i,' --relax')
   const result=await client.transport.evaluateInPage('('+editPanel.toString()+')('+JSON.stringify(urls)+','+JSON.stringify(text)+',true,'+JSON.stringify(hashes)+')')
   if(!result?.clicked)throw Error('Edit submission unknown. Check original job, do not resubmit.')
   for(const ms of [1200,2200,4000,6000,9000,12000]){
     await wait(ms,undefined,{signal})
     const hits=(await recent()).filter(j=>!before.has(j.id)&&j.prompt?.includes(body))
     if(hits.length>1)throw Error('Ambiguous new jobs. Check library, do not resubmit.')
-    if(hits.length===1)return {jobIds:[hits[0].id]}
+    if(hits.length===1)return {jobIds:[hits[0].id],speed:text.endsWith(' --relax')?'relax':'fast'}
   }
   throw Error('No matching job yet. Check library, do not resubmit.')
 }

@@ -19,6 +19,18 @@
   min-width: 0; gap: 10px; padding: 12px 0; border-top: 1px solid var(--border);
 }
 .provider-row:last-child { padding-bottom: 0; }
+.mj-controls { display: flex; align-items: center; gap: 14px; margin-left: auto; }
+#wsmj-fast {
+  display: flex; padding: 2px; border: 1px solid var(--border); border-radius: 7px;
+  background: #10151b; scroll-margin-top: 88px;
+}
+#wsmj-fast button {
+  min-width: 54px; padding: 4px 9px; border: 0; border-radius: 4px;
+  background: transparent; color: var(--muted); font-size: 13px; font-weight: 600;
+}
+#wsmj-fast button:hover:enabled { color: white; background: #283440; }
+#wsmj-fast button[aria-pressed="true"] { color: var(--accent); background: #19413f; }
+#wsmj-fast [data-mode="fast"][aria-pressed="true"] { color: #ffce82; background: #52381c; }
 .provider-row:target {
   outline: 1px solid var(--accent); outline-offset: 5px; border-radius: 5px; scroll-margin-top: 88px;
 }

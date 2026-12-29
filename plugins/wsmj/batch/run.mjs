@@ -1,5 +1,6 @@
 import {readFileSync,existsSync,appendFileSync,writeFileSync,mkdirSync,readdirSync} from 'node:fs'
 import {resolve,join,relative} from 'node:path'
+import {fastAllowed} from '../upload/speed.mjs'
 import {evidence} from '../upload/architecture.mjs'
 import {schedule,fastRejected,parseSlots,batchSize,CANDIDATES_PER_TASK} from './queue.mjs'
 import {connect,scrub} from './mcp.mjs'
@@ -20,7 +21,8 @@ const submit=flag==='--submit='+shots.length
 if(!submit && flag!=='--collect') throw Error('Use --collect or confirm the exact number of grids with --submit=N')
 // Archived plans larger than today's limit remain readable and collectible.
 if(submit)console.log(batchSize(shots.length))
-const check=await compile(plan,{...loadConfig(),defaultVersion:'9',defaultSpeed:'fast'})
+// Verify the archive before applying today's permission per shot.
+const check=await compile(plan,{...loadConfig(),defaultVersion:'9',defaultSpeed:'fast'},{relaxOnly:plan.relaxOnly===true})
 const refs=submit?referencePairs(plan):null
 if(submit&&comparison)checkComparison(plan,refs.pairs)
 const jobs=shots.map((s,i)=>{
@@ -54,7 +56,7 @@ const readers=[]
 let relax=false
 async function start(j){
   const args={...j.s.args}
-  if(relax&&!j.explicitSpeed)args.speed='relax'
+  if(!fastAllowed()||relax&&!j.explicitSpeed)args.speed='relax'
   const tool=j.s.structure?'submit_architecture':'submit_imagine'
   const info={speed:args.speed,version:args.version,mode:j.s.structure?.mode,referenceCount:(args.edit_refs??args.image_prompts)?.length??0,styleCount:args.style_refs?.length??0,styleWeight:args.style_weight}
   j.log('submitting',info)
@@ -70,6 +72,7 @@ async function start(j){
       response=await call(tool,{...args,speed:'relax',confirm:true})
     }
     const {job_ids,prompt_sent}=response
+    if(response.speed)info.speed=response.speed
     if(job_ids?.length)j.log('accepted',{job_ids,prompt_sent:prompt_sent?.replace(/https?:\/\/\S+/g,'[link]'),...info})
     if(job_ids?.length!==1)throw Error('Unexpected job count, check recent jobs')
     j.id=job_ids[0]

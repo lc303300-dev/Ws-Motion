@@ -42,6 +42,7 @@ export async function sendArchitecture(args,ctx,resolve=resolveHandle){
     const r=mode==='edit'
       ?await submitEdit(ctx.client,args.edit_refs.map(h=>resolve(h)),command,args.prompt,ctx.signal,{hashes:args.edit_refs.map(h=>h.slice(6))})
       :await submitImagine(ctx.client,command,{speed:args.speed,private:args.private,imagePromptCount:args.image_prompts?.length??0})
+    if(mode==='edit')return {job_ids:r.jobIds,prompt_sent:preview.replace(/ --(fast|relax)$/,' --'+r.speed),mode,speed:r.speed}
     return {job_ids:r.jobIds,prompt_sent:preview,mode}
   }catch(e){
     // Never forward error metadata containing private asset URLs.

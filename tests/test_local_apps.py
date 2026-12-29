@@ -112,6 +112,17 @@ class LocalAppsTest(unittest.TestCase):
         for name in ("blender", "ableton"):
             (self.apps / name).touch()
 
+    def test_fast_requires_separate_grant(self):
+        from motionforge.studio.local_apps import app_permissions
+        name = "wsmj-fast"
+        self.assertFalse(app_permissions()[name])
+        self.assertEqual(check_app(name)["status"], "仅 Relax")
+        self.assertTrue(check_app(name, action="enable")["enabled"])
+        self.assertTrue(app_permissions()[name])
+        self.assertTrue(check_app(name)["enabled"])
+        self.assertFalse(check_app(name, action="disable")["enabled"])
+        self.assertFalse(app_permissions()[name])
+
     @patch("motionforge.studio.local_apps.subprocess.run")
     def test_switch_blocks_agent_and_status(self, run):
         from motionforge.blender.bridge import doctor

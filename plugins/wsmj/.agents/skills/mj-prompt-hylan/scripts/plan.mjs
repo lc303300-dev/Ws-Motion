@@ -1,7 +1,9 @@
 import { readFileSync, mkdirSync, writeFileSync, existsSync } from 'node:fs'
 import { resolve, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { app,withReferences } from '../../../../upload/app.mjs'
+import { app } from '../../../../vendor/@thenavidm/midjourney-mcp-cli/dist/app.js'
+import { fastAllowed } from '../../../../upload/speed.mjs'
+import { withReferences } from '../../../../upload/app.mjs'
 import { loadConfig } from '../../../../vendor/@thenavidm/midjourney-mcp-cli/dist/config.js'
 
 import {architecturePrompt} from '../../../../upload/architecture.mjs'
@@ -42,10 +44,10 @@ function parse(line,problems) {
 }
 const nameOK = s => typeof s==='string' && /^[\p{L}\p{N}_-]{1,64}$/u.test(s) &&
   !/^(?:con|prn|aux|nul|com\d|lpt\d)$/i.test(s)
-export async function compile(input, defaults=loadConfig(), {localPreview=false}={}) {
+export async function compile(input, defaults=loadConfig(), {localPreview=false,relaxOnly=!fastAllowed()}={}) {
   // For a pre-upload dry run only. The mocked client below never contacts MJ.
   // The batch checks real receipts before archive and again before submission.
-  const serializer=localPreview?withReferences(tool,ref=>'https://preview.invalid/'+ref.slice(6)+'.png'):tool
+  const serializer=withReferences(tool,localPreview?ref=>'https://preview.invalid/'+ref.slice(6)+'.png':undefined)
   const {project,version,shots,shared={},references=[]}=input
   check(nameOK(project) && /^v\d{2,}$/.test(version),'项目名限文字、数字、下划线和短横线，归档版本示例 v01')
   check(Array.isArray(shots) && shots.length,'没有镜头')
@@ -65,6 +67,7 @@ export async function compile(input, defaults=loadConfig(), {localPreview=false}
     }
     const explicitSpeed=!!args.speed
     args.speed??=defaults.defaultSpeed
+    if(relaxOnly)args.speed='relax'
     if(!args.niji) args.version??=defaults.defaultVersion
     const v=args.version
     verify(!v || /^\d+(?:\.\d+)?$/.test(v),'版本号格式错误')
@@ -107,10 +110,10 @@ export async function compile(input, defaults=loadConfig(), {localPreview=false}
     const client={config:{...defaults,refreshView:false},userId:async()=>'local',
       request:async()=>({job_id:'00000000-0000-0000-0000-000000000000'})}
     const preview=await serializer.handler(previewArgs,{config:defaults,client})
-    plans.push({...shot,args,explicitSpeed,preview:preview.prompt_sent,
+    plans.push({...shot,args,explicitSpeed,preview:preview.prompt_sent+(args.speed==='relax'?' --relax':''),
       ...(moodboard?{pendingMoodboard:moodboard}:{}),output:join('outputs',project,version,shot.id)})
   }
-  return {project,version,shared,references,shots:plans}
+  return {project,version,shared,references,relaxOnly,shots:plans}
 }
 export function archive(plan,root=process.cwd()){
   const dir=join(root,'prompts',plan.project)

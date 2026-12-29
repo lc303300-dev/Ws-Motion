@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os'
 import {join,resolve} from 'node:path'
 import {schedule,fastRejected,batchSize,parseSlots} from './queue.mjs'
 import {board,editSpec} from './board.mjs'
+import {fastAllowed} from '../upload/speed.mjs'
 import {checkInputs,checkPair,referencePairs,checkComparison} from './input.mjs'
 import {createHash} from 'node:crypto'
 import {spawnSync} from 'node:child_process'
@@ -44,7 +45,7 @@ test('B workflow uses scene and character in order, keeps style local and restor
     assert.equal(shot.preview.match(/mjref:/g).length,2)
     assert.doesNotMatch(shot.preview,/https?:|--(?:sref|oref|sw|ow)\b|references\//)
     assert.equal(shot.args.version,'9')
-    assert.equal(shot.args.speed,'fast')
+    assert.equal(shot.args.speed,fastAllowed()?'fast':'relax')
     mkdirSync('logs')
     mkdirSync(shot.output,{recursive:true})
     writeFileSync('logs/NewCampaign-v01-S01.jsonl',JSON.stringify({status:'accepted',job_ids:['abc']}))

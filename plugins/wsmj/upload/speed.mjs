@@ -1,4 +1,10 @@
+import {lstatSync} from 'node:fs'
 import {fastRejected} from '../batch/queue.mjs'
+
+export function fastAllowed(){
+  try { return lstatSync(new URL('../../apps/wsmj-fast',import.meta.url)).isFile() }
+  catch { return false }
+}
 
 // Evaluated inside the dedicated tab. Only the boolean leaves the page.
 export function visibleZero(text=document.body?.innerText??''){
@@ -48,7 +54,7 @@ async function zeroVisible(client){
   return !!page?.evaluateInPage && await page.evaluateInPage('('+visibleZero.toString()+')()')===true
 }
 
-export function withSpeed(tool, batch=false) {
+export function withSpeed(tool, batch=false, allowed=fastAllowed) {
   if(tool.name==='whoami')return Object.freeze({...tool,async handler(args,ctx){
     const result=await tool.handler(args,ctx)
     if(!result.signed_in)return result
@@ -56,7 +62,8 @@ export function withSpeed(tool, batch=false) {
   }})
   if (!['submit_imagine','imagine','submit_architecture'].includes(tool.name)) return tool
   return Object.freeze({...tool,async handler(args,ctx) {
-    if (args.edit_refs || args.speed==='turbo') return tool.handler(args,ctx)
+    if (!allowed()) args={...args,speed:'relax'}
+    if (args.edit_refs) return tool.handler(args,ctx)
     let switched=false, sent
     const client=new Proxy(ctx.client,{get(target,key){
       if(key!=='request'){
@@ -74,9 +81,10 @@ export function withSpeed(tool, batch=false) {
           const body={...opts.body,prompt:sent,f:{...opts.body.f,mode:'fast'}}
           return checked(await target.request(url,{...opts,body,noRetry:true}),'Relax')
         }
-        if(opts?.body?.f?.mode==='relax')return relax()
+        if(args.speed==='relax'||opts?.body?.f?.mode==='relax'||!allowed())return relax()
         if(opts?.body?.f?.mode!=='fast')return target.request(url,opts)
         const zero=await zeroVisible(target)
+        if(!allowed())return relax()
         if(!zero) try {
           const raw=await target.request(url,opts)
           if(!quotaFailure(raw)){

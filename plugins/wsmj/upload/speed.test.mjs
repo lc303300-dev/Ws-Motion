@@ -1,6 +1,15 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {withSpeed,quotaFailure,visibleZero} from './speed.mjs'
+import {withSpeed as wrapSpeed,quotaFailure,visibleZero} from './speed.mjs'
+const withSpeed=(tool,batch)=>wrapSpeed(tool,batch,()=>true)
+test('switch disabled during quota check forces Relax on the same request',async()=>{
+  let enabled=true
+  const client={transport:{evaluateInPage:async()=>{enabled=false;return false}},
+    request:async(_,opts)=>{assert.equal(opts.body.prompt,'lake --relax');return {job_ids:['ok']}}}
+  const tool=wrapSpeed({name:'imagine',handler:(args,c)=>c.client.request('/api/submit-jobs',
+    {body:{f:{mode:args.speed},prompt:'lake'}})},true,()=>enabled)
+  assert.equal((await tool.handler({speed:'fast'},{client})).speed,'relax')
+})
 test('visible zero goes directly to Relax without a Fast submission',async()=>{
   for(const label of ['Fast Hours: 0','Fast GPU Time\n0.00 / 15 hours','Fast time: 0 min left'])
     assert.ok(visibleZero(label))

@@ -536,6 +536,40 @@ for (const row of appRows) {
   }
 }
 let switchRead = 0;
+const speedGroup = $("wsmj-fast");
+const speedError = $("wsmj").querySelector('[role="alert"]');
+const speedButtons = speedGroup.querySelectorAll("button");
+function showSpeed(fast) {
+  if (speedGroup.ariaBusy === "true") return;
+  for (const button of speedButtons) {
+    button.disabled = typeof fast !== "boolean";
+    if (button.disabled) button.removeAttribute("aria-pressed");
+    else button.setAttribute("aria-pressed", String((button.dataset.mode === "fast") === fast));
+  }
+}
+for (const button of speedButtons) {
+  button.addEventListener("click", async () => {
+    if (speedGroup.ariaBusy === "true" || button.getAttribute("aria-pressed") === "true") return;
+    const fast = button.dataset.mode === "fast";
+    const action = fast ? "enable" : "disable";
+    speedGroup.ariaBusy = "true";
+    speedError.hidden = true;
+    for (const option of speedButtons) option.disabled = true;
+    try {
+      const response = await fetch(`/api/settings/apps/wsmj-fast/${action}`, {
+        method: "POST", headers: { "X-Studio-Action": action + "-wsmj-fast" },
+      });
+      if (!response.ok || (await response.json()).enabled !== fast) throw Error();
+      try { localStorage.setItem("motion.app-switch", String(Date.now())); } catch {}
+    } catch {
+      speedError.textContent = "无法确认速度设置，请重新检测。";
+      speedError.hidden = false;
+    } finally {
+      speedGroup.ariaBusy = "false";
+      await refreshSwitches();
+    }
+  });
+}
 async function refreshSwitches() {
   const ticket = ++switchRead;
   try {
@@ -544,6 +578,7 @@ async function refreshSwitches() {
     if (!response.ok) throw Error();
     const flags = await response.json();
     if (ticket !== switchRead) return;
+    showSpeed(flags["wsmj-fast"]);
     for (const row of appRows) {
       if (row.ariaBusy === "true" || typeof flags[row.id] !== "boolean") continue;
       const toggle = row.querySelector(".app-switch");
@@ -562,6 +597,7 @@ async function refreshSwitches() {
     }
   } catch {
     if (ticket !== switchRead) return;
+    showSpeed(undefined);
     for (const row of appRows) {
       if (row.ariaBusy === "true") continue;
       row.querySelector("b").textContent = "授权状态未知";

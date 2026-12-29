@@ -15,7 +15,8 @@ from motionforge.io import file_version, regular_file
 APP_DIR = Path(__file__).resolve().parents[2] / ".motionforge/apps"
 NATIVE = {"blender": "Blender", "ableton": "Ableton Live 12 Suite", "codex": "Codex CLI"}
 SWITCH = ("enable", "disable")
-APP_ACTIONS = {"blender": SWITCH, "codex": SWITCH, "ableton": (*SWITCH, "start"), "wsmj": (*SWITCH, "start")}
+APP_ACTIONS = {"blender": SWITCH, "codex": SWITCH, "ableton": (*SWITCH, "start"),
+               "wsmj": (*SWITCH, "start"), "wsmj-fast": SWITCH}
 
 
 def require_enabled(name):
@@ -191,6 +192,9 @@ def _native(name, action, start):
         elif action == "disable":
             marker.unlink(missing_ok=True)
         token = permission(name)
+        if name == "wsmj-fast":
+            return dict(enabled=bool(token), status="允许 Fast" if token else "仅 Relax",
+                        detail="开启后默认使用 Fast，会消耗 Fast 时长。" if token else "所有新提交的任务仅使用 Relax。")
         if not token:
             return _off(name)
         key = (name, token, start)
@@ -223,7 +227,7 @@ def _native(name, action, start):
 
 def check_app(name, *, start=False, action="status"):
     try:
-        if name in NATIVE:
+        if name in NATIVE or name == "wsmj-fast":
             return _native(name, action, start)
         lock = _locks[name]
         if not lock.acquire(blocking=False):

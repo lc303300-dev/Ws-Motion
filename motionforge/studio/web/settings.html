@@ -48,10 +48,17 @@
       </div>
       <div class="provider-row" id="wsmj" role="group">
         <div><strong>WsMJ · Midjourney</strong><span class="minor"></span></div>
-        <button class="app-switch" type="button" role="switch" aria-label="允许 Agent 调用 WsMJ · Midjourney" aria-checked="false" disabled></button>
         <b>等待检测</b>
         <button id="start-wsmj" type="button" hidden data-icon="play">后台启动</button>
         <button id="enable-wsmj" type="button" hidden data-icon="sync">更新</button>
+        <div class="mj-controls">
+          <div id="wsmj-fast" role="group" aria-label="WsMJ 生成速度">
+            <button type="button" data-mode="relax" title="仅使用 Relax" disabled>Relax</button>
+            <button type="button" data-mode="fast" title="允许使用 Fast，会消耗 Fast 时长" disabled>Fast</button>
+          </div>
+          <button class="app-switch" type="button" role="switch" aria-label="允许 Agent 调用 WsMJ · Midjourney" aria-checked="false" disabled></button>
+        </div>
+        <small class="provider-result" role="alert" data-error="true" hidden></small>
       </div>
     </section>
     <fieldset id="settings-controls" class="settings-controls" disabled>

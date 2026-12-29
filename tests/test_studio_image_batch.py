@@ -281,6 +281,18 @@ class BatchTests(unittest.TestCase):
         self.generate.assert_not_called()
         self.queue.assert_not_called()
 
+    def test_mj_fast_settings_switch(self):
+        name = "wsmj-fast"
+        control = self.routes["control_local_app"]
+        with self.assertRaises(HTTPException) as denied:
+            control(name, "enable", self.local_request())
+        self.assertEqual(denied.exception.status_code, 403)
+        for action, enabled in (("enable", True), ("disable", False)):
+            request = self.local_request()
+            request.headers["X-Studio-Action"] = f"{action}-{name}"
+            self.assertEqual(control(name, action, request)["enabled"], enabled)
+            self.assertEqual(self.routes["app_switches"]()[name], enabled)
+
     def switch(self, action):
         request = self.local_request()
         request.headers["X-Studio-Action"] = action + "-codex"
