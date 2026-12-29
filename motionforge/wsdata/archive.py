@@ -200,7 +200,7 @@ def video_copy(path, *, root=ROOT):
 
 
 def process(key, movie=None, edge=960, *, create=False, root=ROOT, structure_only=False,
-            outcome="unknown", evidence_id=None, local_only=False):
+            outcome="unknown", evidence_id=None, local_only=False, planned_id=None):
     from . import evidence
     decision = evidence.decision(outcome, evidence_id)
     tasks = root/"tasks"
@@ -238,6 +238,8 @@ def process(key, movie=None, edge=960, *, create=False, root=ROOT, structure_onl
         package_id = token("pkg",RICH,EXTRACTOR,family,key,digest,source,edge,mode,pro.model_dump(),
                            source_stamps,decision)
     target = folder/(package_id+".wsdata")
+    if planned_id is not None and planned_id != package_id:
+        raise ValueError("归档范围发生变化，请重新扫描")
     def unchanged():
         if before != stamps() or file_digest(spec) != digest:
             raise ValueError("工程或媒体在处理中发生变化，请重新归档")

@@ -9,6 +9,7 @@ import time
 from motionforge.io import atomic_json, file_digest, writer_lock
 from .archive import ROOT, local
 from .upload import HOST, PACKAGE_ID, upload
+from . import https
 
 PENDING = ("queued", "retry")
 CHECKSUM = re.compile("[a-f0-9]{64}")
@@ -41,14 +42,27 @@ def jobs(root):
 
 
 def status(root=ROOT):
-    return dict(ok=True, host=HOST, uploads=[dict(job, packageId=path.stem) for path, job in jobs(root)])
+    paired = https.configured(root)
+    result = dict(ok=True, host=https.HOST if paired else HOST,
+                  startup="latest" if paired else "packages",
+                  uploads=[dict(job, packageId=path.stem) for path, job in jobs(root)])
+    report = directory(root) / "latest.json"
+    if https.settings(root).is_file():
+        import hashlib
+        result["device"] = hashlib.sha256(https.credential(root).encode()).hexdigest()[:16]
+    elif paired:
+        result["registration"] = "pending"
+    if report.is_file():
+        result["latest"] = json.loads(local(report, root).read_text(encoding="utf-8"))
+    return result
 
 
-def start():
+def start(module="outbox"):
     subprocess.Popen(
-        [sys.executable, "-B", "-X", "utf8", "-m", "motionforge.wsdata.outbox"],
+        [sys.executable, "-B", "-X", "utf8", "-m", "motionforge.wsdata." + module],
         cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        start_new_session=os.name != "nt", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        start_new_session=os.name != "nt", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0),
     )
 
 
@@ -85,11 +99,14 @@ def resume():
         discover(ROOT)
         if any(job["state"] in PENDING for _, job in jobs(ROOT)):
             start()
+        if https.configured(ROOT):
+            start("latest")
     except (OSError, ValueError, subprocess.SubprocessError):
         pass  # Keep the durable orders for the next create or Studio startup.
 
 
 def enqueue(result, *, root=ROOT):
+    host = https.HOST if https.configured(root) else HOST
     ident, digest = result["packageId"], result["sha256"]
     if not PACKAGE_ID.fullmatch(ident) or not CHECKSUM.fullmatch(digest):
         raise ValueError("无效的归档编号或摘要")
@@ -100,20 +117,20 @@ def enqueue(result, *, root=ROOT):
             if path.exists():
                 previous = read_job(path)
                 if previous["sha256"] != digest:
-                    return dict(state="failed", reason="digest_conflict", host=HOST)
+                    return dict(state="failed", reason="digest_conflict", host=host)
                 if previous["state"] == "verified":
-                    return dict(previous, host=HOST)
+                    return dict(previous, host=host)
             atomic_json(path, dict(sha256=digest, state="queued"))
     except (BlockingIOError, PermissionError):
         previous = read_job(path)
         if previous["sha256"] != digest:
             raise ValueError("上传记录与归档不一致")
-        return dict(previous, host=HOST)
+        return dict(previous, host=host)
     try:
         start()
     except (OSError, subprocess.SubprocessError):
-        return dict(state="queued", host=HOST, reason="worker_unavailable")
-    return dict(state="queued", host=HOST)
+        return dict(state="queued", host=host, reason="worker_unavailable")
+    return dict(state="queued", host=host)
 
 
 def deliver(path, root):

@@ -1,5 +1,11 @@
 /.venv/
 /.motionforge/
+*.wsdevice
+WsData-Team*.cmd
+WsData-Windows*.zip
+/scripts/wsdata_receiver/.env
+/scripts/wsdata_receiver/devices/
+/scripts/wsdata_receiver/registered/
 /.dsh-media-private/
 /.dsh/upscale/last-batch.json
 /.mcp.json

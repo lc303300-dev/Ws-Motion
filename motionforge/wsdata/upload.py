@@ -55,6 +55,11 @@ def upload(package, *, host, check=False, root=ROOT, expected_id=None, expected_
             raise ValueError("归档与排队时不一致，未上传")
         if file_version(path.stat()) != before or file_digest(path) != digest:
             raise ValueError("归档在准备上传时发生变化")
+        from . import https
+        key = https.credential(root)
+        if key:
+            return dict(https.send(copy, key, remote.split("/")[-1], ident, digest),
+                        unredacted=checked.get("unredacted", False))
         final = ident + ".wsdata"
         pending = "." + uuid4().hex + ".part"
 

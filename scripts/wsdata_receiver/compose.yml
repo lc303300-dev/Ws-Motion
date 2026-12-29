@@ -1,0 +1,20 @@
+services:
+  wsdata-ingest:
+    build: .
+    restart: unless-stopped
+    user: "${WS_UID}:${WS_GID}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 384m
+    pids_limit: 48
+    volumes:
+      - ./devices:/devices:ro
+      - ./registered:/registered
+      - ../inbox:/data/inbox
+      - ../checks:/data/checks
+    networks: [tunnel]
+networks:
+  tunnel:
+    external: true
+    name: "${WS_TUNNEL_NETWORK:?set the existing tunnel network in .env}"

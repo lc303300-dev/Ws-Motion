@@ -6,7 +6,7 @@ def add_command(commands):
     cmd = commands.add_parser("wsdata", help=description, description=description)
     actions = cmd.add_subparsers(dest="action", required=True)
     for verb in ("plan", "create"):
-        sub = actions.add_parser(verb, help="Inspect one version" if verb == "plan" else "Archive and queue SFTP to macmini-ts")
+        sub = actions.add_parser(verb, help="Inspect one version" if verb == "plan" else "Archive and queue transfer to the Mac mini")
         sub.add_argument("project", help="Exact Studio project or version ID")
         mode = sub.add_mutually_exclusive_group()
         mode.add_argument("--movie", help="Use this delivery MP4 instead of rendering the full timeline")
@@ -19,14 +19,16 @@ def add_command(commands):
         sub.add_argument("--outcome", choices=["unknown","internal_pass","approved","rejected","published"],default="unknown")
         sub.add_argument("--evidence-id", help="Reference to an existing acceptance record for this version")
     actions.add_parser("status", help="Read local background upload states and receipts")
+    actions.add_parser("pair", help="Enable HTTPS and auto-upload the latest saved version per project, including drafts").add_argument("file")
+    actions.add_parser("latest", help="Preview latest saved version IDs without archiving or uploading")
     actions.add_parser("verify", help="Recheck one local package and its media").add_argument("package")
     actions.add_parser("video", help="Verify and copy the silent proxy beside the package").add_argument("package")
     compare = actions.add_parser("compare", help="Compare stable placements and proxy samples of two packages")
     compare.add_argument("before")
     compare.add_argument("after")
-    send = actions.add_parser("upload", help="Send one named archive over SSH/SFTP to the Mac mini")
+    send = actions.add_parser("upload", help="Send one named archive via paired HTTPS or operator SFTP")
     send.add_argument("package", help="One .wsdata file in the workspace. Full archives contain unredacted text and images.")
-    send.add_argument("--to", required=True, choices=["macmini-ts"], help="Configured operator SSH alias")
+    send.add_argument("--to", required=True, choices=["macmini-ts"], help="Mac mini destination (uses HTTPS when paired)")
     send.add_argument("--check", action="store_true", help="Use the separate checks folder instead of the production inbox")
     cmd.set_defaults(handler=run)
 
@@ -38,6 +40,12 @@ def run(args):
     if args.action == "status":
         from .outbox import status
         result = status()
+    elif args.action == "pair":
+        from .https import pair
+        result = pair(args.file)
+    elif args.action == "latest":
+        from .latest import selected, ROOT
+        result = dict(ok=True, projects=dict(selected(ROOT)))
     elif args.action == "upload":
         from .upload import upload
         result = upload(Path(args.package), host=args.to, check=args.check)
