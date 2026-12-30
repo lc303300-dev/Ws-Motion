@@ -89,13 +89,17 @@ def current():
                 "vendor/@thenavidm/midjourney-mcp-cli/dist/transport/cdp.js")))
 
 
-def configure(enable):
+def configure(enable, *, update_only=False):
     import msvcrt
     # The lock also covers CLI vs Studio. Data directories are never swapped.
     HOME.mkdir(parents=True, exist_ok=True)
     with (HOME / "install.lock").open("a+b") as lock:
         lock.seek(0)
         msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        if update_only:
+            from .controller import authorized
+            if not enable or not authorized():
+                raise ValueError("WsMJ 未授权，无法更新。")
         if not enable:
             (HOME / "enabled").unlink(missing_ok=True)
             return
@@ -113,6 +117,12 @@ def configure(enable):
                 try:
                     for name in ("releases", "bun.exe", "vendor", "bunfig.toml",
                                  "tsconfig.json", *FILES, "installed.txt"):
+                        if update_only and name == "releases" and (HOME / TRAY).is_file() and all(
+                            (HOME / p.relative_to(stage)).is_file() and
+                            (HOME / p.relative_to(stage)).read_bytes() == p.read_bytes()
+                            for p in (stage / "tray").rglob("*") if p.is_file()
+                        ):
+                            continue
                         entry = stage / name
                         dest = HOME / entry.name
                         if dest.exists():
@@ -128,4 +138,5 @@ def configure(enable):
                     raise
         for folder in ("references", "outputs", "logs", "prompts", "briefs", ".local"):
             (HOME / folder).mkdir(exist_ok=True)
-        (HOME / "enabled").touch()
+        if not update_only:
+            (HOME / "enabled").touch()

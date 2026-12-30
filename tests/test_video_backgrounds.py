@@ -267,7 +267,7 @@ class VideoPromptTests(unittest.TestCase):
 
     @patch.object(bg, "run_json", return_value={"confirmationRequired": False, "totalMaxCredits": 20})
     @patch.object(bg.APISettings, "dreamina_command", side_effect=command_args)
-    def test_batch_fallback_annotates_blocked_needs_credit(self, command, cli):
+    def test_batch_fallback_blocks_without_asking_for_credits(self, command, cli):
         p01 = self.root / "gfx" / "p01"
         p01.mkdir(parents=True)
         bg.save_json(p01 / "gfx.json", {})
@@ -280,7 +280,10 @@ class VideoPromptTests(unittest.TestCase):
             "p02": {"mode": "generate", "prompt": "树叶摇动。"},
         }}
         result = bg.generate(plan, p01.parent, self.root, "test", 5, 30, 60)["shots"]
-        self.assertEqual(result["p01"]["status"], "needs-credit")
+        self.assertEqual(result["p01"]["status"], "blocked")
+        self.assertEqual(result["p01"]["reasonCode"], "batch-blocked")
+        self.assertEqual(result["p01"]["minimumCreditCeiling"], 20)
+        self.assertFalse(any("run" in call.args[0] for call in cli.call_args_list))
         self.assertEqual(result["p01"]["batchBlockedBy"], ["p02"])
         self.assertEqual(result["p02"]["status"], "fallback")
 

@@ -15,6 +15,7 @@
   <link rel="stylesheet" href="/static/story-references.css">
   <link rel="stylesheet" href="/static/story-source-list.css">
   <link rel="stylesheet" href="/static/story-ad.css">
+  <link rel="stylesheet" href="/static/finishing.css">
   <link rel="stylesheet" href="/static/actions.css">
   <script type="module" src="/static/js/navigation.js"></script>
 </head>
@@ -30,13 +31,18 @@
       <button id="story-mode" aria-pressed="true" title="剧情" aria-label="剧情"><svg viewBox="0 0 20 20"><path d="M1 5h4v10H1zM8 3h5v14H8zM16 5h3v10h-3z"/></svg>剧情</button>
       <button id="motion-mode" aria-pressed="false" title="Motion" aria-label="Motion"><svg viewBox="0 0 20 20"><path d="m10 2 8 8-8 8-8-8Z M7 10l3-3 3 3-3 3Z"/></svg>Motion</button>
       <button id="cut-mode" aria-pressed="false" title="剪辑" aria-label="剪辑"><svg viewBox="0 0 20 20"><path d="M3 5h5v10H3zM12 5h5v10h-5zM10 2v16"/></svg>剪辑</button>
+      <button type="button" id="mcp-mode" aria-pressed="false" disabled title="MCP · 关联工程与精修" aria-label="MCP" aria-controls="mcp-workspace">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M9 6l3-3a3.54 3.54 0 0 1 5 5l-3 3m-5 3-2 2a3.54 3.54 0 1 1-5-5l3-3m1 6 8-8"/></svg>MCP
+      </button>
     </div>
     <div class="workspace-actions">
       <button data-agent-connect type="button" disabled aria-haspopup="dialog">连接 Agent</button>
       <span id="version"></span>
       <button id="review-link" type="button">审阅</button>
+      <button id="export-link" type="button" class="primary" hidden>导出</button>
     </div>
   </header>
+  <section id="mcp-workspace" aria-label="MCP · 关联工程与精修" hidden></section>
   <nav id="story-nav" aria-label="剧情工作区">
     <div class="scope">
       <select id="episode-filter" aria-label="选择作品" hidden></select>

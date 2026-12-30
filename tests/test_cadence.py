@@ -217,6 +217,9 @@ class SourceClock(unittest.TestCase):
     def test_draft_preserves_source_clock_and_includes_original_once(self):
         path, project = self.project()
         target = self.root / "剪映.zip"
+        with self.assertRaisesRegex(ValueError, "对齐副本"):
+            export_zip(path, project, noop, noop, noop, target=target, include_media=False)
+        self.assertFalse(target.exists())
         result = export_zip(path, project, noop, noop, noop, target=target)
         self.assertEqual(result["isolatedLayers"], [])
         self.assertEqual(len(result["alignedSources"]), 1)

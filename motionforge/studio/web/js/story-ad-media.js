@@ -85,6 +85,8 @@ export function adMedia(ctx){
 
 export function confirmAdGeneration(ctx,unit){
   const {name,model,pop,modal,el,button,read,rowButtons,request,row,submit}=ctx;
+  const limit=model.creditPolicy?.storyVideo;
+  if(!Number.isInteger(limit))return ctx.message("未取得本轮积分上限，请重新读取。",true);
   if(ctx.saved("lines","execution"))return ctx.message("文字稿有未保存的修改，请先回到镜头卡核对。",true);
   const area=modal("即梦视频 · 选择镜头组");
   pop.dataset.ad="generate";
@@ -113,7 +115,7 @@ export function confirmAdGeneration(ctx,unit){
       if(!result)return;
       if(!recipient.check())return sync();
     }
-    request("prompts","只生成勾选的广告片镜头组 "+units.join("、")+"。使用各组已核对的原文和用图，衔接动作并入前镜，保留后期字幕和标识给剪辑。总价不明或超过 100 积分时暂停，结果回到即梦选片。",
+    request("prompts","只生成勾选的广告片镜头组 "+units.join("、")+"。使用各组已核对的原文和用图，衔接动作并入前镜，保留后期字幕和标识给剪辑。总价不明或超过 "+limit+" 积分时暂停，结果回到即梦选片。",
       {generate:{units,assets,permission:"generate-this-episode-with-quoted-total-at-most-100"}});
   },"primary");
   function sync(){
@@ -121,7 +123,7 @@ export function confirmAdGeneration(ctx,unit){
     count.textContent=selected.size+" / "+videos.length+" 组 · "+seconds(total,model.plan.fps)+" 秒";
     const key=batch.value.trim();
     const occupied=existing.filter(s=>selected.has(s.unit)&&s.takes.some(t=>t.id===key&&(t.assetId||t.submitId||t.status!=="pending")));
-    info.textContent=occupied.length?"已提交或已完成，请新建批次保留原版。":"确认后同步到分镜画布。整批报价不明或超过 100 积分会暂停。";
+    info.textContent=occupied.length?"已提交或已完成，请新建批次保留原版。":"确认后同步到分镜画布。整批报价不明或超过 "+limit+" 积分会暂停。";
     ok.disabled=!recipient.check()||!recipient.target||!key||!!occupied.length||!selected.size;
     all.disabled=!items.length;all.textContent=items.length&&items.every(b=>b.checked)?"取消全选":"全选可生成";
   }

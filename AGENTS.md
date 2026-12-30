@@ -1,12 +1,23 @@
-- 用户要求推送时，默认推送到正式分支 `origin/main`。仅用户明确指定测试分支时才推送到测试分支。
-- 主 Agent，轻用户。量大可自动用CLI分派，默认最便宜模型最低档，按难度调整。插件回读与UI取舍见AGENT-WORKFLOWS.md。
-- 微信改稿含截图混审只读核对，1、2…列镜头改法，询问待用户明确确认再改，聊天回复无效。
-- MJ默认用户选片，含试跑追加改稿，只交审阅链接，缺项简报。仅核任务文件链接，禁看候选、缩略图、拼图、截图及贴图点评推荐，用户明示除外，高于技能及批次。必读速度规则，wsmj-fast 仅用户手动开启，关闭时只用 Relax，开启后默认Fast，余额耗尽未建或复核两次无任务自动转Relax一次。
-- 增改动作跑knowledge/guides/shot-plan.md，效果优先，禁省分硬凑，超额先问。
-- 视频默认同步音效免问无音乐，独立音频默认Sound。即梦图片正文用@素材全名，提交按素材ID绑节点。多图仅参考，不锁首尾帧或逐图复刻。用户优先。
-- 即梦新画布 YYYYMMDD · 项目名（本地创建日）。24fps预排，入库核时间戳帧率，分镜对齐主素材。常速原片，慢放才补帧。按任务合计分镜净长向上取整秒，至少4秒，剪辑按帧保时长。
-- 仅开Studio调一次wsmotion_studio_start，apiReady真即回URL。无MCP用 .venv\Scripts\python.exe -m motionforge studio --detach。禁预查、读文档工程、开浏览器。状态用wsmotion_studio_status。重启清空撤销。
-- 跨模块首选wsmotion_workspace，禁整读大spec.json。仅用户要求或接口无法核验时最小查UI。
-- 开发必读architecture_blueprint.md第0节及规范技术基线、编码红线、Agent优先。仅写本仓库，禁Node/npm和PowerShell管道改中文。
-- 制片改剪生成先读核心硬约束及相关章。新片获答才开工，续作先handoff，选镜先intake。剪辑先inspect summary:true，按稳定ID试算再提交。明示才导出。
-- 三维首选内置Three.js、Cinema。先查API池及settings/apps，限开启可用项，关闭禁搜索探测调用、自授绕行。即梦限motionforge dreamina，整批超100积分或价不明停。安装更新迁移按WINDOWS-DEPLOYMENT.md查神经增强。
+推送默认origin/main，测试分支须明示。
+
+主 Agent，轻用户。自主选授权CLI并行，默认最便宜模型最低档按需调。见AGENT-WORKFLOWS.md。
+
+微信改稿含截图混审只读，1、2…列镜头改法，询问获明确确认再改，聊天回复无效。
+
+MJ含试跑追加改稿默认用户选片，只交审阅链接，缺项简报。仅核任务文件链接，禁看候选/缩略图/拼图/截图及贴图点评推荐，明示除外，优先于技能批次。必读速度规则，wsmj-fast仅用户手开，关限Relax，开默认Fast，余额耗尽未建或两次复核无任务自动转Relax一次。
+
+增改动作跑knowledge/guides/shot-plan.md，效果优先，禁省分硬凑，超额先问。
+
+视频默认同步音效免问无音乐，独立音频默认Sound。即梦正文@素材全名，按素材ID绑节点。多图仅参考，禁锁首尾或逐图复刻。用户优先。
+
+即梦新画布 YYYYMMDD · 项目名（本地创建日）。24fps预排，入库核时间戳帧率，分镜对齐主素材。常速原片，仅慢放补帧。任务净长和向上取整秒≥4，剪辑按帧保时长。
+
+仅开Studio调一次wsmotion_studio_start，apiReady真即回URL。无MCP用 .venv\Scripts\python.exe -m motionforge studio --detach。禁预查、读文档工程、开浏览器。状态用wsmotion_studio_status。重启清空撤销。
+
+跨模块首选wsmotion_workspace，禁整读大spec.json。明示或接口无法核验才最小查UI。
+
+开发必读architecture_blueprint.md第0节及规范技术基线/编码红线/Agent优先。仅写本仓，禁Node/npm和PowerShell管道改中文。
+
+制片改剪生成先读核心硬约束及相关章。新片获答才开工，续作先handoff，选镜先intake。剪辑先inspect summary:true，稳定ID试算再提交。明示才导出。
+
+3D首选内置Three.js、Cinema。先查API池、settings/apps，限开启可用项，关闭禁搜索探测调用、自授绕行。即梦限motionforge dreamina，整批超100积分或价不明停。安装更新迁移按WINDOWS-DEPLOYMENT.md查神经增强。

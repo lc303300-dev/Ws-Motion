@@ -3,13 +3,14 @@ import argparse
 import re
 from pathlib import Path
 
-from .agent_output import ROOT, page, public, read_result
+from .agent_output import ROOT, alerts, page, public, read_result
 from .io import read_spec
 from .versions import Library, delivery_for, split_key, task_projects
 
-GLOBAL = ("commands", "guides", "projects", "settings", "neural", "search", "report")
+GLOBAL = ("commands", "guides", "projects", "settings", "capabilities", "neural", "search", "report")
 PROJECT = ("overview", "deliveries", "motion", "three", "music", "backgrounds", "blender", "audio", "fonts", "assets", "color", "grade",
-           "review", "versions", "references", "bin", "exports", "timeline", "story", "drama", "ad")
+           "review", "versions", "references", "bin", "exports", "timeline", "story", "drama", "ad",
+           "continuity", "sequence", "history", "finishing", "intake")
 LIVE = {"gradeJob":"grade/job", "exportJob":"export/latest", "sessions":"agent/sessions"}
 AREAS = ("areas", *GLOBAL, *PROJECT, *LIVE)
 
@@ -94,7 +95,8 @@ def inventory(spec, area):
                     for key, row in data.get("shots", {}).items():
                         rows.append(dict(page=key, **{k:row[k] for k in ("status","state","reason","submitId",
                                          "minimumCreditCeiling","applied","file","clearedAutoCamera",
-                                         "transformWarning","batchBlockedBy") if k in row}))
+                                         "transformWarning","batchBlockedBy","reasonCode","batchCredits",
+                                         "maxCredits","quotedCredits","actualCredits","creditStatus") if k in row}))
             except (OSError, ValueError, AttributeError, TypeError):
                 rows.append({"file":path.name,"status":"unreadable"})
         return rows
@@ -110,13 +112,27 @@ def inventory(spec, area):
 
 
 def global_data(area, query, job):
+    if area == "capabilities":
+        from .studio.local_apps import app_permissions, finishing_apps
+        from .dreamina_credits import policy_summary
+        permissions = app_permissions()
+        return dict(native={
+            "story": "镜头意图、选片与入轨分别查证。选片不授予生成权。",
+            "motion": "文字、矢量、关键帧。按层试算并验帧，可用原生撤销。",
+            "cut": "原片、画面与声音，按稳定 ID 和源区间修改。查 sequence 与 continuity。",
+            "three": "内置三维与 Three.js。检查摄影机和锚点投影，几何改动回源。",
+            "cinema": "粒子、景深、拖影，画面烘焙，回源重渲。"},
+            apps=permissions, finishing=finishing_apps(permissions), credits=policy_summary(),
+            services="settings/pool 查当前授权和可用性，实际操作前按整批核价。",
+            delegation="主 Agent 自主选择直做、批处理或授权 CLI。delegate check/run/status/cancel 供纯文字核查。单方写入，按原请求查回执。")
     if area == "commands":
         return commands()
     if area == "report":
         return read_result(job)
     if area == "projects":
-        from .studio import server
-        catalog = Library(server.TASKS, task_projects(server.TASKS))
+        from .studio.runtime import tasks_root
+        tasks = tasks_root()
+        catalog = Library(tasks, task_projects(tasks))
         return [dict(id=k, title=catalog.title(k), versions=len(catalog.entries(k)),
                      archived=all(m.startswith("_archive/") for m in members))
                 for k,members in catalog.groups.items()]
@@ -141,6 +157,18 @@ def global_data(area, query, job):
 
 
 def project_data(area, spec, key, tasks):
+    if area == "intake":
+        from .intake import review_intake
+        file = spec.parent.parent / "02-work/intake.json"
+        if file.resolve() != file:
+            raise ValueError("开工记录不能是链接")
+        return review_intake(read_spec(file) if file.is_file() else {})
+    if area == "finishing":
+        from .studio.finishing import request
+        return request(spec, {"action":"list"}, project_id=key)
+    if area == "history":
+        from .studio.native_log import events, summary
+        return [summary(e) for e in reversed(events(spec))]
     if area in ("deliveries","blender","music","backgrounds"):
         return inventory(spec, area)
     if area in ("versions", "references"):
@@ -161,7 +189,7 @@ def project_data(area, spec, key, tasks):
         from .studio.source_bin import inventory as bin_inventory
         return bin_inventory(spec)
     if area == "exports":
-        from .studio.server import list_exports
+        from .studio.export_catalog import list_exports
         return list_exports(spec)
     if area == "grade":
         from .studio.grade import load, bench
@@ -207,7 +235,8 @@ def inspect(area="areas", project=None, path="", fields=None, limit=8, offset=0,
         return {"local":GLOBAL,"project":tuple(k for k in PROJECT if k != "blender" or apps["blender"]),
                 "live":list(LIVE), "apps":apps,
                 "3d":"首选内置三维工作室、Three.js render-3d、Cinema。查 guides/THREE-STUDIO。关闭的应用禁探测和调用。",
-                "help":"path: main/layers/ID or scene/objects/0. Page via offset. Repeat with since:cursor."}
+                "help":"continuity query=focus|layer:ID|shot:ID|asset:ID. sequence fields for all rows. "
+                       "capabilities for tools and delegation. Repeat with since:cursor."}
     if area not in AREAS:
         raise ValueError("未知模块，请查 workspace areas")
     from starlette.exceptions import HTTPException
@@ -215,6 +244,9 @@ def inspect(area="areas", project=None, path="", fields=None, limit=8, offset=0,
     try:
         if area == "guides":
             data = guide(path)
+        elif area == "settings" and (path == "credits" or path.startswith("credits/")):
+            from .dreamina_credits import policy_summary
+            data = {"credits":policy_summary()}
         elif area == "settings" and (path == "apps" or path.startswith("apps/")):
             from .studio.local_apps import app_permissions
             data = {"apps": app_permissions()}
@@ -235,6 +267,13 @@ def inspect(area="areas", project=None, path="", fields=None, limit=8, offset=0,
             spec, key, tasks = resolve_studio_target(project)
             if key == "." or not spec.resolve().is_relative_to(tasks.resolve()):
                 raise ValueError("仅支持工作区内已登记的版本")
+            if area in ("continuity", "sequence"):
+                from .studio.continuity import view
+                if offset or path:
+                    raise ValueError("此视图完整返回。请用 query 定位，fields 选列")
+                return view(spec, key, tasks, fields=fields,
+                            query=query or ("focus" if area == "continuity" else ""),
+                            since=since, table=area == "sequence")
             if area in LIVE:
                 from .studio.cut_agent import Studio
                 client = Studio(key, port, page=True)
@@ -261,6 +300,8 @@ def inspect(area="areas", project=None, path="", fields=None, limit=8, offset=0,
                   limit=limit, offset=offset, since=since)
     if project and not result.get("unchanged"):
         result["projectId"] = project
+    if area in ("backgrounds", "music", "report", "history") and not result.get("unchanged"):
+        result.update(alerts(public(data)))
     return result
 
 

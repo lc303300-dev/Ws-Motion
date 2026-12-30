@@ -207,7 +207,8 @@ class ExportPerfTests(unittest.TestCase):
         effects = [dict(type="lut", name=source.name, path=source.as_posix()+";bundle", value=.8)
                    for _ in range(2)]
         data = {"materials": {"effects": effects}}
-        with patch.dict("os.environ", LOCALAPPDATA=str(self.root)):
+        with patch.dict("os.environ", LOCALAPPDATA=str(self.root)), \
+                patch("motionforge.studio.local_apps.permission", return_value="synthetic-grant"):
             self.assertEqual(bind_local_luts(data), 0)
             entries = [dict(path=str(wrong)), dict(path=str(source)), dict(path=str(library/"missing.cube"))]
             cfg.write_text(json.dumps(entries), encoding="utf-8")
@@ -306,6 +307,21 @@ class ExportPerfTests(unittest.TestCase):
                 settings = json.loads((Path(result["resources"]) / notes).read_text(encoding="utf-8"))
             self.assertTrue(settings["adjustments"][0]["enabled"])
             self.assertEqual(settings["adjustments"][0]["id"], "ai")
+        with self.assertRaises(HTTPException):
+            api["/api/export"](Export(format="premiere", originalsOnly=True, includeMedia=False))
+        job = api["/api/export"](Export(format="jianying", originalsOnly=True, includeMedia=False,
+                                        outputName="轻量交接"))
+        for _ in range(300):
+            state = api["/api/export/{job_id}"](job["jobId"])
+            if state["status"] in ("done", "failed"):
+                break
+            time.sleep(.02)
+        self.assertEqual(state["status"], "done", state)
+        self.assertEqual(state["render"]["requiresRelink"], 1)
+        with zipfile.ZipFile(state["render"]["output"]) as z:
+            self.assertFalse(any(n.endswith(".mp4") for n in z.namelist()))
+            self.assertTrue(json.loads(z.read("media-manifest.json"))["neuralSettingsOnly"])
+        self.assertEqual(spec.read_bytes(), before)
         api["/api/spec/patch"](Patch(revision=0,operations=[dict(op="add",path="/adjustments/0/enabled",value=False)]))
         job = api["/api/export"](Export(format="jianying", outputName="交接包"))
         for _ in range(300):

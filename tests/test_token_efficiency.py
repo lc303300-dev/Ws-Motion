@@ -289,6 +289,24 @@ class TokenEfficiencyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             sheet(self.spec, times=[2], since=token)
 
+    def test_mcp_cold_session_does_not_load_render_stack(self):
+        code = """
+import sys
+from unittest.mock import patch
+from motionforge.studio import mcp_server as mcp
+assert mcp.advertised_tools()
+assert mcp._call_tool("wsmotion_workspace", {"area": "capabilities"})
+assert mcp._call_tool("wsmotion_cut", {"project": "test", "request": {"action": "describe", "topic": "edit"}})
+with patch.object(mcp.mf_main, "task_projects", return_value={}), patch.object(mcp.mf_main, "_port_open", return_value=False):
+    assert mcp.mf_main.resolve_studio_target(for_test=True)
+    assert not mcp._call_tool("wsmotion_studio_status", {"details": True})["running"]
+print(sorted({"numpy","cv2","skia","av","motionforge.studio.server"}.intersection(sys.modules)))
+"""
+        result = subprocess.run([sys.executable,"-B","-X","utf8","-c",code], cwd=ROOT,
+                                capture_output=True, encoding="utf-8", timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "[]")
+
     def test_mcp_compact_output_tool_names_and_status_limit(self):
         names = [t["name"] for t in mcp_server.TOOLS]
         self.assertEqual(len(names), 14)
@@ -310,7 +328,7 @@ class TokenEfficiencyTests(unittest.TestCase):
 
         # status limit / projectCount / omittedProjects (bypass reload so patch holds)
         fake_projects = {f"p{i:02d}": Path(f"tasks/p{i:02d}") for i in range(30)}
-        with patch.object(mcp_server.studio_server, "task_projects", return_value=fake_projects), \
+        with patch.object(mcp_server.mf_main, "task_projects", return_value=fake_projects), \
                 patch.object(mcp_server.mf_main, "_port_open", return_value=False):
             self.assertEqual(mcp_server._call_tool("wsmotion_studio_status", {}), {"running": False})
             status_default = mcp_server._call_tool("wsmotion_studio_status", {"details": True})

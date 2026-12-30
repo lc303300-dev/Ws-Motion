@@ -15,7 +15,6 @@ import subprocess
 from motionforge.studio.build_id import LOADED, studio_signature
 
 import motionforge.__main__ as mf_main
-import motionforge.studio.server as studio_server
 from motionforge.studio.api_settings import APISettings, CATEGORIES
 
 
@@ -172,7 +171,7 @@ TOOLS = [
 
 TOOLS.append({
     "name": "wsmotion_workspace",
-    "description": "Start with areas for app permissions. 3D: built-in Three.js render-3d or Cinema first. Never probe disabled apps. Query path, page, since.",
+    "description": "Start with areas for app permissions. Never probe disabled apps. 3D: built-in Three.js render-3d or Cinema first. continuity query=focus or sequence fields for entire timeline.",
     "inputSchema": {"type": "object", "additionalProperties": False, "properties": {
         **{k:{"type":"string"} for k in ("area","project","path","since","query","resultId")},
         **{k:{"type":"integer"} for k in ("offset","limit","port")},
@@ -187,7 +186,7 @@ def _cut_schema():
     props["action"]["enum"] = sorted(ACTIONS)
     for kind, names in {
         "string": "since ifFingerprint source file folder name key fingerprint quality mode layer job sessionId "
-                  "commandId previewId audio episode stage requestId note versionId referenceFingerprint",
+                  "commandId previewId audio episode stage requestId note versionId referenceFingerprint guard",
         "integer": "seq frames count", "number": "at seconds start end quotedCredits",
         "object": "options view change",
     }.items():
@@ -197,6 +196,7 @@ def _cut_schema():
     props["cards"] = {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 128}
     props["permission"] = {"enum": ["codex-cli-builtin-images"]}
     props["paths"] = {"type": "array", "items": {"type": "string"}}
+    props["protect"] = {"type": "array", "items": {"type": "string"}}
     props["times"] = {"type": "array", "items": {"type": "number"}}
     props["files"] = {"type":"array","items":{"type":"object","required":["taskId","file"],
                       "properties":{"taskId":{"type":"string"},"file":{"type":"string"}}}}
@@ -239,7 +239,7 @@ def advertised_tools():
     props = dict(schema["properties"], request={"type": "object", "additionalProperties": True})
     cut = dict(tool, inputSchema=dict(schema, properties=props),
                description="Versioned JSON request. inspect summary:true, context since, extend frames, edit dryRun. "
-                           "motion curves, motionCheck visibility, rhythm audio. describe topic: animate, keyframe, retimeKeys, schema or action. Export only on request.")
+                           "motion curves, motionCheck, rhythm. remember, receipt, recover, restoreEdit, finishing. describe topic: action or op. Export only on request.")
     return [cut, *TOOLS[1:]]
 
 
@@ -323,7 +323,8 @@ def _call_tool(name: str, args: dict):
             if not isinstance(health, dict) or health.get("service") != "motionforge-studio":
                 return {"running": False, "portBusy": True}
             return {"running": True, "studioOutdated": health.get("signature") != LOADED}
-        all_projects = sorted(studio_server.task_projects(studio_server.TASKS).keys(), reverse=True)
+        from motionforge.studio.runtime import tasks_root, is_isolated_desktop
+        all_projects = sorted(mf_main.task_projects(tasks_root()).keys(), reverse=True)
         limit = 20 if args.get("limit") is None else int(args.get("limit"))
         projects = all_projects if limit <= 0 else all_projects[:limit]
         return {
@@ -334,7 +335,7 @@ def _call_tool(name: str, args: dict):
             "mcp": {"pid": os.getpid(), "python": sys.executable, "root": str(ROOT),
                     "loadedSignature": LOADED, "diskSignature": studio_signature()},
             "studioOutdated": health.get("signature") != LOADED if health else None,
-            "mcpIsolatedDesktop": studio_server.is_isolated_desktop(),
+            "mcpIsolatedDesktop": is_isolated_desktop(),
             "projectCount": len(all_projects),
             "projects": projects,
             "omittedProjects": 0 if limit <= 0 else max(0, len(all_projects) - len(projects)),

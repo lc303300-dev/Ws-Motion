@@ -14,10 +14,14 @@ COMMAND = ContextVar("agent_command", default=None)
 MAX_CHARS = 2400
 IMPORTANT = ("ok", "valid", "pass", "status", "state", "success", "error", "errors",
              "warnings", "fontWarnings", "canvasIssues", "reason", "message", "failed",
+             "reasonCode", "batchBlockedBy", "batchCredits", "maxCredits", "creditStatus",
+             "quotedCredits", "actualCredits",
              "requiresApproval", "minimumCreditCeiling", "budget", "credits", "cost", "submitId", "jobId",
              "output", "path", "report", "file", "projectId", "revision", "count", "total")
 PRIVATE = {"apikey", "secret", "password", "accesstoken", "refreshtoken", "authorization",
-           "cookie", "clientsecret", "privatekey", "token", "credentials", "bearer"}
+           "cookie", "clientsecret", "privatekey", "token", "credentials", "bearer",
+           "creditconfirmationtoken", "credittoken", "sessiontoken", "idtoken", "setcookie",
+           "clientkey", "sessioncookie", "signingkey", "accountkey"}
 
 
 def compact(value):
@@ -35,9 +39,9 @@ def public(value):
     if isinstance(value, (list, tuple)):
         return [public(v) for v in value]
     if isinstance(value, str):
-        if value.startswith("data:") and ";base64," in value[:128]:
+        if re.search(r"(?i)data:[^,\s]{0,120};base64,", value):
             return "[binary omitted]"
-        return re.sub(r"(?i)(bearer\s+|(?:token|api[_-]?key|signature|password)=)[^&\s]+",
+        return re.sub(r"(?i)(bearer\s+|(?:token|api[_-]?key|signature|password|secret|[?&]sig)\s*[=:]\s*)[^&\s]+",
                       r"\1[hidden]", value)
     return value
 
@@ -45,7 +49,7 @@ def public(value):
 def cache_result(area, value):
     if CACHE.resolve() != CACHE:
         raise ValueError("报告缓存路径不能为链接")
-    record = {"area": area, "data": value}
+    record = {"area": area, "data": public(value)}
     key = digest(record)
     atomic_json(CACHE / (key + ".json"), record)
     try:

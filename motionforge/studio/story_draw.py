@@ -5,6 +5,7 @@ from math import isfinite
 from pathlib import Path
 import re
 
+from motionforge.dreamina_credits import PAID_IMAGES, receipt_limit
 from motionforge.io import atomic_json
 from . import story_materials as materials
 from . import story_workshop as workshop
@@ -101,7 +102,7 @@ def _path(root, key, job):
 
 def collect(doc, root, context, key, job):
     """Gather landed first slots only, bound to one approved manifest and project receipt."""
-    if not context or context.get("drawing", {}).get("permission") != "wsmedia-dreamina-explicit-paid-max-100":
+    if not context or context.get("drawing", {}).get("permission") != PAID_IMAGES:
         raise ValueError("批次号只适用于本轮显式确认的 WsMedia 生图")
     path = _path(root, key, job)
     if not path.is_file():
@@ -147,14 +148,17 @@ def collect(doc, root, context, key, job):
 
 
 def _manifest(context, root, key, rows, quote):
-    if context.get("drawing", {}).get("permission") != "wsmedia-dreamina-explicit-paid-max-100":
+    if context.get("drawing", {}).get("permission") != PAID_IMAGES:
         raise ValueError("本轮只允许 Agent 内置生图，不能改用付费服务")
-    if type(quote) not in (float, int) or not isfinite(quote) or not 0 <= quote <= 100:
-        raise ValueError("请核对即梦整批实际报价，报价不明或超过 100 积分暂停")
     if not workshop.available():
         raise ValueError("即梦图片服务已关闭或不可用，不转用其他渠道")
     if not rows or any(row["state"] != "pending" for row in rows):
         raise ValueError("本轮已有结果或输入有变化，请核对原批次，不要重新提交")
+    ceiling = receipt_limit(context["drawing"], images=True)
+    if type(quote) not in (float, int) or not isfinite(quote) or quote < 0:
+        raise ValueError("即梦图片整批报价不明，请先核对报价")
+    if quote > ceiling:
+        raise ValueError(f"即梦图片整批报价 {quote} 积分，超过本次 {ceiling} 积分上限")
     manifest = dict(image_provider="dreamina-image", concurrency=10, groups=[
         dict(id=r["taskId"], image_ratio=r["ratio"], candidates=1, prompt=r["prompt"],
              reference_images=[item["path"] for item in r["inputs"]]) for r in rows])
@@ -163,7 +167,7 @@ def _manifest(context, root, key, rows, quote):
     path.parent.mkdir(parents=True, exist_ok=True)
     atomic_json(path, manifest)
     return dict(manifest_path=str(path), job=job, provider=manifest["image_provider"], concurrency=10,
-                quotedCredits=quote, submitted=False, taskIds=[row["taskId"] for row in rows])
+                quotedCredits=quote, maxCredits=ceiling, submitted=False, taskIds=[row["taskId"] for row in rows])
 
 
 def batches(doc, root, sheet, project, request):

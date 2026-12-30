@@ -1,6 +1,7 @@
 """Advertising plans. Stable public shot numbers, frame-accurate beats and explicit generation units."""
 from copy import deepcopy
 
+from motionforge.dreamina_credits import receipt_limit
 from motionforge.schema.drama import AdPlan, Material
 from motionforge.schema.story import Shot
 
@@ -214,7 +215,7 @@ def generation(ep, units, assets):
     if assets != list(dict.fromkeys(selected_refs)):
         raise ValueError("勾选的镜头与用图不符，请重新核对")
     return dict(units=[g["unit"] for g in selected], script=scripts.digest(selected),
-                assets=assets, provider="即梦", maxCredits=100, requireQuote=True, autoPick=False,
+                assets=assets, provider="即梦", maxCredits=receipt_limit({}), requireQuote=True, autoPick=False,
                 shots=[dict(code=g["unit"], shot=g["id"], frames=g["end"]-g["start"],
                             refs=[r["assetId"] for r in g["refs"]]) for g in selected])
 

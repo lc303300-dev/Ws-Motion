@@ -609,6 +609,12 @@ export function reviewMode(player) {
     strip.show(on);
     ++generation;
     if (active) {
+      const params = new URLSearchParams(location.search), mode = params.get("mode");
+      const destination = params.get("panel") === "mcp" || mode === "mcp" ? "MCP" :
+        mode === "story" ? "剧情" : mode === "cut" ? "剪辑" : "Motion";
+      $("review-back").textContent = destination;
+      $("review-back").title = "返回" + destination;
+      $("review-back").setAttribute("aria-label", $("review-back").title);
       if (!draft) {
         try {
           draft = JSON.parse(sessionStorage.getItem(draftKey()));
@@ -640,11 +646,6 @@ export function reviewMode(player) {
     await player.prepareNavigation();
     if (!active) toggle(true, true);
   };
-  const returnMode = new URLSearchParams(location.search).get("mode");
-  const returnName = returnMode==="story"?"剧情":returnMode==="cut"?"剪辑":"Motion";
-  $("review-back").textContent = returnName;
-  $("review-back").title = "返回"+returnName;
-  $("review-back").setAttribute("aria-label","返回"+returnName);
   $("review-back").onclick = () => {
     const url = new URL(location.href);
     if (url.searchParams.get("mode") !== "story") return toggle(false, true);

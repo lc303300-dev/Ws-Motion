@@ -24,6 +24,7 @@ import cv2
 import numpy as np
 import skia
 from motionforge.studio.build_id import LOADED, studio_signature
+from motionforge.studio.runtime import TASKS, is_isolated_desktop
 from motionforge.studio.http_policy import LocalOrigin, MediaResponse
 from motionforge.studio.web_assets import WebAssets
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
@@ -75,7 +76,6 @@ from motionforge.studio import audio_window, codex_queue, editorial, review, rev
 
 
 WEB = Path(__file__).resolve().parent / "web"
-TASKS = WEB.parents[2] / "tasks"
 RAM_CHUNK_FRAMES = 32
 RAM_CACHE_BYTES = 256 * 1024 * 1024
 RAM_CACHE_FRAMES = 4096
@@ -148,6 +148,7 @@ class CutContext(BaseModel):
 
 
 class MotionMessage(BaseModel):
+    finishing: bool = Field(default=False, strict=True)
     text: str = Field(min_length=1, max_length=4000)
     requestId: str | None = Field(default=None, pattern="^[a-f0-9]{32}$")
     destination: str
@@ -168,8 +169,16 @@ class SelectionContext(BaseModel):
     previewId: str | None = None
 
 
-class Patch(Revision):
+class Transaction(Revision):
+    requestId: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$")
+    intent: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+
+
+class Patch(Transaction):
     operations: list[dict] = Field(max_length=128)
+    operation: Literal["edit", "apply", "restoreEdit"] = "edit"
+    guardScope: list[str] | None = None
+    guardDigest: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
 
 class Export(Revision):
@@ -181,6 +190,7 @@ class Export(Revision):
     format: Literal["mp4", "mov", "webm", "aep", "ae", "jianying", "premiere", "bundle_full", "bundle_light"]
     neural: bool | None = None
     originalsOnly: bool = False
+    includeMedia: bool = Field(default=True, strict=True)
     alphaOverrides: dict[str, dict[str, bool]] | None = None
     resolution: Literal["native", "720", "1080", "1440", "2160"] = "native"
     fps: float | None = Field(default=None, ge=1, le=240)
@@ -256,30 +266,6 @@ def has_console():
     import ctypes
 
     return bool(ctypes.windll.kernel32.GetConsoleWindow())
-
-
-def is_isolated_desktop():
-    if sys.platform != "win32":
-        return False
-    import ctypes
-
-    class _StartupInfo(ctypes.Structure):
-        _fields_ = [
-            ("cb", ctypes.c_uint32), ("lpReserved", ctypes.c_wchar_p),
-            ("lpDesktop", ctypes.c_wchar_p), ("lpTitle", ctypes.c_wchar_p),
-            ("dwX", ctypes.c_uint32), ("dwY", ctypes.c_uint32),
-            ("dwXSize", ctypes.c_uint32), ("dwYSize", ctypes.c_uint32),
-            ("dwXCountChars", ctypes.c_uint32), ("dwYCountChars", ctypes.c_uint32),
-            ("dwFillAttribute", ctypes.c_uint32), ("dwFlags", ctypes.c_uint32),
-            ("wShowWindow", ctypes.c_uint16), ("cbReserved2", ctypes.c_uint16),
-            ("lpReserved2", ctypes.c_void_p), ("hStdInput", ctypes.c_void_p),
-            ("hStdOutput", ctypes.c_void_p), ("hStdError", ctypes.c_void_p),
-        ]
-
-    info = _StartupInfo()
-    info.cb = ctypes.sizeof(info)
-    ctypes.windll.kernel32.GetStartupInfoW(ctypes.byref(info))
-    return bool(info.lpDesktop and info.lpDesktop.lower().startswith("exebox-"))
 
 
 def is_foreground_terminal():
@@ -810,6 +796,7 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None, 
     api_settings = APISettings()
 
     def project_header(store, project, current):
+        from .local_apps import permission
         base, name = split_key(current)
         root = library.roots.get(base, base)
         title = library.title(root) if root in library.paths and root != "." else project.meta.title
@@ -818,6 +805,7 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None, 
         return {"path": str(store.path), "projectId": current, "groupId": root, "projectTitle": title,
                 "versionName": label, "outputName": export_name(title or project.meta.title, version=version),
                 "outputDirectory": str(delivery_for(store.path).resolve()), "movieOptions": MOVIE_OPTIONS,
+                "nativeReceipts": True, "lightJianying": True, "aeLegacyAllowed": bool(permission("ae")),
                 "exports": export_history(store.path, current), "aeExportSupported": ae_export_supported()}
 
     def state(item, key):
@@ -894,7 +882,7 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None, 
         return {"jobId": job_id}
 
     def export_job(job_id, item, kind, sources, *, project=None, engine=None, bitrate=None,
-                   folder=None, name=None, originals_only=False, bundle_snapshot=None,
+                   folder=None, name=None, originals_only=False, include_media=True, bundle_snapshot=None,
                    copy_source=None, copy_mode=None, frame_range=None):
         phases = EXPORT_PHASES["direct" if engine == "compat" else engine or "video"]
 
@@ -970,7 +958,7 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None, 
                 from motionforge.export.jianying_zip import export_zip
                 target = next_output(folder, name, ".zip") if name else None
                 result = export_zip(item.store.path, project, report, check_cancel, begin_publish, target=target,
-                                    originals_only=originals_only)
+                                    originals_only=originals_only, include_media=include_media)
                 stage(job_id, status="done", progress=1, render=result, verification={"pass": True, "kind": "draft"})
                 return
             if kind == "aep" and engine != "direct":
@@ -991,6 +979,8 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None, 
                 return
             if kind == "aep":
                 from motionforge.ae.runner import build_project
+                from .local_apps import require_enabled
+                require_enabled("ae")
 
                 result = build_project(item.store.path, inspect=True, project_override=project,
                                        progress=report, check_cancel=check_cancel, before_publish=begin_publish,
@@ -1294,7 +1284,8 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None, 
                 doc, _, revision, can_undo, can_redo, error = store.state()
                 result = {"projectId": initial_id if project is None else project, "path": str(store.path),
                           "revision": revision, "fingerprint": store.digest(), "canUndo": can_undo,
-                          "canRedo": can_redo, "externalError": error, "movieOptions": MOVIE_OPTIONS}
+                          "canRedo": can_redo, "externalError": error, "movieOptions": MOVIE_OPTIONS,
+                          "nativeReceipts": True, "lightJianying": True}
                 if scope == "timeline":
                     result["spec"] = doc
                     result["previewQualities"] = {mode: {"scale": ratio, "maxEdge": edge}
@@ -1363,6 +1354,35 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None, 
                 or request.headers.get("origin") != str(request.base_url).rstrip("/")
                 or request.headers.get("sec-fetch-site") != "same-origin"):
             raise HTTPException(403, "请在本机 Studio 页面操作。")
+
+    @app.post("/api/finishing")
+    def finishing_action(request: Request, project: str, body: dict):
+        from . import finishing
+        local_review(request)
+        if request.headers.get("X-Studio-Action") != "finishing":
+            raise HTTPException(403, "请从本机 MCP 工作区操作")
+        action = body.get("action", "list")
+        if action not in ("list", "history", "result", "package", "bind", "unlink", "shot", "returns"):
+            raise HTTPException(403, "此操作需要已授权的 Agent 核对")
+        if project == ".":
+            raise HTTPException(403, "请指定已登记的项目版本")
+        store = workspace(project).store
+        try:
+            with store.lock:
+                store._check(None)
+                document, revision = store.document, store.revision
+            result = finishing.request(store.path, body, project_id=project, live_spec=document)
+            if action in ("package", "shot", "returns"):
+                # Inspect media outside the editor lock. Discard stale observations.
+                with store.lock:
+                    store._check(revision)
+            return result
+        except Conflict as error:
+            raise HTTPException(409, str(error)) from error
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
+        except OSError as error:
+            raise HTTPException(503, "关联记录不可用，请查原请求状态") from error
 
     from . import agent_connection, story_api
     agent_connection.install(app, workspace, tasks, local_review, lambda: bridge)
@@ -1580,8 +1600,10 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None, 
                 item.store._check(context.revision)
                 if review.fingerprint(item.store.document) != context.fingerprint:
                     raise Conflict("document changed")
-                item.store.edit(patch.operations, context.revision)
-            return state(item, project)
+                item.store.edit(patch.operations, context.revision, request_id=patch.requestId,
+                                intent=patch.intent or review.fingerprint(patch.model_dump()), operation="extend")
+                receipt = item.store.last_receipt if patch.requestId else None
+            return {**state(item, project), **({"receipt": receipt} if receipt else {})}
         try:
             return await asyncio.to_thread(commit)
         except Conflict as error:
@@ -1598,8 +1620,13 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None, 
                     item.store._check(body.revision)
                     if item.store.digest() != body.fingerprint:
                         raise Conflict("document changed")
-                item.store.edit(body.operations, body.revision)
-            return state(item, project)
+                if body.requestId and (not body.fingerprint or body.revision is None):
+                    raise Conflict("记录请求需要当前 revision、fingerprint")
+                item.store.edit(body.operations, body.revision, request_id=body.requestId,
+                                intent=body.intent or review.fingerprint(body.model_dump()), operation=body.operation,
+                                guard=(body.guardScope, body.guardDigest) if body.guardDigest or body.guardScope else None)
+                receipt = item.store.last_receipt if body.requestId else None
+            return {**state(item, project), **({"receipt": receipt} if receipt else {})}
         except Conflict as error:
             raise HTTPException(409, str(error)) from error
         except (ValidationError, ValueError) as error:
@@ -1674,17 +1701,25 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None, 
                     item.store._check(body.revision)
                     if item.store.digest() != body.fingerprint:
                         raise Conflict("document changed")
-                item.store.restore(backwards=backwards, revision=body.revision)
-            return state(item, project)
+                request_id = getattr(body, "requestId", None)
+                if request_id and (not body.fingerprint or body.revision is None
+                                   or not (item.store.undo if backwards else item.store.redo)):
+                    raise Conflict("需要当前 revision、fingerprint 及可恢复的历史")
+                item.store.restore(backwards=backwards, revision=body.revision, request_id=request_id,
+                                   intent=getattr(body, "intent", None))
+                receipt = item.store.last_receipt if request_id else None
+            return {**state(item, project), **({"receipt": receipt} if receipt else {})}
         except Conflict as error:
             raise HTTPException(409, str(error)) from error
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
 
     @app.post("/api/undo")
-    def undo(body: Revision, project: str | None = None):
+    def undo(body: Transaction, project: str | None = None):
         return history(body, True, project)
 
     @app.post("/api/redo")
-    def redo(body: Revision, project: str | None = None):
+    def redo(body: Transaction, project: str | None = None):
         return history(body, False, project)
 
     @app.get("/api/exports/options")
@@ -1738,6 +1773,8 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None, 
         if kind in ("bundle_full", "bundle_light"):
             if body.fps is not None or body.resolution != "native":
                 raise HTTPException(422, "工程包跟随项目画布和帧率")
+        if not body.includeMedia and kind != "jianying":
+            raise HTTPException(422, "不含原片的剪映包仅适用于剪映格式")
         if body.originalsOnly and kind not in ("jianying", "premiere"):
             raise HTTPException(422, "未增强原片交接仅适用于剪映和 Pr 工程")
         if kind in ("jianying", "premiere"):
@@ -1776,6 +1813,9 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None, 
             except ValueError as error:
                 raise HTTPException(409, str(error)) from error
         if engine == "legacy":
+            from .local_apps import permission
+            if not permission("ae"):
+                raise HTTPException(403, "本机 AE 未授权，可使用离线分层 AEP")
             try:
                 resolve_ae()
                 ensure_ae_idle()
@@ -1797,7 +1837,8 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None, 
             raise HTTPException(409, f"读取工程版本或素材失败：{error}") from error
         return enqueue_export(project, item, kind, sources, revision, source_fingerprint, project=document,
                               engine=engine, bitrate=body.bitrateMbps, folder=folder, name=name,
-                              originals_only=body.originalsOnly, bundle_snapshot=bundle_snapshot, frame_range=frame_range)
+                              originals_only=body.originalsOnly, include_media=body.includeMedia,
+                              bundle_snapshot=bundle_snapshot, frame_range=frame_range)
 
     @app.get("/api/export/latest")
     def latest_export(project: str | None = None):

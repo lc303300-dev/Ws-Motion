@@ -4,7 +4,7 @@ import copy
 import threading
 from pathlib import Path
 
-from motionforge.io import atomic_json
+from motionforge.io import atomic_json, writer_lock
 from motionforge.schema import Project, read_spec
 
 
@@ -95,10 +95,11 @@ class ProjectStore:
     def __init__(self, path: Path):
         self.path = path.resolve(strict=True)
         self.lock = threading.RLock()
+        self.signature = self._signature()
         self.document = read_spec(path)
         self.project = Project.model_validate(self.document)
         self.revision = 0
-        self.signature = self._signature()
+        self.last_receipt = None
         self.undo = []
         self.redo = []
         self.external_error = None
@@ -145,11 +146,46 @@ class ProjectStore:
                 self._digest_revision = self.revision
             return self._digest
 
-    def _commit(self, updated, checked):
-        atomic_json(self.path, updated)
-        self.document, self.project = updated, checked
-        self.signature = self._signature()
-        self.revision += 1
+    def _commit(self, updated, checked, *, operation="edit", request_id=None, intent=None, guard=None):
+        from . import native_log
+        journal = self.path.parent.name == "project"
+        if request_id is not None and not journal:
+            raise Conflict("请求回执需要任务内的版本")
+        with native_log.lock(self.path) if journal else writer_lock(self.path):
+            if self._signature() != self.signature:
+                raise Conflict("另一个窗口已更新工程，请核对变化")
+            if guard:
+                from .continuity import guard_digest
+                scope, expected = guard
+                if not scope or not expected or guard_digest(self.path, self.document, scope) != expected:
+                    raise Conflict("决定或素材已变化，请重新试算")
+            receipt = None
+            if journal:
+                receipt = native_log.prepare(self.path, self.document, updated, operation, request_id, intent)
+            if updated != self.document:
+                try:
+                    atomic_json(self.path, updated)
+                except OSError:
+                    if receipt:
+                        try:
+                            if (self._signature() == self.signature and
+                                    native_log.fingerprint(read_spec(self.path)) == receipt["before"]):
+                                native_log.write_record(native_log.record_file(self.path, receipt["requestId"]),
+                                                        dict(receipt, state="notApplied"))
+                        except (OSError, ValueError):
+                            pass  # Outcome unknown. Keep the durable pending receipt.
+                    raise
+                self.document, self.project = updated, checked
+                self.signature = self._signature()
+                self.revision += 1
+            if receipt:
+                try:
+                    if native_log.fingerprint(read_spec(self.path)) == receipt["after"]:
+                        receipt = native_log.finish(self.path, receipt)
+                except (OSError, ValueError):
+                    # The edit already happened. Never encourage another submission.
+                    pass
+                self.last_receipt = native_log.summary(receipt)
 
     def _check(self, revision):
         self.reload()
@@ -180,26 +216,29 @@ class ProjectStore:
                 prepared[name] = {**comp, "layers": layers}
         return Project.model_validate({**updated, "compositions": prepared})
 
-    def edit(self, operations, revision=None):
+    def edit(self, operations, revision=None, *, request_id=None, intent=None, operation="edit", guard=None):
         with self.lock:
             self._check(revision)
             updated = _patch(self.document, operations, share=True)
             checked = self._validate(updated)
             if updated != self.document:
                 previous = self.document
-                self._commit(updated, checked)
+                self._commit(updated, checked, operation=operation, request_id=request_id, intent=intent, guard=guard)
                 self.undo.append(previous)
                 del self.undo[:-80]
                 self.redo.clear()
+            elif request_id:
+                self._commit(updated, checked, operation=operation, request_id=request_id, intent=intent, guard=guard)
 
-    def restore(self, *, backwards, revision):
+    def restore(self, *, backwards, revision, request_id=None, intent=None):
         with self.lock:
             self._check(revision)
             source, target = (self.undo, self.redo) if backwards else (self.redo, self.undo)
             if source:
                 previous = self.document
                 updated = source[-1]
-                self._commit(updated, self._validate(updated))
+                self._commit(updated, self._validate(updated), operation="undo" if backwards else "redo",
+                             request_id=request_id, intent=intent)
                 source.pop()
                 target.append(previous)
 

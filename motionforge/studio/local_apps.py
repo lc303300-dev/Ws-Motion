@@ -13,10 +13,12 @@ from motionforge.io import file_version, regular_file
 
 
 APP_DIR = Path(__file__).resolve().parents[2] / ".motionforge/apps"
-NATIVE = {"blender": "Blender", "ableton": "Ableton Live 12 Suite", "codex": "Codex CLI"}
+FINISHING = {"ae": "After Effects", "pr": "Premiere Pro", "jianying": "剪映专业版"}
+FINISHING_FORMATS = {"ae": "分层 AEP 与资源", "pr": "Premiere XML 与资源", "jianying": "剪映草稿 ZIP"}
+NATIVE = {"blender": "Blender", "ableton": "Ableton Live 12 Suite", "codex": "Codex CLI", **FINISHING}
 SWITCH = ("enable", "disable")
 APP_ACTIONS = {"blender": SWITCH, "codex": SWITCH, "ableton": (*SWITCH, "start"),
-               "wsmj": (*SWITCH, "start"), "wsmj-fast": SWITCH}
+               "wsmj": (*SWITCH, "start"), "wsmj-fast": SWITCH, **dict.fromkeys(FINISHING, SWITCH)}
 
 
 def require_enabled(name):
@@ -176,7 +178,20 @@ def app_permissions():
     return {name: bool(permission(name)) for name in APP_ACTIONS}
 
 
+def finishing_apps(permissions=None):
+    """Advertise file handoff independently from connection and host availability."""
+    rows = []
+    for app, name in FINISHING.items():
+        enabled = permissions[app] if permissions is not None else bool(permission(app))
+        rows.append(dict(app=app, name=name, enabled=enabled, direct=False,
+                         status="未直连" if enabled else "未启用", format=FINISHING_FORMATS[app],
+                         detail="由 Agent 通过已授权插件核对。" if enabled else "可查本地记录并使用文件交付。"))
+    return rows
+
+
 def _off(name):
+    if name in FINISHING:
+        return dict(enabled=False, status="未启用", detail="仍可关联工程、查历史及使用文件交付。")
     detail = ("开启后可批量生图，使用 ChatGPT 额度。单张生图和发送给 Agent 不受影响。"
               if name == "codex" else "开启后允许 Agent 调用。")
     return {"enabled": False, "status": "未启用", "detail": detail}
@@ -197,6 +212,11 @@ def _native(name, action, start):
                         detail="开启后默认使用 Fast，会消耗 Fast 时长。" if token else "所有新提交的任务仅使用 Relax。")
         if not token:
             return _off(name)
+        if name in FINISHING:
+            # This switch permits Agent readback. It does not install, discover or
+            # authorize a host plug-in, or grant export and edit permissions.
+            return dict(enabled=True, status="未直连",
+                        detail="可由 Agent 通过已授权插件回传核对结果。修改与交付须另有明确指令。")
         key = (name, token, start)
         pending = _probes.get(key)
         if pending is None:

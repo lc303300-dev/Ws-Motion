@@ -48,6 +48,9 @@ def manage(action):
 
 
 def execute(operation, options):
+    if operation == "update" and os.name == "nt" and authorized() and not options:
+        configure(True, update_only=True)
+        return 0
     if os.name != "nt" or not authorized() or not current():
         raise ValueError("请先在设置 → 本机应用中启用或更新 WsMJ。")
     scripts = {"mcp": "upload/server.mjs", "call": "upload/call.mjs", "doctor": "upload/smoke.mjs",

@@ -1,8 +1,13 @@
+import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
+import shutil
+import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 import wave
 import xml.etree.ElementTree as ET
 import zipfile
@@ -238,6 +243,79 @@ class LayeredInterchange(unittest.TestCase):
             keys = audio["common_keyframes"][0]["keyframe_list"]
             self.assertAlmostEqual(keys[-1]["values"][0], .5)
 
+    @unittest.skipUnless(os.name == "nt" and importlib.util.find_spec("pyJianYingDraft")
+                         and shutil.which("powershell.exe"), "Windows receiver and Jianying library")
+    def test_light_relink_script_checks_existing_media_and_rejects_changed_drafts(self):
+        # Run the static receiver on our own synthetic archive. Never start Jianying.
+        target = self.root / "light.zip"
+        export_zip(self.path, self.project(), noop, noop, noop, target=target, include_media=False)
+        dest = self.root / "接收端"
+        with zipfile.ZipFile(target) as archive:
+            archive.extractall(dest)
+        draft, = dest.glob("Draft-*")
+        content = draft / "draft_content.json"
+        original = content.read_bytes()
+
+        def relink():
+            result = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-File", str(dest / "relink.ps1")],
+                encoding="utf-8", errors="replace", capture_output=True, cwd=dest,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=30)
+            return result.returncode
+
+        self.assertNotEqual(relink(), 0)
+        self.assertEqual(content.read_bytes(), original)
+        movie = draft / "Resources" / "clip.mp4"
+        movie.write_bytes(bytes((self.root / "clip.mp4").stat().st_size))
+        self.assertNotEqual(relink(), 0)
+        self.assertEqual(content.read_bytes(), original)
+        shutil.copyfile(self.root / "clip.mp4", movie)
+        content.write_bytes(original + b" ")
+        self.assertNotEqual(relink(), 0)
+        self.assertEqual(content.read_bytes(), original + b" ")
+        content.write_bytes(original)
+        self.assertEqual(relink(), 0)
+        linked = json.loads(content.read_text(encoding="utf-8"))
+        for material in linked["materials"]["videos"]:
+            self.assertTrue(Path(material["path"]).is_file())
+        self.assertNotEqual(relink(), 0)
+        self.assertEqual(linked, json.loads(content.read_text(encoding="utf-8")))
+
+    @unittest.skipUnless(importlib.util.find_spec("pyJianYingDraft"), "Optional Jianying library")
+    def test_jianying_light_relink_manifest_preserves_handles_and_grades(self):
+        self.doc["compositions"]["main"]["layers"][0]["grade"] = {"exposure": .3}
+        project = self.project()
+        target = self.root / "light.zip"
+        with patch("motionforge.export.native_grade.bundle_path") as discover:
+            result = export_zip(self.path, project, noop, noop, noop, target=target, include_media=False)
+            discover.assert_not_called()
+        self.assertFalse(result["hostVerified"])
+        self.assertEqual(result["requiresRelink"], 1)
+        with zipfile.ZipFile(target) as archive:
+            self.assertIsNone(archive.testzip())
+            self.assertFalse(any(name.endswith(".mp4") for name in archive.namelist()))
+            self.assertTrue(any(name.endswith(".wav") for name in archive.namelist()))
+            self.assertIn("clip-grades.json", archive.namelist())
+            manifest = json.loads(archive.read("media-manifest.json"))
+            self.assertFalse(manifest["includeMedia"])
+            self.assertEqual(manifest["fps"], [24000, 1001])
+            self.assertEqual(manifest["draftId"], result["draftId"])
+            self.assertIn("Get-WsMotionDigest", archive.read("relink.ps1").decode("utf-8-sig"))
+            content = next(n for n in archive.namelist() if n.endswith("/draft_content.json"))
+            self.assertEqual(manifest["contentSha256"], hashlib.sha256(archive.read(content)).hexdigest())
+            info, = manifest["files"]
+            self.assertEqual(info["sha256"], hashlib.sha256((self.root / "clip.mp4").read_bytes()).hexdigest())
+            self.assertEqual(info["path"], "Resources/clip.mp4")
+            by_id = {entry["useId"]: entry for entry in info["uses"]}
+            self.assertEqual(by_id["a"]["availableFrames"], [0, 24])
+            self.assertEqual(by_id["b"]["availableFrames"], [24, 0])
+            self.assertEqual(len(info["uses"]), 3)
+            for name in archive.namelist():
+                if name.endswith(".json"):
+                    raw = archive.read(name).decode("utf-8")
+                    self.assertNotIn(self.root.as_posix(), raw)
+                    self.assertNotIn(json.dumps(str(self.root))[1:-1], raw)
+
     @unittest.skipUnless(importlib.util.find_spec("pyJianYingDraft"), "Optional Jianying library")
     def test_portable_draft_keeps_video_layers_motion_and_fades(self):
         project = self.project()
@@ -247,6 +325,9 @@ class LayeredInterchange(unittest.TestCase):
         self.assertEqual((result["shots"], result["subtitles"], result["audioFades"]), (3, 1, 2))
         with zipfile.ZipFile(target) as archive:
             self.assertIsNone(archive.testzip())
+            files = json.loads(archive.read("media-manifest.json"))["files"]
+            self.assertTrue(files[0]["included"])
+            self.assertEqual(files[0]["bytes"], (self.root / "clip.mp4").stat().st_size)
             key = next(k for k in archive.namelist() if k.endswith("/draft_content.json"))
             data = json.loads(archive.read(key))
             self.assertEqual(data["fps"], float(self.fps))

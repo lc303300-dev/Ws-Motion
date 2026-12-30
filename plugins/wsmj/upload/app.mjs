@@ -1,6 +1,6 @@
 import { defineTool, slipway, z } from '@thenavidm/slipway'
 import { app as upstream } from '../vendor/@thenavidm/midjourney-mcp-cli/dist/app.js'
-import { inspectFiles, pageBridge, resolveHandle, upload, recheck } from './service.mjs'
+import { inspectFiles, pageBridge, resolveHandle, upload, recheck, clearAttachments } from './service.mjs'
 import { architectureTool } from './architecture.mjs'
 import { diagnose } from './diagnose.mjs'
 import { trayContext } from '../tray/session.mjs'
@@ -51,8 +51,15 @@ const additions = [
     description:'Upload explicitly authorized reference images using the Midjourney Attachments UI. Returns local mjref: handles for image_prompts only when all originals were verified. Never submits a job. Do not automatically resubmit incomplete uploads.',
     risk:'write', requireConfirm:true, consequence:'sends local images to the signed-in Midjourney account',
     summary:args=>'upload '+args.files.length+' authorized reference image(s) to Midjourney',
-    preview:({files})=>inspectFiles(files), input, timeoutMs:550000,
-    handler:({files},ctx)=>upload(files,pageBridge(connection(ctx)),{signal:ctx.signal})
+    preview:({files})=>inspectFiles(files), input:input.extend({clearExisting:z.boolean().optional().describe('Detach previous images from an empty prompt before uploading')}), timeoutMs:550000,
+    handler:({files,clearExisting},ctx)=>upload(files,pageBridge(connection(ctx)),{signal:ctx.signal,clearExisting})
+  }),
+  defineTool({
+    name:'clear_attachments', title:'Detach stale Midjourney image references',
+    description:'Detach loaded images from the dedicated composer only when its text is empty. Never delete library assets or submit jobs.',
+    risk:'write', requireConfirm:true, consequence:'detaches current image references from an empty prompt',
+    summary:()=>'Detach images from the empty Midjourney composer',
+    input:z.object({}),handler:(_,ctx)=>clearAttachments(pageBridge(connection(ctx)),{signal:ctx.signal})
   }),
   defineTool({
     name:'verify_uploads', title:'Recheck previously uploaded originals',

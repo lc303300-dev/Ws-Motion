@@ -34,15 +34,19 @@ ACTIONS = {
     "motion": "target paths times start end limit offset",
     "motionCheck": "target start end edits audio",
     "rhythm": "target start end",
-    "context": "since limit offset", "extend": "frames sessionId", "apply": "edits revision fingerprint",
+    "context": "since limit offset", "extend": "frames sessionId requestId",
+    "remember": "requestId fingerprint options", "receipt": "requestId", "recover": "requestId",
+    "finishing": "options", "restoreEdit": "key revision fingerprint dryRun requestId",
+    "apply": "edits revision fingerprint requestId protect",
     "inspect": "target full summary fields limit offset ifFingerprint", "document": "", "sources": "", "source": "source at", "evidence": "", "luts": "file",
     "import": "revision fingerprint file start",
     "bin": "", "binImport": "file folder", "binEdit": "op folder name key",
-    "edit": "edits dryRun revision fingerprint full", "undo": "revision fingerprint", "redo": "revision fingerprint",
+    "edit": "edits dryRun revision fingerprint full requestId guard protect",
+    "undo": "revision fingerprint requestId", "redo": "revision fingerprint requestId",
     "preview": "at quality mode layer count", "listen": "at seconds solo", "view": "view",
     "export": "revision fingerprint options", "exports": "", "exportStatus": "job", "cancelExport": "job",
     "sessions": "", "state": "sessionId", "control": "sessionId seq commandId op value",
-    "extendSelected": "sessionId seq key frames revision fingerprint dryRun previewId",
+    "extendSelected": "sessionId seq key frames revision fingerprint dryRun previewId requestId",
     "versions": "", "compareVersion": "versionId offset limit fingerprint referenceFingerprint",
     "saveVersion": "revision fingerprint name", "review": "", "reviewChange": "change",
     "diagnostics": "", "describe": "topic",
@@ -139,7 +143,13 @@ def describe():
             "storyFiles": "Attach files:[{taskId,file}] for registered jobs in one transaction. For drama cards pass key=receipt id. A paid card receipt can use job=WsMedia job_key instead of files to collect completed slots. Requires revision and fingerprint. Defaults to dryRun:true.",
             **motion_edits.HELP,
             "context": "Offline checkpoint. Pass previous cursor as since to get changes or unchanged.",
-            "extend": "Commit once. Read one paused selection, dry-run positive frames, verify, extend and refresh.",
+            "remember": "Persist one scoped fact with requestId, fingerprint and options:{kind:decision|observation|suggestion|withdraw,text,evidence?,targets?,focus?,keep?,shot?,supersedes?}. Grants no permissions.",
+            "receipt": "Read a durable native requestId without replay, even offline.",
+            "recover": "Verify a pending native requestId against disk. Never replays the edit.",
+            "restoreEdit": "key=verified requestId. Trial by default. Commit with new requestId, dryRun:false, current revision and fingerprint. Preserves unrelated edits.",
+            "finishing": "options.action list, bind, unlink, observe, prepare, result, recover, history, shot, candidate, returns or package. Local evidence only. See guides/finishing.",
+            "edit": "Trial dryRun:true. For replay protection pass fingerprint and requestId. protect:[stable keys or duration]. Echo guard to accept unrelated edits after preview.",
+            "extend": "Commit once. Read one paused selection, dry-run positive frames, verify, extend and refresh. Supply a unique requestId to recover even after the page disconnects.",
             "apply": "Commit edits once after validation and internal dry-run. Requires current revision and fingerprint.",
             "control": "Use state.sessionId and seq, unique commandId. op: seek (frame), select (keys[]), panel (tab), zoom (1-64), play, pause, refresh. Check ok and state.",
             "extendSelected": "One selected video key, positive frames, state sessionId/seq, revision/fingerprint. dryRun:true first, then dryRun:false with previewId.",
@@ -153,7 +163,8 @@ def describe():
             "export": "Only on explicit request. Pass revision, fingerprint and options with format. "
                       "For mp4/mov/webm set firstFrame and lastFrame together (inclusive, zero-based project "
                       "frames) and optionally mute:true, hideText:true or hiddenLayers:{main:['id']} for the "
-                      "movie only. For premiere/jianying use originalsOnly:true for original media.",
+                      "movie only. For premiere/jianying use originalsOnly:true for original media. "
+                      "For jianying use includeMedia:false only when the recipient has the originals.",
             "set": "Recursive values object. Arrays replace wholesale. Use keyframe for local k changes.",
             "example": {"action": "edit", "revision": 0, "dryRun": True,
                         "edits": [{"op": "speed", "target": "layer:story17", "rate": 2}]}}
@@ -387,7 +398,7 @@ class Studio:
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         return {"audio": str(path), "at": start, "seconds": length}
 
-    def run(self, request):
+    def run(self, request, *, extend_intent=None):
         s = self.state
         if request.get("ifFingerprint") == s.get("fingerprint") and s.get("fingerprint"):
             return {"unchanged": True, "revision": s["revision"]}
@@ -596,10 +607,15 @@ class Studio:
         if action in ("exportStatus", "cancelExport"):
             job = "export/"+quote(request["job"], safe="")
             return self.call(job+"/cancel", {}) if action == "cancelExport" else self.call(job)
-        if (type(request.get("revision")) is not int or request["revision"] != s["revision"]
-                or request.get("fingerprint", s["fingerprint"]) != s["fingerprint"]):
+        guarded = action == "edit" and bool(request.get("guard")) and not request.get("dryRun")
+        if (type(request.get("revision")) is not int or not guarded and
+                (request["revision"] != s["revision"] or request.get("fingerprint", s["fingerprint"]) != s["fingerprint"])):
             raise ValueError("需传入最新 revision，请先 inspect 核对工程再提交")
         payload = {"revision": s["revision"]}
+        if action in ("edit", "apply", "undo", "redo", "restoreEdit", "extendSelected") and "requestId" in request:
+            if not request.get("fingerprint") or not s.get("nativeReceipts"):
+                raise ValueError("请求回执需要 fingerprint 和支持接力记录的 Studio，未提交")
+            payload.update(requestId=request["requestId"], intent=extend_intent or _intent(self.key, request))
         if action=="storyFiles":
             from .story_library import prepare,copy_results
             from .review import fingerprint
@@ -667,16 +683,24 @@ class Studio:
             from motionforge.export.movie_range import MOVIE_OPTIONS
             options = request["options"]
             allowed = {"format", "fps", "resolution", "bitrateMbps", "engine", "outputName", "outputDirectory",
-                       *MOVIE_OPTIONS, "neural", "originalsOnly", "alphaOverrides"}
+                       *MOVIE_OPTIONS, "neural", "originalsOnly", "alphaOverrides", "includeMedia"}
             if not isinstance(options, dict) or "format" not in options or options.keys() - allowed:
                 raise ValueError("导出参数不支持")
             # Older services ignore unknown fields. A missing capability cannot
             # be allowed to leak audio, titles, or material outside the selection.
             required = options.keys() & set(MOVIE_OPTIONS)
+            if "includeMedia" in options and not s.get("lightJianying"):
+                raise ValueError("当前 Studio 不支持轻量剪映包，未提交")
             if required.difference(s.get("movieOptions", ())):
                 raise ValueError("此端口的 Studio 版本不支持所选导出设置，未提交。请连接新版 Studio。")
             return self.call("export", {**options, **payload, "fingerprint": s["fingerprint"]})
-        if action in ("edit", "apply"):
+        if action == "restoreEdit":
+            from .native_log import inverse
+            if not request.get("dryRun", True) and "requestId" not in payload:
+                raise ValueError("提交恢复需要新的 requestId")
+            request = dict(request, edits=[dict(op="patch", operations=inverse(self.path, doc, request["key"]))],
+                           dryRun=request.get("dryRun", True))
+        if action in ("edit", "apply", "restoreEdit"):
             if action == "apply" and not request.get("fingerprint"):
                 raise ValueError("apply requires revision and fingerprint")
             from motionforge.core.cut_color import cube_path, read_cube
@@ -691,6 +715,15 @@ class Studio:
                              for r in self.call("source-bin")["items"]
                              if r.get("src") and r["kind"] == "video" and not r.get("unavailable")}
             updated, ops, changed, deleted = compile_edits(doc, edits, bin_assets=available, root=self.path.parent)
+            if "protect" in request or guarded or action == "edit" and request.get("dryRun") and not context:
+                from .continuity import edit_guard
+                guard = edit_guard(self.path, self.key, doc, updated, request, changed, deleted)
+                if guarded and (not guard or request["guard"] != guard["token"] or not s.get("nativeReceipts")):
+                    raise ValueError("预览后目标、依赖或要求已变，请重新试算")
+                if guarded:
+                    payload.update(guardScope=guard["scope"], guardDigest=guard["stamp"])
+                if guard and request.get("dryRun"):
+                    base["guard"] = guard["token"]
             checked = Project.model_validate(updated)
             for key, asset in checked.assets.items():
                 if updated["assets"][key] != doc.get("assets", {}).get(key):
@@ -714,15 +747,17 @@ class Studio:
                 if apply_patch(doc, ops) != updated:
                     raise ValueError("试算与提交内容不一致")
             if context:
-                result = self.call("agent/patch", {"context": context, "patch": {"operations": ops}},
+                result = self.call("agent/patch", {"context": context, "patch": {**payload, "operations": ops}},
                                    project=s["projectId"])
                 if context["dryRun"]:
                     base["previewId"] = result["previewId"]
             if request.get("dryRun"):
                 return {**base, "dryRun": True, **dry_run_preview(updated, edits, changed, full=bool(details))}
-            if not ops:
+            if not ops and "requestId" not in payload:
                 return base
             if not context:
+                if "requestId" in payload:
+                    payload["operation"] = action
                 result = self.call("spec/patch", {**payload, "operations": ops})
             if result["fingerprint"] != fingerprint(updated):
                 raise ValueError("提交后工程又有更新，请重新 inspect，勿重复提交")
@@ -730,6 +765,8 @@ class Studio:
             if not s["canUndo" if action == "undo" else "canRedo"]:
                 raise ValueError("没有可恢复的历史")
             result = self.call(action, dict(payload, fingerprint=s["fingerprint"]))
+        if result.get("receipt"):
+            base["receipt"] = result["receipt"]
         if self.key != "." and result.get("spec") and result["revision"] != s["revision"]:
             from .agent_context import record_change
             operation = "extend" if context else action
@@ -759,11 +796,16 @@ def extend_once(project, port, request):
     trial = client.run(dict(args, dryRun=True))
     if trial["changed"] != [args["key"]] or trial["deleted"]:
         raise ValueError("未产生单个片段的延长，已取消")
-    result = client.run(dict(args, dryRun=False, previewId=trial["previewId"]))
+    if "requestId" in request:
+        args["requestId"] = request["requestId"]
+    result = client.run(dict(args, dryRun=False, previewId=trial["previewId"]),
+                        extend_intent=_intent(client.key, request))
     out = dict(ok=True, key=args["key"], frames=args["frames"], revision=result["revision"],
                undo=result["canUndo"], refreshed=False)
     if request.get("details"):
         out.update(result)
+    if "receipt" in result:
+        out["receipt"] = result["receipt"]
     if "cacheWarning" in result:
         out["cacheWarning"] = result["cacheWarning"]
     try:
@@ -786,6 +828,33 @@ def extend_once(project, port, request):
     return out
 
 
+def _intent(key, request):
+    from .review import fingerprint
+    return fingerprint([key, {k:v for k,v in request.items() if k not in ("details", "full")}])
+
+
+def _local(project, action, request):
+    from motionforge.__main__ import resolve_studio_target
+    from motionforge.versions import Library, task_projects
+    from . import native_log
+    if not project:
+        raise ValueError("请指定完整项目版本")
+    path, key, tasks = resolve_studio_target(project)
+    if key == "." or key in Library(tasks, task_projects(tasks)).trashed:
+        raise ValueError("请指定已登记、未删除的工程版本")
+    if action == "finishing":
+        from .finishing import request as finish
+        return finish(path, request.get("options", {}), project_id=key)
+    if action == "remember":
+        from .continuity import remember
+        return remember(path, key, request)
+    if action in ("receipt", "recover"):
+        return native_log.result(path, request.get("requestId"), recover=action=="recover")
+    receipt = native_log.lookup(path, request["requestId"], _intent(key, request))
+    if receipt and receipt["state"] != "notApplied":
+        return dict(projectId=key, replayed=True, receipt=native_log.summary(receipt))
+
+
 def execute(project, request=None, port=8765):
     request = {} if request is None else request
     if not isinstance(request, dict):
@@ -795,6 +864,15 @@ def execute(project, request=None, port=8765):
         raise ValueError("details 需要布尔值")
     if not isinstance(action, str) or action not in ACTIONS or request.keys()-{"action", "details", *ACTIONS[action].split()}:
         raise ValueError("未知操作或字段，请调用 describe 查看命令")
+    if "dryRun" in request and type(request["dryRun"]) is not bool:
+        raise ValueError("dryRun 需要布尔值")
+    if (action in ("remember", "receipt", "recover", "finishing") or
+            (action in ("edit", "apply", "undo", "redo", "restoreEdit", "extend", "extendSelected")
+             and "requestId" in request
+             and not request.get("dryRun", action == "restoreEdit"))):
+        local = _local(project, action, request)
+        if local is not None:
+            return local
     if action == "context":
         from motionforge.__main__ import resolve_studio_target
         from .agent_context import checkpoint

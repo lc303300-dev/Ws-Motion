@@ -1,4 +1,5 @@
 """Check which references the user selected for a single episode."""
+from motionforge.dreamina_credits import receipt_limit
 from motionforge.schema.project import resolve_asset
 from . import story_episode, story_materials
 
@@ -48,4 +49,4 @@ def generation(store, name, assets, units=None):
             raise ValueError("参考文件为空，请检查所选素材")
     return dict(script=story_episode.digest(script),assets=assets, cards=[c["id"] for c in refs],
                 voices=[a for a in assets if doc["assets"][a]["type"]=="audio"],
-                provider="即梦",maxCredits=100,requireQuote=True,autoPick=False)
+                provider="即梦",maxCredits=receipt_limit({}),requireQuote=True,autoPick=False)

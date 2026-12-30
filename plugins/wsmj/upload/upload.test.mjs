@@ -4,7 +4,8 @@ import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { verifyImage } from './cdn.mjs'
-import { upload, prepareBatch, resolveHandle, recheck } from './service.mjs'
+import { upload, prepareBatch, resolveHandle, recheck, clearAttachments } from './service.mjs'
+import { attachments } from './attachments.mjs'
 import { app, withReferences } from './app.mjs'
 import { environment } from './config.mjs'
 
@@ -96,6 +97,39 @@ test('a pre-existing draft is left alone and a lost upload response cannot cause
   await upload(files,page,{base})
   await upload(files,page,{base})
   assert.deepEqual(actions,['open','open','send'])
+})
+test('clear only loaded image controls in a blank composer, in reverse order',async()=>{
+  const prompt={isConnected:true,value:'draft'}
+  const clicks=[]
+  const groups=[1,2].map(i=>({querySelector:s=>s==='img'?{src:url+i,naturalWidth:32}:
+    s==='button[aria-label="Remove Image '+i+'"]'?{click(){clicks.push(i);groups.pop()}}:null}))
+  const dialog={isConnected:true,querySelectorAll:()=>groups,querySelector:()=>null}
+  const document={title:'',querySelector:s=>s.startsWith('textarea')?prompt:s.startsWith('[role=')?dialog:null}
+  const run=Function('document','location','return ('+attachments.toString()+')')(document,{origin:'https://www.midjourney.com'})
+  assert.equal((await run('clear')).error,'composer_not_empty_or_missing')
+  assert.deepEqual(clicks,[])
+  prompt.value=''
+  assert.deepEqual(await run('clear'),{detached:2,remaining:0})
+  assert.deepEqual(clicks,[2,1])
+  assert.equal((await run('clear')).detached,0)
+})
+test('clear shares upload lock and batch verifies the panel again before sending',async t=>{
+  const base=fixtures(t)
+  let stale=true
+  const actions=[]
+  const page={read:()=>ok,async ui(op){
+    actions.push(op)
+    if(op==='open'&&stale)return {error:'existing_attachments'}
+    if(op==='clear'){
+      await assert.rejects(clearAttachments(page,{base}),/already_running/)
+      stale=false
+      return {detached:1,remaining:0}
+    }
+    return {ready:true,dispatched:true,detached:true,url,...ok}
+  }}
+  assert.ok((await upload([files[0]],page,{base,clearExisting:true})).complete)
+  assert.deepEqual(actions.slice(-5),['clear','open','send','reference','remove'])
+  assert.ok(app.find('clear_attachments').requireConfirm)
 })
 test('production policy admits only confirmed generation and excludes destructive tools', async()=>{
   const env={...environment,MIDJOURNEY_AUDIT_LOG:''}

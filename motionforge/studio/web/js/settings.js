@@ -490,7 +490,8 @@ async function checkApp(name, action = "") {
     const result = await response.json();
     label.textContent = result.status;
     detail.textContent = `${result.detail} · ${new Date().toLocaleTimeString()}`;
-    label.dataset.ok = String(["可调用", "已连接", "已就绪"].includes(result.status));
+    label.dataset.ok = String(row.hasAttribute("data-finishing") ? result.enabled === true :
+      ["可调用", "已连接", "已就绪"].includes(result.status));
     if (button) button.hidden = !["已就绪", "启动失败", "连接超时", "端口占用"].includes(result.status);
     if (typeof result.enabled === "boolean") {
       toggle.setAttribute("aria-checked", String(result.enabled));
@@ -506,7 +507,8 @@ async function checkApp(name, action = "") {
     label.textContent = "检测失败";
     detail.textContent = "请确认 Studio 服务已启动并重试。";
   }
-  label.dataset.error = String(label.dataset.ok !== "true" && label.textContent !== "未启用");
+  label.dataset.error = String(label.dataset.ok !== "true" && label.textContent !== "未启用" &&
+    !(row.hasAttribute("data-finishing") && !toggle.disabled));
   if (download) download.hidden = label.dataset.ok === "true" || toggle.ariaChecked !== "true";
   row.ariaBusy = "false";
   if (action || toggle.disabled) void refreshSwitches();
@@ -590,7 +592,8 @@ async function refreshSwitches() {
       status.textContent = enabled ? "已开启" : "未启用";
       status.dataset.ok = String(enabled);
       status.dataset.error = "false";
-      row.querySelector("span").textContent = enabled ? "按需调用，点「重新检测」检查连接。" : "已禁止新调用。";
+      row.querySelector("span").textContent = !enabled ? "已禁止新调用。" : row.hasAttribute("data-finishing")
+        ? "可由 Agent 核对，Studio 未直连。" : "按需调用，点「重新检测」检查连接。";
       for (const control of row.querySelectorAll("button[id], .app-download")) {
         control.hidden = !enabled || !control.id.startsWith("start-");
       }

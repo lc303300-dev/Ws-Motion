@@ -1,5 +1,7 @@
 # 新片制作与执行细则（按需读取）
 
+开工记录兼容、整批核价与恢复见[问答与积分](intake-credits.md)。换窗口通过[工作区](workspace-agent.md)核实决定和实际入轨。
+
 本指南承接从 `AGENTS.md` 拆出的完整流程细节，在**新片开工、生成式视频/配乐、AI 神经增强检查或存量奇数画布修复**时按需读取，避免每轮对话重复占用常驻上下文。
 
 ## 1. 更新后的 AI 神经增强检查
@@ -36,6 +38,10 @@
 ## 3. 动态参考与执行路线
 
 ### 即梦生成额度、模型与补帧
+
+核实视频超清能力用 `python -m motionforge dreamina model upscale --kind post_edit --type video`。在 `data.matches[].postEdit.params` 中找到 `name=model_name`，检查 `rule.stringValues`。这是后处理参数，提交时用 `--model`。生成模型的 `model find` 返回空列表不能判定超清不可用。
+
+视频超清默认用 **火山快速超清 2K**。通过 `python -m motionforge dreamina node upscale video --node-id <节点ID> --dry-run` 验参，省略时分别补入 `--model video_upscale_mediakit_fast` 和 `--resolution 2K`。手动指定优先。验参不报价，提交前仍须核对整批积分。需支持 `--model` 的即梦 CLI（已验证 1.6.1），旧版不支持时停止，不改用其他计费模型。普通生成、图片超清和导出不自动套用此设置。
 
 - 本工作区即梦生成任务的免询问额度为每批合计 **100 积分（含）**。用户已授权在此额度内按实际报价执行，服务端要求凭证时按官方流程办理。超过上限或报价不明时整批暂停，列明分项、合计，获用户明确同意后再执行。不得拆单绕过上限。免费补帧仍限定 0 积分。
 - 即梦视频与动态底图默认使用 **Seedance 2.6 Flash**（`seedance_2.6_flash`），分辨率 **`720p`**，除非用户明确指定其他模型或分辨率；执行前另按当前即梦 CLI 的实际模型、报价与积分批准规则处理。

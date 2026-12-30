@@ -5,7 +5,8 @@ const header = document.querySelector("body > header");
 const params = new URLSearchParams(location.search);
 const page = location.pathname;
 const context = editorContext(params);
-const workspaceName=context.get("mode")==="story"?"剧情":context.get("mode")==="cut"?"剪辑":"Motion";
+const workspaceName=context.get("panel")==="mcp"||context.get("mode")==="mcp"?"MCP":
+  context.get("mode")==="story"?"剧情":context.get("mode")==="cut"?"剪辑":"Motion";
 function href(path) {
   return path + (context.size ? "?" + context : "");
 }

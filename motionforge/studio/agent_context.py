@@ -7,6 +7,7 @@ from motionforge.io import atomic_json
 from motionforge.schema import read_spec
 from .cut_edits import rows
 from .review import fingerprint
+from .runtime import tasks_root
 
 
 def dependency_stamp(root, doc):
@@ -45,15 +46,33 @@ def snapshot(path, doc):
         file = task/key
         if file.is_file() and file.resolve().is_relative_to(task):
             notes[key] = fingerprint(file.read_text(encoding="utf-8-sig", errors="replace"))
+    if path.parent.name == "project" and (task/"02-work/workbench").is_dir():
+        from . import native_log
+        # Undo may bring the document back to the exact same state. Only additional
+        # facts, not the existence of intervening edits, invalidate the notes.
+        facts = [e for e in native_log.events(path) if e["kind"] != "edit"]
+        if facts:
+            notes["decisions"] = fingerprint(facts)
+        external = native_log.checked(native_log.directory(path).parent / "finishing.json")
+        if external.is_file():
+            TASKS = tasks_root()
+            from .finishing import links_for
+            from motionforge.versions import version_key, version_name
+            if task.is_relative_to(TASKS):
+                version = version_key(task.relative_to(TASKS).as_posix(), version_name(path))
+                links = links_for(path, project_id=version, live_spec=doc)
+                if links:
+                    notes["finishing"] = fingerprint(links)
     timeline = {r["key"]: [fingerprint(r["item"]), r["start"], r["end"], r["index"]]
                 for r in rows(doc)}
     sections = {k:fingerprint(v) for k,v in other.items()}
     sections["mediaFiles"] = dependency_stamp(path.parent, doc)
-    return dict(version=path.name, fingerprint=fingerprint(doc), notes=notes, rows=timeline, sections=sections)
+    return dict(version=path.name, project=fingerprint(str(path.parent)), fingerprint=fingerprint(doc),
+                notes=notes, rows=timeline, sections=sections)
 
 
 def folder(path):
-    from .server import TASKS
+    TASKS = tasks_root()
     root = path.resolve().parent
     cache = root / ".cache" / "agent-context" / fingerprint(path.name)[:16]
     if not root.is_relative_to(TASKS.resolve()) or cache.resolve() != cache:
@@ -129,7 +148,7 @@ def last_edit(path, doc):
 
 def checkpoint(path, project_id, since=None, *, offset=0, limit=12):
     from motionforge.handoff import quick_handoff
-    from .server import TASKS
+    TASKS = tasks_root()
     if project_id == ".":
         raise ValueError("请指定任务或命名版本")
     old = previous(path, since) if since is not None else None

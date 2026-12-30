@@ -101,7 +101,7 @@ export function renderRounds(list, sheet, player, update, start = 0) {
     const title = "第 " + (index + 1) + " 轮";
     const story = round.motion?.kind === "story";
     const drama=round.motion?.kind==="drama";
-    const source = drama?"短剧":round.motion?.kind==="storyImages"?"画布生图":story ? "剧情" : round.motion && (round.motion.cut || frames[0]?.text.includes("\n\n【剪辑】") ? "剪辑" : "Motion");
+    const source = round.motion?.finishing ? "MCP" : drama?"短剧":round.motion?.kind==="storyImages"?"画布生图":story ? "剧情" : round.motion && (round.motion.cut || frames[0]?.text.includes("\n\n【剪辑】") ? "剪辑" : "Motion");
     const reply = splitReply(round.reply || "");
     const date = new Date(round.createdAt).toLocaleString("zh-CN", { hour12: false });
     const card = element("button", "", "round-card");
@@ -132,7 +132,11 @@ export function renderRounds(list, sheet, player, update, start = 0) {
         const { kind, group, name, id, assetId } = round.motion;
         const label = kind === "layer" ? "图层" : kind === "audio" ? "音轨" : "画布";
         const cut = round.motion.cut;
-        if(drama){
+        if(round.motion.finishing){
+          const link=element("a","查看 MCP 关联工程","toolbar-link");
+          link.href="/?"+new URLSearchParams({project,mode:"mcp"});
+          body.append(link);
+        }else if(drama){
           const link=element("a",round.motion.episode+" · "+name,"toolbar-link");
           link.href="/?"+new URLSearchParams({project,mode:"story",production:"drama",
             episode:round.motion.episode,stage:round.motion.stage,round:round.id});

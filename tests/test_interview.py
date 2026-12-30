@@ -4,6 +4,7 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from motionforge.export.interview import check_script
 from motionforge.export.jianying import (
@@ -90,6 +91,7 @@ class Interview(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify_draft(d, expected, 1)
 
+    @patch("motionforge.studio.local_apps.permission", lambda name: "synthetic-grant" if name == "jianying" else "")
     def test_install_only_new_verified_draft(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp) / "stage" / "草稿"

@@ -555,8 +555,9 @@ export function cardWorkshop(ctx){
     mode.setAttribute("aria-label","生图方式");mode.add(new Option(routeLabel(ids.length,read().imageConcurrency),parallel?"codex":"builtin"));
     const alt=new Option("即梦并发 · WsMedia · 付费","wsmedia");
     alt.disabled=true;mode.add(alt);
+    const limit=episode().creditPolicy?.paidImages;
     let wsmedia;
-    api("story/drama/routes").then(data=>{wsmedia=!!data.wsmedia;explain();})
+    api("story/drama/routes").then(data=>{wsmedia=!!data.wsmedia&&Number.isInteger(limit);explain();})
       .catch(()=>{alt.text="即梦并发 · 暂不可用";});
     const footer=el("div","cw-bottom"),ok=button("确认生成",async()=>{
       const paid=mode.value==="wsmedia";
@@ -566,7 +567,7 @@ export function cardWorkshop(ctx){
       const draw={cards:ids,note:note.value.trim(),permission:paid?"wsmedia-dreamina-explicit-paid-max-100":parallel?cliPermission:"builtin-images-only"};
       closeOverlay();
       const text="请为本轮选定的 "+ids.length+" 张"+title(kind())+"各生成一张候选，按卡回填，保留原图。"+
-        (paid?"确认使用付费的 WsMedia 即梦并发，整批报价不明或超过 100 积分暂停。":parallel?"由 Studio 用 Codex CLI 执行，请勿重复提交。":"只用当前对话的内置生图，使用当前可用的最佳图像模型和最高画质。");
+        (paid?"确认使用付费的 WsMedia 即梦并发，整批报价不明或超过 "+limit+" 积分暂停。":parallel?"由 Studio 用 Codex CLI 执行，请勿重复提交。":"只用当前对话的内置生图，使用当前可用的最佳图像模型和最高画质。");
       draft.save();
       const answer=await request("materials",text+"\n"+draw.note,{draw});
       if(answer){draft.clear();rebuild();message(answer.notice||"已发送 "+ids.length+" 张，生成结果会回到对应行。");}
@@ -578,9 +579,9 @@ export function cardWorkshop(ctx){
       recipient.setActive(!parallel||wsmedia);
       ok.disabled=!!blocked||((paid||!parallel)&&!linked);
       alt.disabled=!wsmedia||!linked;
-      if(wsmedia!==undefined)alt.text=!wsmedia?"即梦并发 · 请先在设置启用即梦图片":
+      if(wsmedia!==undefined)alt.text=!Number.isInteger(limit)?"即梦并发 · 请重新读取积分上限":!wsmedia?"即梦并发 · 请先在设置启用即梦图片":
         !linked?"即梦并发 · 请先连接 Agent":"即梦并发 · WsMedia · 付费";
-      help.textContent=paid?"将脚本要求和所选图片交给即梦，最多 10 路并发。整批报价不清楚或超过 100 积分时暂停。":
+      help.textContent=paid?"将脚本要求和所选图片交给即梦，最多 10 路并发。整批报价不清楚或超过 "+limit+" 积分时暂停。":
         blocked||(parallel?"使用 ChatGPT 额度，内置生图按最高可用画质逐张返回。":"使用当前对话的内置生图，保留原图。");
       ok.textContent=paid?"确认使用即梦积分生成":"确认生成 "+ids.length+" 张";
       help.classList.toggle("cw-warning",paid);

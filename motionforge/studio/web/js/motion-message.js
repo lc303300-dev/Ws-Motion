@@ -240,5 +240,5 @@ export function motionComposer(api, context, selection) {
       update();
     }
   };
-  return { connect };
+  return { connect, get destination() { return destination; } };
 }

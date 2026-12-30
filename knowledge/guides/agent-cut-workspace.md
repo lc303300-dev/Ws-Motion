@@ -27,6 +27,30 @@
 - extend 和 apply 均直接写入。仅用户要求执行修改时调用。单纯试算仍用 extendSelected 或 edit 加 dryRun。extend 只接受唯一暂停且无冲突的剪辑台选区，多页指定 sessionId。工具内部先试算，页面再次确认后写一次，检查工程指纹与刷新回执。ok 为真但 refreshed 为假表示已经提交，勿重复写入。apply 在内存核对补丁、源片和模型，锁内复核 revision 与 fingerprint，提交一次，返回变更、before 和 cursor。apply 不需要页面，页面回执仅适用于 extend。
 - 直接使用本机命令 `python -m motionforge quick <操作> "<ID>"` 无需模型。快捷操作见仓库 README。
 
+## 决定与断线恢复
+
+续作先查 [handoff 与工作区](workspace-agent.md#换窗口接着改)。下面都用虚构的版本 `coast`，外层 project 换成实际完整版本 ID。请求也可存为 UTF-8 文件，运行 `python -m motionforge cut "coast" --file "请求.json"`。原生接力副本在任务的 `02-work/workbench/<spec 文件名>/`，与可丢弃的增量缓存分开。备份时随工程一起保留。另存版本记录来源，先前决定和授权不能自动移用。
+
+有明确的用户决定时，使用 `inspect summary:true` 或同版本已保存视图返回的 fingerprint 绑定决定当时的状态。建议用 suggestion，观察用 observation，用户决定用 decision。可指定 shot，只有决定可设 focus，须为 targets 中的一项。keep 列出需保护的对象，可含 duration。替换同类旧记录或以 withdraw 撤回时传 supersedes 指向原请求号，用新号记录理由。记事实不产生付款、生成或导出权限。
+
+```json
+{"action":"remember","requestId":"coast-D1","fingerprint":"当前文档指纹","options":{"kind":"decision","targets":["layer:b","layer:title"],"focus":"layer:b","keep":["audio:voice","duration"],"text":"改第二处标题，保留对白和总长","evidence":"brief-01"}}
+```
+
+真正改动前先 `inspect` 加 `summary:true`，核对稳定 ID、用户手调及保护范围。下面只改文字，保留位置、动画等其他字段。
+
+```json
+{"action":"edit","dryRun":true,"revision":3,"fingerprint":"当前文档指纹","requestId":"coast-edit-02","protect":["audio:voice","duration"],"edits":[{"op":"set","target":"layer:title","values":{"text":"潮起"}}]}
+```
+
+- 核对试算后用相同内容和原 revision、fingerprint 提交，改为 `dryRun:false`。如果返回 guard，可原样带上它。工具会重新检查相关对象、素材与决定，允许无关变化。没有 guard 时，版本变化要重新检查。protect 在本次请求内生效，按实际决定明确传入。
+- edit、apply、undo、redo、extend、extendSelected 支持传入 requestId。除内部取得当前选区与指纹的 extend 外，带号提交都传 revision 和 fingerprint。编号用 1–96 个英文字母、数字、点、短横线或下划线，首字符为字母或数字。使用独立编号，勿跨版本复用。试算不会预占原生编号。
+- 失联时可离线查 `{"action":"receipt","requestId":"coast-edit-02"}`。verified 只证明曾经核对成功，`matchesCurrent` 表示当前文档是否还与那次写入一致。pending 用 `{"action":"recover","requestId":"coast-edit-02"}` 核实，只有读数吻合才补回执。未知或仍待核对时不要重复写。notApplied 表示当时已确认没有写入，核对最新版本和授权后才可按原内容重试。
+- 用户要求单独恢复时，先以 `{"action":"restoreEdit","key":"coast-edit-02","revision":4,"fingerprint":"最新文档指纹","dryRun":true}` 试算。原回执必须 verified 且 reversible，目标仍在、来源相同、同一属性没有被继续修改。提交用新的 requestId 和 `dryRun:false`。复杂结构改动请核对保留的版本或当前 Studio 撤销历史。原生恢复不改变外部软件。
+- [MCP 精修](finishing.md)用独立的 `finishing` 操作查询、核对或恢复。切换工作区不会启动外部软件。原生与外部使用位置分别复核。
+
+离线 `python -m motionforge edit "工程路径" --file "请求.json" --dry-run` 接受 edits 数组或含 edits、protect、requestId 的对象。试算后把 fingerprint 和可选 guard 写回同一对象，去掉命令行的 `--dry-run`，若文件中写了 dryRun 也需改为 false。离线 guard 仅对原文件和原编辑生效，不能拿到 Studio 或其他副本使用。回执可从同版本的 history 和 receipt 续查。
+
 ## 只看改动的画面
 
 - `wsmotion_project_contact_sheet` 可传 `since`（修改前 cursor 或 apply 结果的 before），从新旧片段范围选代表帧。等效 CLI 为 `contact-sheet <工程路径> --since <cursor>`。不可与 times、start、end 混用。全局改动回退全片采样，纯音频片段改动或画面文档未变返回 output=null。抽样不能证明片段内每一帧都一致。

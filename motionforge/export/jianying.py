@@ -52,6 +52,8 @@ def subtitle_size(font_size, height):
 
 def install_new(source, library):
     """Copy only this new draft. The app discovers it on launch and owns the index."""
+    from motionforge.studio.local_apps import require_enabled
+    require_enabled("jianying")
     library = library.resolve(strict=True)
     source = source.resolve(strict=True)
     receipt = json.loads((source.parent / "verified.json").read_text(encoding="utf-8"))
@@ -68,6 +70,7 @@ def install_new(source, library):
     data = json.loads(content)
     if bind_local_luts(data):
         content = json.dumps(data, ensure_ascii=False).encode("utf-8")
+    require_enabled("jianying")
     dest.mkdir(exist_ok=False)
     for filename, payload in (("draft_content.json", content), ("draft_cover.jpg", cover),
                               ("draft_meta_info.json", json.dumps(meta, ensure_ascii=False).encode("utf-8"))):
@@ -210,7 +213,8 @@ def _visual_segment(jy, clip, media, project, target, alpha=1.):
     return seg, trim.start
 
 
-def create_draft(path: Path, *, neural_percent=None, snapshot=None, delivery=None, cancel=lambda: None):
+def create_draft(path: Path, *, neural_percent=None, snapshot=None, delivery=None, cancel=lambda: None,
+                 portable=False):
     try:
         import pyJianYingDraft as jy
     except ImportError as exc:
@@ -352,7 +356,7 @@ def create_draft(path: Path, *, neural_percent=None, snapshot=None, delivery=Non
     source_segments = [data["tracks"][i]["segments"][j] for i,j in locators]
     if native:
         attach_grades(data, shots, project, path.parent, package, segments=source_segments,
-                      in_main=[c.use.composition == "main" for c in originals])
+                      in_main=[c.use.composition == "main" for c in originals], portable=portable)
     atomic_json(folder / "draft_content.json", data)
     saved = json.loads((folder / "draft_content.json").read_text(encoding="utf-8"))
     verify_draft(saved, expected, duration)

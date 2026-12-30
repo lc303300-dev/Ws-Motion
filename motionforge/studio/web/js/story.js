@@ -1,3 +1,4 @@
+import {finishingMode} from "./finishing-mode.js";
 import {noteReceipt,receiptLabel} from "./story-receipt.js";
 import { videoSeekTime } from "./media-time.js";
 import {action as styleAction,icon} from "./actions.js";
@@ -781,6 +782,7 @@ async function refresh(force=false){
     }else if(first&&params.has("production"))desk.open(params.get("production"),
       data.rounds.find(r=>r.sourceKey&&r.id===params.get("round")),params.get("source"));
     else if(writing)await drama.update();
+    finishing.ready();
   }catch(e){
     if(!data)$("empty").textContent=e.message;
     show(e.message,true);
@@ -798,13 +800,15 @@ function navigate(mode){
     query.set("layer",clip.id);
     if(mode==="cut")query.set("desk",JSON.stringify({selected:["layer:"+clip.id]}));
   }
-  if(mode==="review"){
-    query.set("mode","story");query.set("review","1");
+  if(mode==="review"||mode==="export"){
+    query.set("mode","story");
+    if(mode==="review")query.set("review","1");
+    if(finishing.active)query.set("panel","mcp");
     const here=new URLSearchParams(location.search);
     for(const key of ["production","episode","stage","shot","page","source"])if(here.has(key))query.set(key,here.get(key));
     if(!writing&&c)query.set("shot",c.shot.id);
   }else if(mode==="cut")query.set("mode","cut");
-  location.assign("/?"+query);
+  location.assign((mode==="export"?"/export?":"/?")+query);
 }
 function plan(drama,done){
   planDialog({api,read:()=>data,refresh,version,token,el,drama,done});
@@ -1006,6 +1010,17 @@ $("assemble").onclick=async()=>{
 };
 $("cut-mode").onclick=()=>navigate("cut");
 $("review-link").onclick=()=>navigate("review");
+$("export-link").onclick=()=>navigate("export");
+const finishing=finishingMode("story",()=>{
+  if(!data)return null;
+  const shot=!writing&&!desk.dialog.open?current()?.shot:null;
+  return {project:data.project,version:data.versionName,fingerprint:data.fingerprint,destination:data.destination,
+    source:"剧情",seconds:shot?.clip?.start||0,useId:shot?.clip?.id,useKind:"layer",name:shot?.title,
+    time:shot&&!shot.clip?"未关联时间线":""};
+},()=>{
+  stopSequence();
+  document.querySelectorAll("video,audio").forEach(media=>media.pause());
+});
 $("undo").onclick=()=>historyAction("undo");
 $("redo").onclick=()=>historyAction("redo");
 $("play").onclick=()=>playing?stopSequence():sequence(0);
@@ -1043,11 +1058,11 @@ connectAgent(()=>{
   const c=current(),player=[...$("world").querySelectorAll("video")].find(v=>!v.paused);
   const selected=writing?[]:c?["shot:"+c.shot.id]:[];
   if(!writing&&c?.take)selected.push("take:"+c.take.id);
-  return {...version(),projectId:data.project,mode:"story",fps:data.fps,
+  return {...version(),projectId:data.project,mode:finishing.active?"mcp":"story",fps:data.fps,
     frame:Math.round((player?.currentTime||c?.main.querySelector("video")?.currentTime||0)*data.fps),
-    selected,tool:"select",panel:writing||c?.mode||(c?.expanded?"takes":"story"),zoom:view.scale(),
+    selected,tool:"select",panel:finishing.active?"mcp":writing||c?.mode||(c?.expanded?"takes":"story"),zoom:view.scale(),
     playing:!!playing||!!player,focused:document.hasFocus(),
-    busy:!!(busy||writing||$("plane").classList.contains("drag")||document.querySelector("dialog[open],:popover-open")||
+    busy:!!(finishing.active||busy||writing||$("plane").classList.contains("drag")||document.querySelector("dialog[open],:popover-open")||
       document.activeElement?.matches("textarea,input,select")||[...cols.values()].some(v=>v.mode==="notes"&&v.field.disabled))};
 },async({op,value})=>{
   const c=current(),v=c?.main.querySelector("video");

@@ -65,7 +65,7 @@ class Worker:
     authorization: str | None = None
 
 
-def select_worker(exe, rows):
+def select_worker(exe, rows, *, modalities=("text", "image")):
     """Rank visible multimodal workers by advertised economy, never a version number.
 
     model/list currently exposes descriptions, not credit prices. Prefer a declared
@@ -83,7 +83,7 @@ def select_worker(exe, rows):
     for pos, row in enumerate(rows):
         model = row.get("model") or row.get("id")
         if (row.get("hidden") or not isinstance(model, str) or not re.fullmatch(r"[\w][\w.:/-]*", model)
-                or not {"text", "image"}.issubset(row.get("inputModalities") or [])):
+                or not set(modalities).issubset(row.get("inputModalities") or [])):
             continue
         supported = {v.get("reasoningEffort") for v in row.get("supportedReasoningEfforts") or []}
         effort = next((key for key in efforts if key in supported), None)
@@ -95,6 +95,8 @@ def select_worker(exe, rows):
         rank = (tier, legacy, efforts.index(effort), pos)
         matches.append((rank, Worker(str(exe), model, effort)))
     if not matches:
+        if "image" not in modalities:
+            raise ImageError("没有可用的文本推理模型，未提交。")
         raise ImageError("没有找到可接收图片且支持推理档位选择的 Codex 模型，未提交。")
     return min(matches, key=lambda v: v[0])[1]
 

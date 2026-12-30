@@ -18,7 +18,7 @@
 
 ### CLI 自动分派
 
-主 Agent 判断任务多、逐项执行明显费时，且分派能节省时间时，可直接调用已授权可用的 CLI 组织制作，无需用户逐项指挥、转发或另行确认分工。按实际工作量判断，用户指定执行方式时优先遵循。
+主 Agent 自主选择直接完成、本地批处理、已授权的 CLI 或宿主子 Agent。研发、核查和制作均可按实际收益合并、并行或收回任务。用户指定执行方式时优先遵循。主 Agent 负责总预算、集成和验收。通用分工不能借用制卡或付费服务授权。入口与回执见[工作区指南](knowledge/guides/workspace-agent.md)。
 
 **模型与推理强度由主 Agent 按子任务决定。** 默认从具备所需能力的已授权模型中选最便宜的，使用它支持的最低推理档。优先比较同一计费口径的报价。若 CLI 只提供能力和经济性描述，按其标注优先选低成本模型，不声称已核实最低价。调用 Codex CLI 时用 `codex exec --model <模型> --effort <档位>` 显式传入选择，不固定模型版本。
 
@@ -33,6 +33,8 @@
 
 ### 执行与回读
 
+- 续作按完整版本查 handoff 和 workspace continuity。整片按字段用 sequence，决定通过 cut remember 记录，建议与用户决定分开。优先在试算后随提交传 requestId，断线查 receipt，核实后再 recover。MCP 工作区查 finishing，区分关联、Agent 核对、文件交付与宿主实测。
+
 - 通用审阅默认调用 `wsmotion_review_create/update/status/results` 或 `python -m motionforge review`，优先复用模板，免读写网页。见 [WsReview](knowledge/guides/wsreview.md)。已有 WsMJ 选片流程保留原记录，成片用 Studio。
 
 - 跨模块用 wsmotion_workspace 或 python -m motionforge workspace areas，按 path/fields/since/resultId 查。见 [指南](knowledge/guides/workspace-agent.md)。现有页用 sessions/state/control，明确延长选区可用 extend（内置试算）。复查用 inspect 的 ifFingerprint 或 context 的 since。
@@ -44,6 +46,8 @@
 - **低成本验帧**：用 `contact-sheet`（局部修改传 `--start`/`--end` 窗口，默认长边上限 `1536` px）出拼图后 `read_file` 看图，严禁常规制片开浏览器。
 
 ## 核心硬约束
+
+- 视频超清默认用即梦 **火山快速超清 2K**（`video_upscale_mediakit_fast`）。查 `python -m motionforge dreamina model upscale --kind post_edit --type video` 的 `model_name`，勿用生成模型的 `model find` 判断。仅按要求做超清，走 `motionforge dreamina node upscale video`，用户指定优先，仍须核对整批报价。
 
 - **微信改稿先确认**。识别审阅页转交的微信反馈、直接发来的聊天文字、图文或聊天截图中的改片请求。仅作界面对照或举例的聊天不触发改片。收到改片反馈后，只读核对版本、画面与附图，合并重复意见、略过闲聊，按 1、2、3… 每项一句写清位置和改法，有几项写几项。无法定位或要求含糊的地方标为待确认，不擅自补数字。最后询问“确认按以上内容修改吗？”并停下。聊天里的“好的”、点击复制及转发本身均不算确认。混合逐帧意见时整批等待。当前用户明确确认后才执行已确认项，确认前不得改工程、提交生成、导出或标记已解决。
 

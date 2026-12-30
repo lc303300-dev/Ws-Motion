@@ -30,6 +30,27 @@ class APISettingsTests(unittest.TestCase):
             return command
 
     @patch("motionforge.studio.api_settings.dreamina_executable", return_value="dreamina-canvas")
+    def test_video_upscale_defaults(self, cli):
+        args = ["node", "upscale", "video", "--node-id", "example", "--dry-run"]
+        with patch.object(dreamina, "UPSCALE_CLI", self.path.parent / "missing.exe"):
+            with self.assertRaises(SettingsError):
+                self.settings.dreamina_command(args)
+            self.enable(DREAMINA_ID)
+            self.bind()
+            with patch.object(dreamina, "identify"):
+                argv, _ = self.settings.dreamina_command(args)
+                self.assertEqual(argv[4:], args + ["--model", "video_upscale_mediakit_fast", "--resolution", "2K"])
+                custom = args + ["--model=custom", "--resolution", "4K"]
+                self.assertEqual(self.settings.dreamina_command(custom)[0][4:], custom)
+                self.assertEqual(self.settings.dreamina_command(args + ["--resolution=4K"])[0][-2:],
+                                 ["--model", "video_upscale_mediakit_fast"])
+                for other in (["node", "upscale", "image"], ["node", "create", "video"]):
+                    self.assertEqual(self.settings.dreamina_command(other)[0][4:], other)
+                dreamina.UPSCALE_CLI.write_bytes(b"bad")
+                with self.assertRaisesRegex(SettingsError, "校验失败"):
+                    self.settings.dreamina_command(args)
+
+    @patch("motionforge.studio.api_settings.dreamina_executable", return_value="dreamina-canvas")
     def test_agent_cannot_authorize_or_probe_disabled_provider(self, cli):
         with self.assertRaises(SettingsError):
             self.settings.dreamina_command()
@@ -185,6 +206,20 @@ class APISettingsTests(unittest.TestCase):
             launch.assert_called_once()
         with self.assertRaises(SettingsError):
             self.settings.execute(dict(work, browser="other"), studio=True)
+
+    def test_upscale_search_hint_keeps_json_channel_clean(self):
+        import io
+        from contextlib import redirect_stderr, redirect_stdout
+        from motionforge import __main__ as cli
+        with patch.object(APISettings, "dreamina_command", return_value=(["cli"], "bound")), \
+             patch.object(cli.subprocess, "run", return_value=Mock(returncode=0)) as run, \
+             redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(cli.main(["dreamina", "model", "find", "seedance"]), 0)
+            self.assertEqual(err.getvalue(), "")
+            self.assertEqual(cli.main(["dreamina", "model", "find", dreamina.VIDEO_UPSCALE_MODEL]), 0)
+            self.assertIn("model upscale --kind post_edit --type video", err.getvalue())
+            self.assertEqual(out.getvalue(), "")
+            self.assertEqual(run.call_count, 2)
 
     def test_canvas_command_uses_bound_browser_and_preserves_result(self):
         import io

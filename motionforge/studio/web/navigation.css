@@ -47,10 +47,10 @@ body:not(.reviewing) > .toolbar:has(.workspace-switch) {
 .history-actions button:enabled:hover { background:#303d49; color:#fff; }
 .history-actions svg { width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
 .workspace-switch { background:#10171e; border:1px solid #34404b; padding:3px; border-radius:9px; gap:2px; flex:none; }
-.workspace-switch :is(#cut-mode,#motion-mode,#story-mode) { display:flex; gap:6px; align-items:center; justify-content:center; border:0; border-radius:6px; width:92px; height:28px; padding:0; color:#a6b4c3; background:transparent; font-weight:550; }
+.workspace-switch :is(#cut-mode,#motion-mode,#story-mode,#mcp-mode) { display:flex; gap:6px; align-items:center; justify-content:center; border:0; border-radius:6px; width:84px; height:28px; padding:0; color:#a6b4c3; background:transparent; font-weight:550; }
 .workspace-switch button svg { width:16px; height:16px; stroke:currentColor; fill:none; stroke-width:1.5; stroke-linejoin:round; }
-.workspace-switch :is(#cut-mode,#motion-mode,#story-mode):hover { background:#27343f; color:white; }
-.workspace-switch :is(#cut-mode,#motion-mode,#story-mode)[aria-pressed=true] { color:#80eed6; background:#24433f; box-shadow:inset 0 0 0 1px #37635f; cursor:default; }
+.workspace-switch :is(#cut-mode,#motion-mode,#story-mode,#mcp-mode):hover { background:#27343f; color:white; }
+.workspace-switch :is(#cut-mode,#motion-mode,#story-mode,#mcp-mode)[aria-pressed=true] { color:#80eed6; background:#24433f; box-shadow:inset 0 0 0 1px #37635f; cursor:default; }
 .workspace-actions { justify-content:flex-end; }
 .workspace-actions #versions-link { flex:0 1 auto; min-width:0; max-width:190px; background:transparent; border-color:transparent; padding-inline:5px; white-space:nowrap; --glyph-gap:0; }
 .workspace-actions :is(#review-link,#export-link) {
@@ -74,14 +74,14 @@ body:not(.reviewing) > .toolbar:has(.workspace-switch) {
   .workspace-actions #versions-link { --glyph-size:14px; gap:4px; }
   .cutting .workspace-left #workspace-back {width:34px;padding:0;font-size:0;gap:0}
 }
-@media(max-width:850px) {
+@media(max-width:1030px) {
   body:not(.reviewing) > .toolbar:has(.workspace-switch) { --edge:7px; --switch-gap:4px; }
   .workspace-switch button svg { width:14px; height:14px; }
-  .workspace-switch :is(#cut-mode,#motion-mode,#story-mode) { width:72px; font-size:12px; gap:4px; }
+  .workspace-switch :is(#cut-mode,#motion-mode,#story-mode,#mcp-mode) { width:72px; font-size:12px; gap:4px; }
   .workspace-left #workspace-back {font-size:12px;padding-inline:6px;gap:4px}
 }
-@media(max-width:735px) {
-  .workspace-switch :is(#cut-mode,#motion-mode,#story-mode) { width:42px; font-size:0; gap:0; }
+@media(max-width:875px) {
+  .workspace-switch :is(#cut-mode,#motion-mode,#story-mode,#mcp-mode) { width:42px; font-size:0; gap:0; }
   .workspace-switch button svg { width:17px; height:17px; }
   .workspace-actions :is(#review-link,#export-link) { min-width:46px; padding-inline:7px; }
 }
@@ -96,12 +96,12 @@ body:not(.reviewing) > .toolbar:has(.workspace-switch) {
   .workspace-actions #versions-link { padding-inline:2px; }
   .workspace-actions #versions-link::before { display:none; }
 }
-@media(max-width:545px) {
-  .toolbar:has(.workspace-switch) .workspace-actions:has(#versions-link) { grid-column:1/-1; padding-bottom:6px; }
+@media(max-width:625px) {
+  .toolbar:has(.workspace-switch) .workspace-actions { grid-column:1/-1; padding-bottom:6px; }
   .workspace-left { gap:2px; }
 }
 @media(max-width:465px) {
-  .workspace-switch :is(#cut-mode,#motion-mode,#story-mode) { width:37px; }
+  .workspace-switch :is(#cut-mode,#motion-mode,#story-mode,#mcp-mode) { width:37px; }
   .toolbar #studio-menu-button { padding-inline:3px; }
   .toolbar #studio-menu-button svg { display:none; }
   .workspace-left .history-actions button { width:26px; }
@@ -109,8 +109,8 @@ body:not(.reviewing) > .toolbar:has(.workspace-switch) {
 }
 @media(max-width:385px) {
   body:not(.reviewing) > .toolbar:has(.workspace-switch) { --switch-gap:2px; --edge:4px; }
-  .workspace-switch :is(#cut-mode,#motion-mode,#story-mode) { width:36px; }
-  .workspace-left .history-actions button { width:23px; }
+  .workspace-switch :is(#cut-mode,#motion-mode,#story-mode,#mcp-mode) { width:36px; }
+  .toolbar .workspace-left .history-actions button { width:23px; }
   .workspace-actions { gap:2px; }
   .workspace-actions button { font-size:12px; padding-inline:3px; }
   body > .toolbar:has(#pack-bundle) {gap:3px;padding-inline:6px}

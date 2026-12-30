@@ -413,8 +413,10 @@ def edit_command(args):
     """Offline validated spec.json editor (no Studio server required)."""
     from motionforge.core.cut_color import cube_path, read_cube
     from motionforge.core.font_registry import FontRegistry
-    from motionforge.io import atomic_json
-    from motionforge.schema.project import Project, read_spec, resolve_asset
+    from motionforge.studio import native_log
+    from motionforge.studio.state import ProjectStore
+    from motionforge.studio.review import fingerprint
+    from motionforge.schema.project import Project, resolve_asset
     from motionforge.studio.cut_agent import dry_run_preview
     from motionforge.studio.cut_edits import compile_edits, select
 
@@ -423,7 +425,8 @@ def edit_command(args):
         path = spec_path(candidate)
     else:
         path, _, _ = resolve_studio_target(args.project, for_test=True)
-    doc = read_spec(path)
+    store = ProjectStore(path)
+    doc = store.document
 
     raw = args.request
     if args.file:
@@ -442,7 +445,33 @@ def edit_command(args):
 
     dry_run = bool(args.dry_run or payload_dry_run)
     full = bool(args.full or payload_full)
+    options = payload if isinstance(payload, dict) else {}
+    request_id = options.get("requestId")
+    intent = fingerprint(["offline", path.name, payload])
+    if "requestId" in options:
+        native_log.identify(request_id)
+        if not dry_run:
+            previous = native_log.lookup(path, request_id, intent)
+            if previous and previous["state"] != "notApplied":
+                report(dict(replayed=True, receipt=native_log.summary(previous)))
+                return 0
+            if "fingerprint" not in options:
+                raise ValueError("请传试算返回的 fingerprint，再提交带请求号的编辑")
+    guarded = "guard" in options and not dry_run
+    if not guarded and "fingerprint" in options and options["fingerprint"] != store.digest():
+        raise ValueError("工程已更改，请重新试算")
     updated, ops, changed, deleted = compile_edits(doc, edits, root=path.parent)
+    guard = None
+    if "protect" in options or guarded or dry_run and path.parent.name == "project":
+        from motionforge.studio.continuity import edit_guard
+        # Offline requests have no running Studio revision. Bind this preview
+        # to the exact file, independently of all online sessions and copies.
+        project = "offline-" + fingerprint(str(path)) if path.parent.name == "project" else "."
+        preview = dict(options, edits=edits, revision=0,
+                       fingerprint=options.get("fingerprint") if guarded else store.digest())
+        guard = edit_guard(path, project, doc, updated, preview, changed, deleted)
+        if guarded and (not guard or guard["token"] != options["guard"]):
+            raise ValueError("原离线试算与目标、依赖或决定不符，请重新试算")
     checked = Project.model_validate(updated)
     for key, asset in checked.assets.items():
         if updated["assets"][key] != doc.get("assets", {}).get(key):
@@ -468,9 +497,15 @@ def edit_command(args):
         result["fontWarnings"] = FontRegistry(checked, path.parent).warnings()
 
     if dry_run:
+        result["fingerprint"] = store.digest()
+        if guard:
+            result["guard"] = guard["token"]
         result.update(dry_run_preview(updated, edits, changed, full=full))
-    elif ops:
-        atomic_json(path, updated)
+    elif ops or request_id:
+        store.edit(ops, revision=0, operation="offline", request_id=request_id, intent=intent,
+                   guard=(guard["scope"], guard["stamp"]) if guarded else None)
+        if store.last_receipt:
+            result["receipt"] = store.last_receipt
     report(result)
     return 0
 
@@ -709,6 +744,9 @@ def cut_command(args):
 
 
 def interview_command(args):
+    if args.install_new:
+        from motionforge.studio.local_apps import require_enabled
+        require_enabled("jianying")
     from motionforge.export.interview import audit
 
     if (args.install_new or args.neural_layer is not None) and not args.jianying:
@@ -814,6 +852,9 @@ def export_ae_command(args):
     if args.support_files and (args.direct or args.compat or args.compile_only):
         raise ValueError("--support-files 仅用于本机 AE 脚本导出或对帧。")
     local = args.legacy or args.verify or args.support_files
+    if local:
+        from motionforge.studio.local_apps import require_enabled
+        require_enabled("ae")
     if args.output:
         from motionforge.studio.export_destination import export_name
 
@@ -905,7 +946,8 @@ def _wait_health(port, timeout=6.0, process=None, previous_pid=None):
 
 
 def resolve_studio_target(project=None, *, for_test=False):
-    from motionforge.studio.server import TASKS
+    from motionforge.studio.runtime import tasks_root
+    TASKS = tasks_root()
 
     projects_map = task_projects(TASKS)
     if project is None or str(project).strip() == "":
@@ -953,7 +995,7 @@ def _studio_python():
 def _open_studio_terminal(target: Path, port: int, tasks_dir: Path):
     import shlex
 
-    from motionforge.studio.server import is_isolated_desktop
+    from motionforge.studio.runtime import is_isolated_desktop
 
     root = Path(__file__).resolve().parents[1]
     exe = _studio_python()
@@ -989,7 +1031,7 @@ def _open_studio_terminal(target: Path, port: int, tasks_dir: Path):
 def ensure_studio(project=None, *, port: int = 8765, replace: bool = False, open_terminal: bool = False):
     from urllib.parse import quote
 
-    from motionforge.studio.server import studio_signature
+    from motionforge.studio.build_id import studio_signature
 
     target, project_id, tasks_dir = resolve_studio_target(project)
     if project_id != ".":
@@ -1263,6 +1305,12 @@ def dreamina_command(args):
         settings.open_dreamina_canvas(args.options[1], key)
         return 0
     argv, key = settings.dreamina_command(args.options)
+    if args.options[:2] == ["model", "find"] and any(
+        value.startswith("video_upscale_") for value in args.options[2:]
+    ):
+        print("视频超清属于后处理，model find 只查生成模型。请查 "
+              "python -m motionforge dreamina model upscale --kind post_edit --type video "
+              "返回的 model_name 枚举。", file=sys.stderr)
     if args.options[:2] not in (["canvas", "create"], ["canvas", "use"]):
         return subprocess.run(argv, encoding="utf-8").returncode
     process = subprocess.run(argv, stdout=subprocess.PIPE, encoding="utf-8")
@@ -1423,6 +1471,8 @@ def parser():
     commands = app.add_subparsers(dest="command", required=True)
     from motionforge.workspace import add_command as add_workspace
     add_workspace(commands)
+    from motionforge.delegation import add_command as add_delegation
+    add_delegation(commands, report)
     from motionforge.wsdata import add_command as add_wsdata
     add_wsdata(commands)
     from motionforge.review_cli import add_command as add_review
@@ -1439,7 +1489,7 @@ def parser():
     add_command(commands)
     from motionforge.studio.local_apps import live_command, mj_command
     mj = commands.add_parser("mj", help="Check or start the dedicated WsMJ browser via its Windows tray")
-    mj.add_argument("operation", choices=("status", "enable", "disable", "ensure", "doctor", "mcp",
+    mj.add_argument("operation", choices=("status", "enable", "disable", "update", "ensure", "doctor", "mcp",
                                           "call", "plan", "prepare", "run", "offline", "review", "picks", "timing"))
     mj.add_argument("options", nargs=argparse.REMAINDER, help="Paths relative to .motionforge/wsmj")
     mj.set_defaults(handler=mj_command)
@@ -1599,7 +1649,7 @@ def parser():
     edit_cli.add_argument("--full", action="store_true", help="Return full proposed items during dry-run")
     edit_payload = edit_cli.add_mutually_exclusive_group(required=True)
     edit_payload.add_argument("--file", help="UTF-8 JSON file with edit list or {edits,dryRun,full} (or - for stdin)")
-    edit_payload.add_argument("--request", help="Inline JSON edit list or {edits,dryRun,full}")
+    edit_payload.add_argument("--request", help="Inline JSON edit list or {edits,dryRun,full,requestId,fingerprint}")
     edit_cli.set_defaults(handler=edit_command)
     frames_cli = commands.add_parser("frames", help="Extract a labeled multi-frame contact sheet from any video file")
     frames_cli.add_argument("video", type=Path, help="Input video path")
@@ -1813,6 +1863,9 @@ def parser():
     dreamina = commands.add_parser("dreamina", help="仅用设置中指定的账号调用即梦 CLI")
     dreamina.add_argument("options", nargs=argparse.REMAINDER, help="命令在前，例如 model list --type video")
     dreamina.set_defaults(handler=dreamina_command)
+
+    from motionforge.dreamina_credits import add_command as add_credit_command
+    add_credit_command(commands, report)
 
     guides = commands.add_parser("dreamina-guides", help="只读即梦提示词总则和适用分册，仅供 Agent 阅读")
     guides.add_argument("sections", nargs="+", choices=("ad", "drama", "pickup"),

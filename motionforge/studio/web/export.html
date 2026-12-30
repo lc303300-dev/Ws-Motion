@@ -147,7 +147,7 @@
       <select id="bundle-format" hidden>
         <option value="bundle">MotionForge · 工程包 ZIP</option>
         <option value="aep">After Effects · AEP</option>
-        <option value="jianying">剪映 · 原片工程 ZIP</option>
+        <option value="jianying">剪映 · 工程 ZIP</option>
         <option value="premiere">Premiere Pro · XML</option>
       </select>
       <div class="bundle-select" id="bundle-select">
@@ -168,7 +168,12 @@
       </select>
       <p data-bundle-mode="bundle_full" class="minor">打包<span id="bundle-scope">当前版本</span>、素材、LUT、字体与外置相机原片，拷到其他电脑后用 <code>python -m motionforge unpack</code> 一键解包即可继续编辑。</p>
       <p data-bundle-mode="bundle_light" class="minor" hidden>打包工程、代理、图文、音频、LUT、字体与原片校验清单（不含超大相机原片）。换机解包后用 <code>--relink</code> 或 <code>relink</code> 命令重连原片目录。</p>
-      <p data-bundle-for="jianying" class="minor" hidden>打包完整原片和 LUT，重复素材只存一份。保留分轨剪点、恒定变速、片段调节、字幕和声音淡化。图文按层保留运动与透明度。复杂效果单独生成透明素材。</p>
+      <label for="jianying-media" data-bundle-for="jianying" hidden>视频原片</label>
+      <select id="jianying-media" data-bundle-for="jianying" hidden aria-describedby="jianying-detail">
+        <option value="include">包含原片</option>
+        <option value="relink">不含原片 · 换机重连</option>
+      </select>
+      <p id="jianying-detail" data-bundle-for="jianying" class="minor" hidden></p>
       <p data-bundle-for="premiere" class="minor" hidden>XML 引用本机原片，保留分轨剪点、恒定变速、图文动画和声音淡化。复杂效果单独生成透明素材。字幕和调色文件随 XML 交付，不会自动套用。</p>
       <label for="aep-resolution" data-bundle-for="aep" hidden>分辨率</label>
       <select id="aep-resolution" data-bundle-for="aep" hidden><option value="native">项目分辨率</option><option value="720">720p（短边）</option><option value="1080">1080p（短边）</option><option value="1440">2K（短边 1440）</option><option value="2160">4K（短边 2160）</option></select>

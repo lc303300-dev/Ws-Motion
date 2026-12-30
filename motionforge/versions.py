@@ -129,6 +129,12 @@ def create_version(source, name, *, document=None):
             json.dump(data, stream, ensure_ascii=False, indent=2, allow_nan=False)
             stream.write("\n")
         os.link(file, target)
+        from .studio.native_log import lineage
+        try:
+            lineage(source, target, data)
+        except (OSError, ValueError):
+            import warnings
+            warnings.warn("版本已经创建，未能记录来源。请核对，勿重复另存。", RuntimeWarning)
     finally:
         Path(file).unlink(missing_ok=True)
     return target

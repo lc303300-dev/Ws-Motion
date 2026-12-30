@@ -45,6 +45,8 @@ def motion_note(store, key, body, now):
                        createdAt=now.isoformat(), updatedAt=now.isoformat())
     if body.cut is not None:
         context["cut"] = {k: v for k, v in body.cut.model_dump().items() if v}
+    if getattr(body, "finishing", False):
+        context.update(finishing=True, fingerprint=body.fingerprint)
     return [note], context
 
 

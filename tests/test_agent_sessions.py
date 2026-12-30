@@ -281,7 +281,8 @@ class AgentSessions(unittest.TestCase):
 
     def test_extend_disconnect_after_commit(self):
         ws, sid, snap = self.tab()
-        result = self.pool.submit(self.call, "extend", frames=12, sessionId=sid)
+        args = dict(frames=12, sessionId=sid, requestId="extend-offline")
+        result = self.pool.submit(self.call, "extend", **args)
         message = json.loads(ws.recv(timeout=4))
         snap["seq"] += 1
         ws.send(json.dumps(dict(state=snap, commandId=message["commandId"], ok=True)))
@@ -290,6 +291,11 @@ class AgentSessions(unittest.TestCase):
         result = result.result(timeout=4)
         self.assertTrue(result["ok"])
         self.assertFalse(result["refreshed"])
+        self.assertEqual(result["receipt"]["state"], "verified")
+        self.assertTrue(self.call("extend", **args)["replayed"])
+        self.assertTrue(self.call("receipt", requestId=args["requestId"])["matchesCurrent"])
+        with self.assertRaises(ValueError):
+            self.call("extend", **dict(args, frames=13))
         self.assertEqual(self.call("inspect")["revision"], 1)
 
     def test_context_incremental_and_apply(self):

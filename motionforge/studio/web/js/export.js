@@ -16,7 +16,26 @@ const bundleForm = $("bundle-form"), bundleFormat = $("bundle-format"), bundleMo
 const bundleSelect = $("bundle-select"), bundleTrigger = $("bundle-format-trigger");
 const bundleValue = $("bundle-format-value"), bundleMenu = $("bundle-format-menu");
 const originalsOnly = $("originals-only"), nativeBlock = $("native-block");
-originalsOnly.onchange = () => { bundleOk.disabled = !nativeBlock.hidden && !originalsOnly.checked; };
+const jianyingMedia = $("jianying-media");
+function showJianyingDetail() {
+  const include = jianyingMedia.value === "include";
+  if (!include && !project.lightJianying) {
+    $("jianying-detail").textContent = "当前 Studio 服务不支持不含原片的剪映工程包，请更新服务后再试。";
+    bundleOk.textContent = "不含原片打包";
+    bundleOk.disabled = true;
+    return;
+  }
+  bundleOk.disabled = !nativeBlock.hidden && !originalsOnly.checked;
+  $("jianying-detail").textContent = "仅打包当前 MotionForge 版本，外部草稿的手调不含在内。" +
+    (include ? "包含完整原片，可能带入剪点外的画面和原声。" :
+      "跳过原始视频文件，接收方需要相同原片。音频、图文、字幕、LUT 及复杂效果转成的素材仍会随包交付。");
+  bundleOk.textContent = include ? "含原片打包" : "不含原片打包";
+}
+jianyingMedia.onchange = showJianyingDetail;
+originalsOnly.onchange = () => {
+  if (bundleFormat.value === "jianying") showJianyingDetail();
+  else bundleOk.disabled = !nativeBlock.hidden && !originalsOnly.checked;
+};
 
 const BUNDLE_ICONS = {
   bundle: '<svg class="app-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="1" y="1" width="22" height="22" rx="5" fill="#132c33" stroke="#58d5c9" stroke-width="1.5"/><path d="M5.5 16.5V7.5l3.2 4.3 3.2-4.3v9m3.6 0V7.5h3.5m-3.5 4.2h2.9" fill="none" stroke="#58d5c9" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
@@ -79,7 +98,7 @@ let activeExportJobId, cancelRequest;
 let displayedExportPath;
 const exportPreference = "motionforge.exportOptions";
 let exportPreferences = {};
-let legacyExportAvailable = true;
+let legacyExportAvailable = false;
 try {
   const saved = JSON.parse(localStorage.getItem(exportPreference));
   if (saved && typeof saved === "object" && !Array.isArray(saved)) exportPreferences = saved;
@@ -193,6 +212,7 @@ function loadBundleOptions() {
     premiere: "导出 Pr XML",
   };
   bundleOk.textContent = labels[format] || "开始打包";
+  if (group === "jianying") showJianyingDetail();
   for (const field of bundleForm.querySelectorAll("[data-bundle-for]")) field.hidden = field.dataset.bundleFor !== group;
   for (const note of bundleForm.querySelectorAll("[data-bundle-mode]")) note.hidden = group !== "bundle" || note.dataset.bundleMode !== bundleMode.value;
   const engine = $("export-engine");
@@ -495,7 +515,7 @@ function showExportJob(info) {
     const retained = Object.values(layers).reduce((a, b) => a + b, 0) - (baked || 0);
     const curves = info.render?.nativeCurves?.length;
     const mixers = info.render?.nativeMixers?.length;
-    const aeResult = `AEP 已校验 · ${retained} 个原生图层` +
+    const aeResult = `AEP 结构已校验 · ${retained} 个原生图层` +
       (info.render?.audioTracks ? ` · ${info.render.audioTracks} 条独立音轨` : "") +
       (info.render?.editable ? " · 主合成在 01_Master" : "") +
       (baked ? ` · ${baked} 层转素材（${info.render.bakedLayers.slice(0, 3).join("、")}）` : "") +
@@ -503,9 +523,14 @@ function showExportJob(info) {
       (mixers ? ` · ${mixers} 层已写入通道混合器` : "") +
       (curves || mixers ? " · 其他调色和 AI 参数见随附说明"
         : info.render?.colorSidecar ? " · 附调色与 AI 参数，画面未套用" : "") + " · ";
+    const draftResult = info.verification?.kind === "draft" ?
+      "剪映包结构已校验 · " + info.render.shots + " 镜 · " +
+      (info.render.includeMedia === false ? "不含原片，需重连 " + info.render.requiresRelink + " 份 · " :
+        info.render.includeMedia ? "含原片 · " : "") +
+      (info.render.hostVerified ? "" : "接收端待重开验证 · ") : "";
     const result = info.copyMode ? "副本已校验，原片保留 · "
       : info.verification?.kind === "bundle" ? `工程包已校验 · ${info.render.specs?.length || 1} 版本 · `
-      : info.verification?.kind === "draft" ? `剪映包已校验 · ${info.render.shots} 镜 · ` : info.verification?.kind === "xml" ? "Pr XML 结构已校验 · " : info.verification?.kind === "structure"
+      : draftResult ? draftResult : info.verification?.kind === "xml" ? "Pr XML 结构已校验 · 序列导入待核对 · " : info.verification?.kind === "structure"
       ? aeResult
       : info.status === "done" ? "质检通过 · " : "质检发现差异 · ";
     const isolated = info.render?.isolatedLayers || [];
@@ -536,7 +561,7 @@ function showExportJob(info) {
     : info.copyMode && phase === "rendering" ? (info.copyMode === "mute" ? "正在另存无声版" :
         info.copyMode === "index" ? "正在前置索引" : "正在生成易拖动副本") + " · " + percent + "%"
     : info.format === "jianying" && phase === "rendering" && !info.total ? "正在准备镜头…"
-    : info.format === "jianying" && phase === "rendering" ? `正在打包原片 · ${percent}%`
+    : info.format === "jianying" && phase === "rendering" ? `正在准备工程素材 · ${percent}%`
     : info.format === "jianying" && phase === "finalizing" ? "正在打包剪映工程…"
     : ["bundle_full","bundle_light"].includes(info.format) && phase === "rendering" && !info.total ? "正在收集工程依赖…"
     : ["bundle_full","bundle_light"].includes(info.format) && phase === "rendering" ? `正在打包工程素材 · ${percent}%`
@@ -663,11 +688,15 @@ $("bundle-cancel").addEventListener("click", () => bundleDialog.close());
 bundleForm.addEventListener("submit", async event => {
   event.preventDefault();
   if (!project || packBundleButton.disabled || picker.disabled || bundleOk.disabled) return;
+  if (selectedBundleFormat() === "jianying" && jianyingMedia.value === "relink" && !project.lightJianying) {
+    return showJianyingDetail();
+  }
   rememberBundle();
   bundleDialog.close();
   const format = selectedBundleFormat();
   const options = savedExportOptions(format);
   if (format === "aep") options.engine = $("export-engine").value;
+  if (format === "jianying" && project.lightJianying) options.includeMedia = jianyingMedia.value === "include";
   if (!nativeBlock.hidden && originalsOnly.checked) options.originalsOnly = true;
   await submitExport(format, options);
 });
@@ -694,7 +723,9 @@ function displayProject(latest, preserve = false) {
   range.prepare(project, preserve);
   setDirectory(preserve && directory.title ? directory.title : project.outputDirectory);
   const meta = project.spec.meta, { width, height } = meta.renderCanvas;
-  legacyExportAvailable = project.aeExportSupported !== false;
+  legacyExportAvailable = project.aeExportSupported !== false && project.aeLegacyAllowed === true;
+  $("export-engine").options[1].textContent = !project.aeLegacyAllowed ?
+    "After Effects 写入并对帧 · 未授权" : "After Effects 写入并对帧";
   $("project-name").textContent = (project.projectTitle || meta.title || "未命名工程") + " · " + project.versionName;
   $("project-info").textContent = [width + " × " + height, meta.fps + " fps", meta.duration + " 秒"].join("　·　");
   $("resolution").options[0].textContent = $("aep-resolution").options[0].textContent = "项目分辨率 · " + width + " × " + height;
@@ -730,6 +761,18 @@ async function init() {
     displayProject(latest);
     if (project.externalError) return;
     await resumeExport();
+    // A hand-off link only opens the options. Export still requires form submission.
+    const link = new URL(location.href);
+    const target = link.searchParams.get("package");
+    if (["aep","jianying","premiere"].includes(target)) {
+      if (target === "jianying") {
+        jianyingMedia.value = link.searchParams.get("includeMedia") === "false" ? "relink" : "include";
+      }
+      link.searchParams.delete("package");
+      link.searchParams.delete("includeMedia");
+      history.replaceState(history.state, "", link);
+      openPackage(target);
+    }
   } catch (error) { status(error.message, true); }
 }
 window.addEventListener("pageshow", event => {

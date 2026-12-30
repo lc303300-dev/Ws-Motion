@@ -580,6 +580,8 @@ export function dramaDesk({root,activity,api,read,version,token,storage,el,butto
     }else go();
   }
   function generate(){
+    const limit=model.creditPolicy?.storyVideo;
+    if(!Number.isInteger(limit))return message("未取得本轮积分上限，请重新读取。",true);
     const fields=modal(name+" · 即梦视频生成");
     const recipient=draftRecipient(read,()=>{ok.disabled=!recipient.target;});
     const inputs=new Map();
@@ -605,11 +607,11 @@ export function dramaDesk({root,activity,api,read,version,token,storage,el,butto
       update();
     }
     if(row()?.states.prompts==="changed")fields.append(warn("执行稿或卡片有变化，请先核对即梦 AI 脚本。"));
-    fields.append(el("p","","将本集即梦 AI 脚本和勾选的素材交给 Agent 提交即梦。整批报价超过 100 积分或查不到报价时会暂停。"));
+    fields.append(el("p","","将本集即梦 AI 脚本和勾选的素材交给 Agent 提交即梦。整批报价超过 "+limit+" 积分或查不到报价时会暂停。"));
     const ok=button("确认生成",()=>{
       if(!recipient.check())return message("接收对话已变化，请核对。",true);
       const assets=[...fields.querySelectorAll("input:checked")].map(a=>a.value);
-      request("prompts","请按本集即梦 AI 脚本生成视频，只使用勾选的参考素材。整批报价不明或超过 100 积分请先停下，完成后放回即梦选片。",
+      request("prompts","请按本集即梦 AI 脚本生成视频，只使用勾选的参考素材。整批报价不明或超过 "+limit+" 积分请先停下，完成后放回即梦选片。",
         {generate:{assets,permission:"generate-this-episode-with-quoted-total-at-most-100"}});
     },"primary");
     ok.disabled=!recipient.target;

@@ -1,3 +1,4 @@
+import { finishingMode } from "./finishing-mode.js";
 import { frameCount } from "./media-time.js";
 import { ViewportSocket, api, projectId } from "./ws.js";
 import { requestProject } from "./initial-project.js";
@@ -525,6 +526,7 @@ $("motion-mode").onclick = $("cut-mode").onclick = async event => {
   if ((event.currentTarget.id === "cut-mode") === cutting || !ready) return;
   await prepareNavigation();
   const url = new URL(location.href);
+  url.searchParams.delete("panel");
   if (cutting) url.searchParams.delete("mode");
   else url.searchParams.set("mode", "cut");
   url.searchParams.set("t", time);
@@ -615,6 +617,22 @@ const composer = motionComposer(api, desk?.copyContext ?? motionContext, () => {
   return { fingerprint: project.fingerprint, seconds: time, clipId: clip?.id ?? null,
     kind: !clip ? "canvas" : audio ? "audio" : "layer" };
 });
+
+const finishing = finishingMode(cutting ? "cut" : "motion", () => {
+  if (!ready || !project) return null;
+  const picked = desk?.messageTarget();
+  const {clip, audio} = selectedClip();
+  const keys = picked?.cut.selected || [];
+  const uses = keys.filter(key => /^(audio|layer|fx):/.test(key)).map(key => key.slice(key.indexOf(":") + 1));
+  const useId = desk ? (uses.length === 1 ? uses[0] : null) : clip?.id;
+  const useKind = desk ? keys[0]?.split(":")[0] : audio ? "audio" : "layer";
+  const items = useKind === "fx" ? project.spec.adjustments : useKind === "audio" ? project.spec.audio?.tracks : main().layers;
+  const use = useId && items?.find(item => item.id === useId);
+  return {project:project.projectId, version:project.versionName, fingerprint:project.fingerprint,
+    destination:composer.destination, source:cutting ? "剪辑" : "Motion", seconds:time,
+    uses, useId:use?.id, useKind, name:uses.length > 1 ? "已选 " + uses.length + " 处" : use?.name || use?.comment || use?.id,
+    time:timecode(time)};
+}, prepareNavigation);
 
 const clipActions = $("clip-actions");
 const clipToggle = clipActions.querySelector('[data-action="toggle"]');
@@ -812,6 +830,7 @@ function hydrate(data, message) {
     history.replaceState(null, "");
   }
   review.hydrate(initial);
+  finishing.ready();
   fitStage();
   if (!cutting) refreshInspector();
   status(data.externalError ?? message, !!data.externalError);
@@ -963,7 +982,7 @@ $("export-link").onclick = async () => {
 function workspaceURL(path) {
   const state = editorState();
   return path + "?" + new URLSearchParams({project:project.projectId, t:state.time,
-    view:state.view, zoom:state.zoom, ...(cutting ? {mode:"cut"} : {})});
+    view:state.view, zoom:state.zoom, ...(cutting ? {mode:"cut"} : {}), ...(finishing.active ? {panel:"mcp"} : {})});
 }
 for (const id of ["library-link","reference-link","settings-link"]) $(id).onclick = async event => {
   if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -1055,7 +1074,7 @@ bindVersions({
   navigate(id, replace, at) {
     const view = timeline.audioOnly ? "view-audio" : timeline.cut ? "view-cut" : "view-layers";
     const url = "/?" + new URLSearchParams({ project: id, t: at ?? comparisonTime ?? time, view, zoom: timeline.zoom,
-      ...(cutting ? {mode: "cut"} : {}) });
+      ...(cutting ? {mode: "cut"} : {}), ...(finishing.active ? {panel:"mcp"} : {}) });
     navigating = true;
     if (replace) location.replace(url);
     else location.assign(url);
@@ -1076,12 +1095,12 @@ connectAgent(() => {
     tool:"select", panel:"motion"
   };
   const focus = document.activeElement;
-  const busy = !!(review.active || editing || saving || navigating || pointerDown || gizmo.drag || timeline.drag ||
+  const busy = !!(finishing.active || review.active || editing || saving || navigating || pointerDown || gizmo.drag || timeline.drag ||
     document.querySelector("dialog[open]") || focus?.isContentEditable ||
     focus?.matches("textarea,select,input:not([type=button]):not([type=checkbox])"));
-  return {projectId, revision, fingerprint, mode:cutting?"cut":"motion", fps,
+  return {projectId, revision, fingerprint, mode:finishing.active?"mcp":cutting?"cut":"motion", fps,
     frame:Math.round(time*fps), zoom:timeline.zoom, playing:!!(gpu.session || ram.session),
-    focused:document.hasFocus(), busy, ...details};
+    focused:document.hasFocus(), busy, ...details, ...(finishing.active ? {panel:"mcp"} : {})};
 }, async ({op,value}) => {
   const {duration,fps} = project.spec.meta;
   switch (op) {

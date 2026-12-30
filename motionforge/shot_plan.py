@@ -12,7 +12,7 @@ SCENE = {
     "change": "形态演化和前后状态连贯",
 }
 NEEDS = set(SCENE) | {"edit", "graphics", "geometry"}
-ROUTES = {"reuse", "motion", "three", "dreamina", "blender"}
+ROUTES = {"reuse", "motion", "three", "cinema", "dreamina", "blender"}
 
 
 def review_shot(shot):
@@ -50,8 +50,21 @@ def review_shot(shot):
     proposed = shot.get("proposed")
     if not isinstance(proposed, str) or proposed not in ROUTES:
         raise ValueError(f"{shot['id']} proposed 请选择 {sorted(ROUTES)}")
-    result = dict(id=shot["id"], route=route, reason=reason, post=post, check=shot["check"])
-    if proposed == "blender":
+    if route in {"three", "motion"}:
+        compatible.add("cinema")
+    tools = shot.get("tools", [proposed])
+    if (not isinstance(tools, list) or not tools or
+            any(not isinstance(name, str) or not name.strip() for name in tools)):
+        raise ValueError(f"{shot['id']} tools 须为非空工具名数组")
+    result = dict(id=shot["id"], route=route, reason=reason, post=post, check=shot["check"],
+                  proposed=proposed, tools=list(dict.fromkeys(name.strip() for name in tools)),
+                  evidence=shot["evidence"])
+    for field in ("rationale", "verification"):
+        if field in shot:
+            if not isinstance(shot[field], str) or not shot[field].strip():
+                raise ValueError(f"{shot['id']} {field} 须记录具体依据")
+            result[field] = shot[field]
+    if proposed == "blender" or any(name.casefold() == "blender" for name in result["tools"]):
         from .studio.local_apps import permission
         if not permission("blender"):
             result["review"] = "Blender 未授权，不能探测或调用。三维优先使用内置 Three.js 或 Cinema。"
@@ -61,7 +74,7 @@ def review_shot(shot):
         if not isinstance(why, str) or not why.strip():
             result["review"] = f"原方案 {proposed} 与建议 {route} 不同：确认效果更佳时用 override 说明判断（勿为省积分降级），否则改用建议方案"
         else:
-            result.update(proposed=proposed, override=why)
+            result.update(override=why)
     return result
 
 

@@ -455,7 +455,9 @@ def compile_edits(original, edits, *, bin_assets=None, root=None):
                 end = max(k["v"] for k in x["timeRemap"]["k"])
             if limit is not None and end > limit+1e-7:
                 raise ValueError(f"{key} 原片余量不足")
-    if any(e["op"] in ("speed", "trim", "move", "roll", "insert", "reorder", "pack", "shift", "addLayer", "clone") for e in edits):
+    retimed = {key for key in touched if after[key]["track"] == "video" and
+               (key not in before or any(after[key][k] != before[key][k] for k in ("start", "end")))}
+    if retimed or any(e["op"] in ("speed", "trim", "move", "roll", "insert", "reorder", "pack", "shift", "addLayer", "clone") for e in edits):
         videos = video_rows(doc)
         for a, b in zip(videos, videos[1:]):
             if a["end"] > b["start"]+1e-7 and (a["key"] in touched or b["key"] in touched):

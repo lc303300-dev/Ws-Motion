@@ -9,28 +9,30 @@ import shutil
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from fractions import Fraction
 from pathlib import Path
 from threading import Lock
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from motionforge.importers.dreamina_prompt import MarkdownPrompt, video_prompt
-from motionforge.io import atomic_json, replace_file
+from motionforge.intake import approval
+from motionforge.dreamina_credits import CURRENT, CreditError, CreditLedger, assess_batch, quote_expired, target_id
+from motionforge.io import atomic_json, replace_file, writer_lock
 from motionforge.schema import Project
 from motionforge.studio.api_settings import APISettings, SettingsError
 
 MODEL = "seedance_2.6_flash"
 RESOLUTION = "720p"
 GENERATION_MODES = ("first_last_frame", "m2v")
-AUTO_CREDIT_CEILING = 100
+AUTO_CREDIT_CEILING = CURRENT.video
 
 
 def batch_limits(items):
     """Apply the workspace ceiling once, across the complete quoted batch."""
-    costs = [row.get("minimumCreditCeiling") for row in items]
-    if any(type(n) is not int or n < 0 for n in costs) or sum(costs) > AUTO_CREDIT_CEILING:
+    if assess_batch(items)["reasonCode"] != "within-limit":
         return {}
-    return {row["page"]: cost for row, cost in zip(items, costs)}
+    return {row["page"]: row["minimumCreditCeiling"] for row in items}
 
 
 RATIOS = {"21:9", "16:9", "4:3", "1:1", "3:4", "9:16"}
@@ -60,23 +62,7 @@ def shot_prompt(plan, page, duration=None):
 
 
 def read_approval(path):
-    plan = read_json(path)
-    if not isinstance(plan, dict) or plan.get("confirmed") is not True:
-        raise ValueError("需要记录用户已确认的开工问答")
-    if type(plan.get("videoBackground")) is not bool:
-        raise ValueError("开工问答须明确是否制作视频底图")
-    duration = plan.get("duration")
-    if type(duration) not in (int, float) or not math.isfinite(duration) or duration <= 0:
-        raise ValueError("开工问答须记录有效的成片时长")
-    ratio = plan.get("ratio")
-    if not isinstance(ratio, str) or not re.fullmatch(r"[1-9]\d*:[1-9]\d*", ratio):
-        raise ValueError("开工问答须记录有效的画幅比例")
-    audio = plan.get("audio")
-    if not isinstance(audio, dict) or any(
-        type(audio.get(field)) is not bool
-        for field in ("musicProvided", "generateMusic", "generateSoundEffects")
-    ):
-        raise ValueError("开工问答须分别确认是否提供音乐、是否生成音乐以及是否生成音效")
+    plan = approval(read_json(path))
     shots = plan.get("shots", {})
     if not isinstance(shots, dict):
         raise ValueError("shots 须按 Illustrator 画板编号记录")
@@ -163,7 +149,7 @@ def run_json(args, deadline):
         # Report codes only. Provider messages can contain signed asset URLs.
         error = response.get("error") or {}
         code = error.get("code", "") if isinstance(error, dict) else ""
-        code = code if re.fullmatch(r"[\w.-]+", code) else str(process.returncode)
+        code = str(code) if re.fullmatch(r"[\w.-]{1,80}", str(code)) else str(process.returncode)
         confirmation = response.get("creditConfirmation")
         minimum = confirmation.get("minimumCreditCeiling") if isinstance(confirmation, dict) else None
         raise BackgroundError(code, minimum_credit=minimum if type(minimum) is int else None)
@@ -263,7 +249,35 @@ def check_video(path, ratio, duration, fps, deadline, *, smooth=False):
                    check=True, capture_output=True, timeout=remaining, encoding="utf-8", errors="replace")
 
 
+def _failure(exc, *, submitted=False):
+    if isinstance(exc, CreditError):
+        return exc.code
+    if isinstance(exc, SettingsError):
+        return "account-mismatch" if "账号" in str(exc) else "service-unavailable"
+    code = str(exc).lower()
+    if "auth_" in code:
+        return "account-unavailable"
+    if "insufficient" in code or "balance" in code:
+        return "insufficient-credits"
+    if "credit" in code or "confirmation_required" in code or "not_quotable" in code:
+        return "quote-rejected"
+    if submitted:
+        return "check-original"
+    return "preparation-failed"
+
+
+def _expired(state):
+    return quote_expired(state.get("quoteExpiresAt"))
+
+
 def generate(plan, gfx_dir, work_dir, title, duration, fps, budget, *, project_assets=None):
+    plan = approval(plan)
+    # Serialize page receipts and canvas identity, including recovery after a crashed process.
+    with writer_lock(Path(work_dir) / "video-backgrounds" / "submission.json", wait=False):
+        return _generate(plan, gfx_dir, work_dir, title, duration, fps, budget, project_assets=project_assets)
+
+
+def _generate(plan, gfx_dir, work_dir, title, duration, fps, budget, *, project_assets=None):
     """Return per-page results. The caller can build packaging motion in parallel."""
     gfx_dir, root = Path(gfx_dir), Path(work_dir) / "video-backgrounds"
     root.mkdir(parents=True, exist_ok=True)
@@ -311,7 +325,60 @@ def generate(plan, gfx_dir, work_dir, title, duration, fps, budget, *, project_a
             return result(page, "fallback", reason="无法读取画板底图")
         return None
 
-    limits = {}
+    ledger = CreditLedger(work_dir)
+    approvals = {}
+
+    def refresh_quote(state, path):
+        quote = cli("node", "quote", "--project-id", project, "--node-id", state["videoNodeId"])
+        if not isinstance(quote, dict):
+            raise CreditError("quote-unknown", "即梦未返回有效报价")
+        amount = quote.get("totalMaxCredits")
+        state.update(creditPending=True, minimumCreditCeiling=amount if type(amount) is int else None,
+                     confirmationRequired=quote.get("confirmationRequired") is not False,
+                     quoteExpiresAt=0 if quote.get("expired") else quote.get("expiresAt", quote.get("quoteExpiresAt")))
+        save_json(path, state)
+
+    def authorize(pending):
+        # Complete every required confirmation before dispatching any paid node.
+        # Tokens are deliberately transient. A price change invalidates the whole attempt.
+        requests = {}
+        for row in pending:
+            page = row["page"]
+            path = root / f"{page}.json"
+            state = read_json(path)
+            minimum = row["minimumCreditCeiling"]
+            if _expired(state):
+                raise CreditError("quote-expired", "即梦报价已过期，请重新核价")
+            args = []
+            if state.get("confirmationRequired", True) or "creditCeiling" in shots[page]:
+                try:
+                    confirm = cli("node", "confirm", "--project-id", project, "--node-id", row["nodeId"],
+                                  "--credit-ceiling", str(minimum))
+                except BackgroundError as exc:
+                    if exc.minimum_credit is None:
+                        raise
+                    state["quoteExpiresAt"] = 0
+                    save_json(path, state)
+                    raise CreditError("quote-changed", "即梦报价已变化，请重新核对整批") from None
+                if not isinstance(confirm, dict):
+                    raise CreditError("quote-unknown", "即梦未返回有效确认结果")
+                if confirm.get("totalMaxCredits", minimum) != minimum:
+                    state["quoteExpiresAt"] = 0
+                    save_json(path, state)
+                    raise CreditError("quote-changed", "即梦报价已变化，请重新核对整批")
+                token = confirm.get("creditConfirmationToken")
+                if not isinstance(token, str) or not token:
+                    raise BackgroundError("即梦未返回可用积分确认结果")
+                args = ["--credit-token", token]
+            approvals[page] = (args, row["submitId"], row["nodeId"], minimum, state["input"])
+            requests[row["submitId"]] = dict(page=page, input=state["input"], quotedCredits=minimum,
+                                              target=target_id(project, row["nodeId"]))
+        if len(requests) != len(pending):
+            raise CreditError("duplicate-id", "镜头提交号重复，请核实原回执")
+        if not canvas.get("accountKey"):
+            _, canvas["accountKey"] = settings.dreamina_command()
+            save_json(canvas_path, canvas)
+        ledger.reserve(canvas["accountKey"], requests)
 
     def one(page):
         status = prepare(page)
@@ -357,6 +424,8 @@ def generate(plan, gfx_dir, work_dir, title, duration, fps, budget, *, project_a
                 state = read_json(state_path)
                 if not isinstance(state, dict):
                     return result(page, "fallback", reason="提交记录无法识别")
+                if canvas.get("projectId") and state.get("projectId", project) != project:
+                    raise CreditError("identity-mismatch", "提交记录与原画布不符，保留原记录待核对")
                 # Older nodes were quoted with the original prompt. Resume those jobs unchanged.
                 legacy = (isinstance(shot["prompt"], str) and "audioNote" not in state
                           and (state.get("submissionStarted") or state.get("creditPending"))
@@ -398,37 +467,27 @@ def generate(plan, gfx_dir, work_dir, title, duration, fps, budget, *, project_a
                         "--ratio", ratio, "--duration", str(max(4, math.ceil(duration))),
                         "--resolution", resolution, "--count", "1", "--prompt", f"{prompt}\n{text}")
                     save_json(state_path, state)
-                    quote = cli("node", "quote", "--project-id", project, "--node-id", video)
-                    state.update(creditPending=True, minimumCreditCeiling=quote.get("totalMaxCredits"),
-                                 confirmationRequired=quote.get("confirmationRequired", True))
-                    save_json(state_path, state)
+                    refresh_quote(state, state_path)
+                elif state.get("creditPending") and page not in approvals and (
+                        _expired(state) or type(state.get("minimumCreditCeiling")) is not int):
+                    refresh_quote(state, state_path)
 
                 if state.get("creditPending"):
-                    limit = limits.get(page)
                     minimum = state.get("minimumCreditCeiling")
-                    if limit is None or type(minimum) is not int or minimum < 0 or limit < minimum:
-                        return result(page, "needs-credit", minimumCreditCeiling=minimum,
+                    if page not in approvals:
+                        return result(page, "quoted", minimumCreditCeiling=minimum,
                                       nodeId=state["videoNodeId"], submitId=state["submitId"])
                     node = state["videoNodeId"]
-                    credit_args = []
-                    try:
-                        if state.get("confirmationRequired", True) or "creditCeiling" in shot:
-                            confirm = cli("node", "confirm", "--project-id", project, "--node-id", node,
-                                          "--credit-ceiling", str(limit))
-                            token = confirm.get("creditConfirmationToken")
-                            if not isinstance(token, str) or not token:
-                                raise BackgroundError("即梦未返回可用积分确认结果")
-                            credit_args = ["--credit-token", token]
-                    except BackgroundError as exc:
-                        if exc.minimum_credit is None:
-                            raise
-                        state["minimumCreditCeiling"] = exc.minimum_credit
-                        save_json(state_path, state)
-                        return result(page, "needs-credit", minimumCreditCeiling=exc.minimum_credit,
-                                      nodeId=node, submitId=state["submitId"])
+                    credit_args, *approved = approvals[page]
+                    if approved != [state["submitId"], node, minimum, state["input"]]:
+                        raise CreditError("request-changed", "提交依据已变，请复核原任务")
+                    if _expired(state):
+                        ledger.finish(canvas["accountKey"], state["submitId"], evidence="not-submitted")
+                        raise CreditError("quote-expired", "即梦报价已过期，请重新核价")
+                    ledger.begin(canvas["accountKey"], state["submitId"])
                     state.pop("creditPending")
                     state.pop("submitError", None)
-                    state["submissionStarted"] = True
+                    state.update(submissionStarted=True, creditStatus="reserved", quotedCredits=minimum)
                     save_json(state_path, state)
                     try:
                         cli("node", "run", "--project-id", project, "--node-id", node,
@@ -437,6 +496,8 @@ def generate(plan, gfx_dir, work_dir, title, duration, fps, budget, *, project_a
                         # Blocked before launch. Keep the original quote resumable.
                         state.pop("submissionStarted")
                         state["creditPending"] = True
+                        ledger.finish(canvas["accountKey"], state["submitId"], evidence="not-submitted")
+                        state["creditStatus"] = "released"
                         save_json(state_path, state)
                         raise
                     except BackgroundError as exc:
@@ -457,6 +518,11 @@ def generate(plan, gfx_dir, work_dir, title, duration, fps, budget, *, project_a
                         output = cli("operation", "wait", state["submitId"], "--project-id", project,
                                      "--timeout", f"{max(1, int(remaining - 1))}s")
                         state["resourceId"] = video_resource(output)
+                        actual = output.get("actualCredits")
+                        if state.get("creditStatus") == "reserved" and type(actual) is int and actual >= 0:
+                            ledger.finish(canvas["accountKey"], state["submitId"], evidence="operation",
+                                          actual=actual)
+                            state.update(creditStatus="settled", actualCredits=actual)
                         save_json(state_path, state)
                     except BackgroundError:
                         if state.get("submitError"):
@@ -479,10 +545,58 @@ def generate(plan, gfx_dir, work_dir, title, duration, fps, budget, *, project_a
                 if state.get("storySource") != relative:
                     state["storySource"] = relative
                     save_json(state_path, state)
-            return result(page, "generated", file=str(target), submitId=state["submitId"])
+            credits = {k: state[k] for k in ("creditStatus", "quotedCredits", "actualCredits") if k in state}
+            return result(page, "generated", file=str(target), submitId=state["submitId"], **credits)
         except (BackgroundError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
-            reason = str(exc) if isinstance(exc, (BackgroundError, SettingsError)) else type(exc).__name__
-            return result(page, "fallback", reason=reason, submitId=state.get("submitId"))
+            reason = str(exc) if isinstance(exc, (BackgroundError, SettingsError, CreditError)) else type(exc).__name__
+            credits = {k: state[k] for k in ("creditStatus", "quotedCredits", "actualCredits") if k in state}
+            return result(page, "fallback", reason=reason, reasonCode=_failure(exc, submitted=state.get("submissionStarted")),
+                          submitId=state.get("submitId"), **credits)
+
+    def submit_batch(pool, generated):
+        pending = [r for r in generated if r["status"] == "quoted"]
+        if not pending:
+            return generated
+        blockers = [r["page"] for r in generated if r["status"] not in {"quoted", "generated"}]
+        costs = []
+        for row in pending:
+            page = row["page"]
+            cost = {"minimumCreditCeiling": row["minimumCreditCeiling"]}
+            if "creditCeiling" in shots[page]:
+                cost["creditCeiling"] = shots[page]["creditCeiling"]
+            costs.append(cost)
+        # Resuming a subset must not reset the price of an already quoted batch.
+        # An explicitly changed static/camera choice drops only an unsent node.
+        for state_path in root.glob("p[0-9]*.json"):
+            previous = read_json(state_path)
+            if not isinstance(previous, dict):
+                raise CreditError("identity-missing", "原任务提交记录无法识别")
+            if previous.get("submissionStarted") or (previous.get("creditPending") and state_path.stem not in shots):
+                costs.append(dict(minimumCreditCeiling=previous.get("quotedCredits",
+                                                                     previous.get("minimumCreditCeiling")),
+                                  expiresAt=previous.get("quoteExpiresAt") if previous.get("creditPending") else None))
+        assessment = assess_batch(costs, blockers=blockers)
+        code = assessment["reasonCode"]
+        if code == "within-limit":
+            try:
+                authorize(pending)
+            except (BackgroundError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+                assessment["reasonCode"] = _failure(exc)
+                message = str(exc) if isinstance(exc, (BackgroundError, SettingsError, CreditError)) else type(exc).__name__
+                for row in pending:
+                    row.update(status="blocked", reason=message, **assessment)
+                return generated
+            updated = {r["page"]: r for r in pool.map(one, approvals)}
+            return [updated.get(r["page"], r) for r in generated]
+        for row in pending:
+            if blockers:
+                row.update(status="blocked", reason="同批其他镜头未就绪，先核对原任务", batchBlockedBy=blockers)
+            elif code in ("quote-unknown", "quote-expired"):
+                row.update(status="blocked", reason="整批报价不明或已过期，请复核报价")
+            else:
+                row.update(status="needs-credit", reason="整批报价超限" if code == "over-limit" else "单镜报价超出批准范围")
+            row.update(assessment)
+        return generated
 
     eligible = [page for page in pages if prepare(page) is None]
     if pages and (ratio not in RATIOS or duration > 15):
@@ -492,8 +606,14 @@ def generate(plan, gfx_dir, work_dir, title, duration, fps, budget, *, project_a
             if eligible:
                 if canvas_path.exists():
                     canvas = read_json(canvas_path)
+                    if not isinstance(canvas, dict):
+                        raise CreditError("identity-missing", "画布回执无效，请核对原任务")
+                    project = canvas.get("projectId") or project
                 else:
-                    payload = cli("canvas", "create", title, "--project-id", project)
+                    if any(root.glob("p[0-9]*.json")):
+                        raise CreditError("identity-missing", "原画布回执缺失，请核对原任务")
+                    title = re.sub(r"^\d{8}\s*·\s*", "", title.strip())
+                    payload = cli("canvas", "create", f"{datetime.now():%Y%m%d} · {title}", "--project-id", project)
                     created = next((item for item in records(payload) if item.get("projectId") == project), {})
                     canvas.update(projectId=project, webUrl=created.get("webUrl"))
                     save_json(canvas_path, canvas)
@@ -506,23 +626,10 @@ def generate(plan, gfx_dir, work_dir, title, duration, fps, budget, *, project_a
                     print(f"DREAMINA_CANVAS_URL: {canvas['webUrl']}", flush=True)
             with ThreadPoolExecutor(max_workers=3) as pool:
                 generated = list(pool.map(one, pages))
-                pending = [r for r in generated if r["status"] == "needs-credit"]
-                blockers = [r["page"] for r in generated if r["status"] not in {"needs-credit", "generated"}]
-                if pending and not blockers:
-                    limits = batch_limits(pending)
-                    if all("creditCeiling" in shots[r["page"]] for r in pending):
-                        limits = {r["page"]: shots[r["page"]]["creditCeiling"] for r in pending}
-                    if limits and all(type(r["minimumCreditCeiling"]) is int and
-                                      0 <= r["minimumCreditCeiling"] <= shots[r["page"]].get(
-                                          "creditCeiling", limits[r["page"]]) for r in pending):
-                        updated = {r["page"]: r for r in pool.map(one, limits)}
-                        generated = [updated.get(r["page"], r) for r in generated]
-                elif pending and blockers:
-                    for r in pending:
-                        r["batchBlockedBy"] = blockers
+                generated = submit_batch(pool, generated)
         except (BackgroundError, OSError, ValueError, subprocess.SubprocessError) as exc:
             reason = str(exc) if isinstance(exc, (BackgroundError, SettingsError)) else type(exc).__name__
-            generated = [result(page, "fallback", reason=reason) for page in pages]
+            generated = [result(page, "fallback", reason=reason, reasonCode=_failure(exc)) for page in pages]
     return {"canvas": canvas, "shots": {item["page"]: item for item in generated}}
 
 

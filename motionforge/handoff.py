@@ -136,7 +136,8 @@ def quick_handoff(query, *, brief_limit=None, tasks=TASKS):
     if data["result"] != "found":
         return data
     result = {k: data[k] for k in ("result", "projectId", "currentVersion", "confirmedIntake",
-                                    "brief", "briefTruncated", "issues", "lastEdit", "shotPlan") if data.get(k)}
+                                    "brief", "briefTruncated", "issues", "lastEdit", "shotPlan", "continuity",
+                                    "versionFocus") if data.get(k)}
     project = data.get("project") or {}
     result["project"] = {k: project[k] for k in ("title", "duration", "fps", "renderCanvas", "tracks") if k in project}
     result["versionCount"] = len(data["versions"])
@@ -158,7 +159,8 @@ def handoff(query: str, tasks: Path = TASKS, *, brief_limit: int | None = None, 
     roots = [path for path in tasks.glob("*") if not path.name.startswith("_")]
     roots.extend(path for path in tasks.glob("_archive/*/*") if not path.name.startswith("_"))
     exact, partial = [], []
-    for root in sorted(roots):
+    direct = tasks / query
+    for root in ([direct] if direct in roots and direct.relative_to(tasks).as_posix() == query else sorted(roots)):
         if not root.is_dir() or not root.resolve().is_relative_to(tasks):
             continue
         manifest_path = root / "task.json"
@@ -235,6 +237,7 @@ def handoff(query: str, tasks: Path = TASKS, *, brief_limit: int | None = None, 
             paths[name] = None
     brief = _read_brief(root / "00-brief.md", issues) if paths["brief"] else ""
     intake = _read_json(root / "02-work/intake.json", issues) if paths["intake"] else {}
+    from motionforge.intake import confirmed_summary
     history = manifest.get("history", [])
     try:
         project = _timeline(spec) if spec else None
@@ -265,11 +268,7 @@ def handoff(query: str, tasks: Path = TASKS, *, brief_limit: int | None = None, 
         "paths": paths,
         "shotPlan": {"path": paths["shotPlan"], "action": "新增或改变画面动作前，按 knowledge/guides/shot-plan.md 复核受影响镜头"},
         "project": project,
-        "confirmedIntake": {
-            key: intake[key]
-            for key in ("confirmed", "backgroundMode", "videoBackground", "duration", "ratio", "audio")
-            if key in intake
-        } if intake.get("confirmed") is True else None,
+        "confirmedIntake": confirmed_summary(intake),
         "recentHistory": history[-3:] if isinstance(history, list) else [],
         "recordedExports": recorded_exports,
         "recordedAeExports": recorded_ae,
@@ -277,6 +276,36 @@ def handoff(query: str, tasks: Path = TASKS, *, brief_limit: int | None = None, 
         "briefTruncated": brief_truncated,
         "issues": issues,
     }
+    if spec and (root / "02-work/workbench").is_dir():
+        from .studio.continuity import handoff_state
+        from .studio.finishing import links_for
+        try:
+            state = handoff_state(spec_path, spec)
+            links = links_for(spec_path, project_id=result["projectId"], live_spec=spec)
+            if links:
+                state["links"] = [{k:link[k] for k in ("app", "id", "useId", "targetId", "nativeState",
+                                   "observedAt", "pending") if k in link} for link in links]
+            if state:
+                result["continuity"] = state
+        except (OSError, ValueError, KeyError, TypeError):
+            issues.append("接力记录不可用，请核对 workspace continuity 与 finishing")
+    if not requested_version and len(result["versions"]) > 1:
+        # Compare explicit user focus across versions without opening sibling specs.
+        from .studio import continuity, native_log
+        matches = []
+        for row in result["versions"]:
+            try:
+                file = Path(row["path"])
+                if not native_log.directory(file).is_dir():
+                    continue
+                for entry in continuity._active(native_log.events(file)):
+                    if entry.get("focus"):
+                        matches.append(dict(projectId=row["id"], focus=entry["focus"], at=entry["at"],
+                                            requestId=entry["requestId"]))
+            except (ValueError, KeyError, OSError, TypeError):
+                issues.append("无法核对版本决定 " + row["id"])
+        if matches:
+            result["versionFocus"] = matches
     if spec and (spec_path.parent / ".cache/agent-context").is_dir():
         from motionforge.studio.agent_context import last_edit
         receipt = last_edit(spec_path, spec)

@@ -15,6 +15,7 @@
   <link rel="stylesheet" href="/static/cut.css">
   <link rel="stylesheet" href="/static/looks.css">
   <link rel="stylesheet" href="/static/navigation.css">
+  <link rel="stylesheet" href="/static/finishing.css">
   <link rel="stylesheet" href="/static/actions.css">
   <script type="module" src="/static/js/navigation.js"></script>
 </head>
@@ -43,6 +44,9 @@
       <button type="button" id="cut-mode" aria-pressed="false" disabled title="剪辑" aria-label="剪辑">
         <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h5v10H3zM12 5h5v10h-5zM10 2v16"/></svg>剪辑
       </button>
+      <button type="button" id="mcp-mode" aria-pressed="false" disabled title="MCP · 关联工程与精修" aria-label="MCP" aria-controls="mcp-workspace">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M9 6l3-3a3.54 3.54 0 0 1 5 5l-3 3m-5 3-2 2a3.54 3.54 0 1 1-5-5l3-3m1 6 8-8"/></svg>MCP
+      </button>
     </div>
     <div class="workspace-actions">
     <button data-agent-connect type="button" disabled aria-haspopup="dialog">连接 Agent</button>
@@ -56,6 +60,7 @@
     <button id="export-link" type="button" class="primary" disabled>导出</button>
     </div>
   </header>
+  <section id="mcp-workspace" aria-label="MCP · 关联工程与精修" hidden></section>
   <header class="review-only review-header">
     <button id="review-back" data-icon="back">返回</button>
     <strong>审阅</strong>

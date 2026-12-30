@@ -19,7 +19,7 @@ class Snapshot(BaseModel):
     seq: int = Field(ge=1)
     revision: int = Field(ge=0)
     fingerprint: str
-    mode: Literal["cut", "motion", "story"]
+    mode: Literal["cut", "motion", "story", "mcp"]
     frame: int = Field(ge=0)
     fps: float = Field(gt=0)
     selected: list[str] = Field(max_length=1024)

@@ -8,13 +8,37 @@ export async function attachments(action, payload) {
   }
   const toggle = document.querySelector('button[aria-label^="Attachments"]')
   const dialog = document.querySelector('[role="dialog"][aria-label="Attachments"]')
-  if (action === 'open' && !dialog && toggle?.getAttribute('aria-expanded') === 'false') {
+  if ((action === 'open' || action === 'clear') && !dialog && toggle?.getAttribute('aria-expanded') === 'false') {
     toggle.click()
     return { opening: true }
   }
   if (!dialog) return { error: 'attachments_unavailable' }
   const groups = [...dialog.querySelectorAll('[role="group"][aria-label^="Image "]')]
   const count = groups.length
+  if (action === 'clear') {
+    const prompt = document.querySelector('textarea[aria-label="Prompt"]')
+    const row = () => [...dialog.querySelectorAll('[role="group"][aria-label^="Image "]')]
+    const snapshot = groups.map(g => g.querySelector('img')?.src)
+    const remove = (g,i) => g.querySelector('button[aria-label="Remove Image '+(i+1)+'"]')
+    const safe = () => prompt?.isConnected && !prompt.disabled && !prompt.value &&
+      dialog.isConnected && !document.querySelector('iframe[src*="challenges.cloudflare.com"],a[href*="sign-in"]')
+    if (!safe()) return {error:'composer_not_empty_or_missing'}
+    if (groups.some((g,i) => !snapshot[i]?.startsWith('https://cdn.midjourney.com/u/') ||
+      !g.querySelector('img').naturalWidth || !remove(g,i) || remove(g,i).disabled))
+      return {error:'attachment_unavailable'}
+    for (let i=count-1; i>=0; i--) {
+      const current = row()
+      if (!safe() || current.length!==i+1 || current.some((g,j)=>g.querySelector('img')?.src!==snapshot[j]))
+        return {error:'attachment_changed'}
+      const button = remove(current[i],i)
+      if (!button || button.disabled) return {error:'attachment_unavailable'}
+      button.click()
+      for (let n=0; n<20 && row().length===i+1; n++) await new Promise(r=>setTimeout(r,75))
+    }
+    if (!safe() || row().length || dialog.querySelector('button[aria-label^="Remove "]'))
+      return {error:'attachment_clear_unconfirmed'}
+    return {detached:count,remaining:0}
+  }
   if (action === 'close') {
     if (count === 0 && toggle?.getAttribute('aria-expanded') === 'true') toggle.click()
     return { count }

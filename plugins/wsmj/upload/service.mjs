@@ -111,17 +111,25 @@ async function waitFor(page, action, signal) {
 }
 
 let busy = false
-export async function upload(files, page, {base = root, signal} = {}) {
+async function withPanelLock(base, run) {
   if (busy) throw Error('upload_already_running')
-  const batch = prepareBatch(files, base)
-  const results = []
   const dir = join(base, '.local', 'mj-uploads')
   mkdirSync(dir, {recursive:true, mode:0o700})
   const lock = join(dir,'active.lock')
   try { writeFileSync(lock, String(process.pid), {flag:'wx', mode:0o600}) }
   catch { throw Error('upload_already_running_or_needs_review') }
   busy = true
-  try {
+  try { return await run() } finally { busy = false; unlinkSync(lock) }
+}
+
+export function clearAttachments(page,{base=root,signal}={}) {
+  return withPanelLock(base,()=>waitFor(page,'clear',signal))
+}
+
+export async function upload(files, page, {base = root, signal, clearExisting=false} = {}) {
+  const batch = prepareBatch(files, base)
+  const results = []
+  return withPanelLock(base,async()=>{
     for (const [index, image] of batch.entries()) {
       signal?.throwIfAborted()
       const {key, mime, ext, data} = image
@@ -144,7 +152,11 @@ export async function upload(files, page, {base = root, signal} = {}) {
         renameSync(tmp,receipt)
       }
       try {
-        const ready = await waitFor(page, 'open', signal)
+        const ready = await waitFor(page, 'open', signal).catch(async error=>{
+          if (!clearExisting || index!==0 || error.message!=='existing_attachments') throw error
+          await waitFor(page,'clear',signal)
+          return waitFor(page,'open',signal)
+        })
         if (!ready?.ready) throw Error('attachments_unavailable')
         // Exclusive receipt before dispatch. A crash cannot cause an automatic second upload.
         writeFileSync(receipt, JSON.stringify(record), {flag:'wx',mode:0o600})
@@ -178,5 +190,5 @@ export async function upload(files, page, {base = root, signal} = {}) {
     }
     const complete = results.length === batch.length && results.every(item => item.ref)
     return {complete, results, ...(complete ? {image_prompts:results.map(item => item.ref)} : {})}
-  } finally { busy = false; unlinkSync(lock) }
+  })
 }

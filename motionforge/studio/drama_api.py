@@ -11,6 +11,7 @@ from defusedxml.common import DefusedXmlException
 from fastapi import HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from motionforge.dreamina_credits import EPISODE_VIDEO, PAID_IMAGES, policy_summary, receipt_limit
 from motionforge.schema.drama import Category, EpisodeName, Stage, ImageKind
 from . import codex_images, review, review_rounds, review_thread, story_ad, story_ad_import, story_episode as drama, story_handoff, story_materials, story_upload, story_workshop
 from .cut_edits import compile_edits
@@ -30,7 +31,7 @@ class ScriptChange(BaseModel):
 class DrawConsent(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
     cards: list[str] = Field(min_length=1, max_length=128)
-    permission: Literal["builtin-images-only", "codex-cli-builtin-images", "wsmedia-dreamina-explicit-paid-max-100"]
+    permission: Literal["builtin-images-only", "codex-cli-builtin-images", PAID_IMAGES]
     note: str = Field(default="", max_length=2000)
 
 
@@ -57,7 +58,7 @@ class GenerateConsent(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
     assets: list[str] = Field(max_length=512)
     units: list[str] | None = Field(default=None, min_length=1, max_length=512)
-    permission: Literal["generate-this-episode-with-quoted-total-at-most-100"]
+    permission: Literal[EPISODE_VIDEO]
 
 
 class ScriptRequest(BaseModel):
@@ -156,7 +157,7 @@ def request_context(store, key, body, now):
         if body.stage != "materials":
             raise HTTPException(422,"请在资料卡里单独发起生图。")
         try:
-            paid = body.draw.permission == "wsmedia-dreamina-explicit-paid-max-100"
+            paid = body.draw.permission == PAID_IMAGES
             cli = body.draw.permission == codex_images.PERMISSION
             if cli and len(body.draw.cards) < 2:
                 raise ValueError("单张请使用当前对话内置生图")
@@ -165,7 +166,7 @@ def request_context(store, key, body, now):
             extra["draw"] = story_materials.jobs(store.document, body.episode, body.draw.cards,
                                                  body.requestId, root=store.path.parent)
             extra["drawing"] = dict(route="wsmedia" if paid else "codex" if cli else "builtin", note=body.draw.note.strip(),
-                                    permission=body.draw.permission, maxCredits=100 if paid else 0,
+                                    permission=body.draw.permission, maxCredits=receipt_limit({}, images=True) if paid else 0,
                                     requireQuote=paid, autoPick=False)
             name = "资料卡生图"
             skill = "batch-image-generation" if paid else "default-image-generation" if ad else "drama-mode"
@@ -182,6 +183,7 @@ def request_context(store, key, body, now):
 
 def script_info(doc, name):
     result = drama.detail(doc, name, include_disabled=True)
+    result["creditPolicy"] = policy_summary()
     result["usage"] = story_materials.usage(doc, result)
     result["inputWarnings"], result["earlierImages"] = story_workshop.problems(doc, result)
     warnings = {}

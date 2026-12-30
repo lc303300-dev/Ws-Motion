@@ -11,11 +11,9 @@ from pathlib import Path
 from urllib.request import build_opener, ProxyHandler
 from urllib.parse import quote
 
-from PIL import Image, ImageOps
 from pydantic import BaseModel, ConfigDict
-from motionforge.io import atomic_json
+from motionforge.io import atomic_json, writer_lock
 from motionforge.review_cli import ACTIONS, TEMPLATES
-from motionforge.studio.review import writer_lock
 
 ROOT = Path(__file__).resolve().parents[1]
 STORE = ROOT / "tasks/_reviews"
@@ -85,6 +83,7 @@ def stamp(path):
 
 
 def prepare(directory, item):
+    from PIL import Image, ImageOps
     path = ROOT / item["file"]
     info = stamp(path)
     if not info:

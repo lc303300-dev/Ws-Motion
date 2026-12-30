@@ -27,6 +27,8 @@ Studio 仅按需调用 controller.py。插件源码、Windows 托盘、提示词
 
 设置 → 本机应用 → WsMJ · Fast 模式默认关闭。仅用户手动开启后可用 Fast。Agent 先读 settings/apps 的 wsmj-fast，关闭或未知时只用 Relax，跳过 Fast 额度检查。旧计划和显式速度均受此限制。开启后执行下列策略。
 
+批次上传会自动解除空白输入框中的旧图片关联。独立清理可用 `mj call clear_attachments`，标准输入为 `{"confirm":true}`。保留文字草稿与素材库，详见 [附件处理](upload/README.md)。
+
 1. 仅用户指定速度时才在稿件里写速度参数。默认省略 `--fast`，让计划保留 `explicitSpeed=false`。提交前通过 `mj call whoami` 只取 signed_in 与 fast_quota。页面显示 Fast 剩余为零或明确已耗尽时返回 exhausted，unknown 代表看不到明确提示。用户已确认耗尽时本批直接用 Relax，余额恢复后回到默认策略。
 2. 提交时先看成功和失败列表，后提取编号。成功列表为空、单条失败明确为 Fast 用尽且无冲突的任务证据时，失败项内的请求 UUID 不算任务。单次调用由插件自动改用 Relax 一次，批处理由调度器负责一次切换及后续未提交镜头。记录回传 speed、fallback 和 prompt_sent，切勿在外层再次补投。
 3. 第一次查不到编号就查 get_job、get_queue、list_jobs 和 Fast 状态，不要先空等整轮。用户确认 Fast 用尽且原任务未创建也可作为依据。仅有 404、超时、空队列、402、429、缺 ID 或看到额度为零，均不能证明之前没有创建任务。状态不明记 needs_review。已创建或部分成功只跟踪原任务。Relax 失败、验证、权限拒绝或风控即停，不买时长，不切 Turbo。

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import zipfile
 
@@ -97,6 +98,8 @@ def payload(folder, output, library):
 
 
 def build(folder, target):
+    from motionforge.studio.local_apps import require_enabled
+    require_enabled("jianying")
     if target.exists() or target.suffix.lower() != ".exe":
         raise ValueError("请指定未占用的 .exe 文件名")
     title = target.stem
@@ -117,6 +120,7 @@ def build(folder, target):
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path, help="已核验的原片草稿文件夹")
     parser.add_argument("output", type=Path, help="新 .exe 路径，文件名将用作草稿名")

@@ -45,6 +45,9 @@ def editing_copy(project, originals_only):
 
 
 def bundle_path():
+    from motionforge.studio.local_apps import permission
+    if not permission("jianying"):
+        return ""
     for base in (Path(os.getenv("ProgramFiles", "C:/Program Files"))/"JianyingPro",
                  Path(os.getenv("LOCALAPPDATA", "."))/"JianyingPro"/"Apps"):
         found = list(base.glob("*/Resources/DefaultAdjustBundle"))
@@ -55,6 +58,9 @@ def bundle_path():
 
 def bind_local_luts(data):
     """Only for local installs. Portable drafts must keep their own LUT files."""
+    from motionforge.studio.local_apps import permission
+    if not permission("jianying"):
+        return 0
     effects = [e for e in data.get("materials", {}).get("effects", []) if e.get("type") == "lut"]
     if not effects or not os.getenv("LOCALAPPDATA"):
         return 0
@@ -122,8 +128,8 @@ def register_sources(meta, data, segments):
             sub_time_range={"start":-1, "duration":-1}))
 
 
-def attach_grades(data, shots, project, root, package, *, segments=None, in_main=None):
-    bundle = bundle_path()
+def attach_grades(data, shots, project, root, package, *, segments=None, in_main=None, portable=False):
+    bundle = "" if portable else bundle_path()
     effects = data["materials"].setdefault("effects", [])
     sources = {m["id"]:m for m in data["materials"]["videos"]}
     manifest = []

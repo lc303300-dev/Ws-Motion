@@ -29,7 +29,7 @@ $images = @('references/upload-test/v01/01-blue.png','references/upload-test/v01
 
 ## 出错时
 
-- `complete=false` 时不应提交生图。若已存在附件，先检查面板，不自动清空或替换。
+- `prepare --upload` 遇到旧附件时自动在空白输入框移除已加载的图片，再核对并上传。单独调用可用 `clear_attachments` 传 `{"confirm":true}`，或在 `upload_images` 传 `clearExisting:true`。只解除专用窗口的附件关联，不删除素材库图片。已有文字、附件发生变化、上传中或无法核对时停止。`complete=false` 时不应提交生图。
 - 同一文件按内容去重复用。上传结果不明时保留回执，下一次调用不会自动重传。进程异常退出后若存在 active.lock，先核对其中的进程号和网页上传列表，不能盲目清除记录。
 - 识别原图以实际解码为准。普通 CDN 403 按 2、5、10 秒等待后重读，明确验证、权限拒绝和风控立即停止。重读不发起新的上传或生图。若页面结构或语言发生变化，先检查实际截图再修正选择器。
 - `.\bun.exe upload/smoke.mjs` 检查 MCP 握手和工具清单，附加已上传文件的路径后会通过 MCP 在线复核其原图。运行 `.\bun.exe test upload/upload.test.mjs .agents/skills/mj-prompt-hylan/scripts/plan.test.mjs` 完成离线回归。

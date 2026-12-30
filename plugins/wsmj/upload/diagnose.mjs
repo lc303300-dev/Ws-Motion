@@ -7,7 +7,12 @@ function panelInfo() {
       /just a moment|access denied|verify you are human/i.test(document.title) ||
       document.querySelector('iframe[src*="challenges.cloudflare.com"]')) return {blocked:true}
   const dialog = document.querySelector('[role=dialog][aria-label=Attachments]')
-  if (!dialog) return {open:false}
+  const prompt = document.querySelector('textarea[aria-label="Prompt"]')
+  const notices = [...document.querySelectorAll('[role=alert],[role=status],[aria-live=assertive],[data-sonner-toast]')]
+    .map(el=>el.innerText||'').filter(t=>/error|failed|invalid|not supported|incompatible|cannot|unable|relax mode/i.test(t))
+    .map(t=>t.replace(/https?:[^\s]+|\S+@\S+/gi,'[…]').slice(0,180)).slice(0,3)
+  const state = {hasText:!!prompt?.value, notices}
+  if (!dialog) return {open:false,...state}
   const rect = dialog.getBoundingClientRect()
   const x = Math.max(0, Math.ceil(rect.left)), y = Math.max(0, Math.ceil(rect.top))
   const width = Math.floor(Math.min(innerWidth,rect.right)) - x
@@ -21,7 +26,7 @@ function panelInfo() {
       size:[img?.naturalWidth, img?.naturalHeight]
     }
   })
-  return {open:true, items, clip:{x:x+scrollX, y:y+scrollY, width, height, scale:1}}
+  return {open:true, ...state, items, clip:{x:x+scrollX, y:y+scrollY, width, height, scale:1}}
 }
 
 export async function diagnose(transport, screenshot=false) {

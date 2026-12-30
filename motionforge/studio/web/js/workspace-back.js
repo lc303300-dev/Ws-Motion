@@ -1,6 +1,7 @@
 // Carry only the current editor's location. Never replay commands or apply another project's selection.
 export function editorContext(params=new URLSearchParams(location.search)){
   const target=new URLSearchParams(),keys=["project","mode","t","view","zoom"];
+  if(params.get("panel")==="mcp")keys.push("panel");
   if(params.get("mode")==="story")keys.push("production","episode","stage","shot","source","page");
   for(const key of keys)if(params.has(key))target.set(key,params.get(key));
   return target;

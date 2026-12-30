@@ -10,8 +10,9 @@ from urllib.request import Request, build_opener, urlopen
 import av
 
 from motionforge.io import atomic_json
+from motionforge.intake import approval
 from motionforge.studio.api_settings import APISettings, ATLAS_BASE, _NoRedirect
-from .video_backgrounds import read_approval, read_json
+from .video_backgrounds import read_json
 
 DEFAULT_MODEL = "sound"
 
@@ -54,10 +55,7 @@ def _download(url, folder, index):
 
 def generate(task, prompt, *, model=None, wait=600, instrumental=True):
     work = task / "02-work"
-    plan = read_approval(work / "intake.json")
-    audio = plan["audio"]
-    if not audio["generateMusic"] or audio["musicProvided"]:
-        raise ValueError("仅在已确认生成新配乐且未沿用音乐时制作配乐")
+    plan = approval(read_json(work / "intake.json"), operation="music", model=model)
     if type(instrumental) is not bool:
         raise ValueError("instrumental 须为布尔值")
     model = model or DEFAULT_MODEL

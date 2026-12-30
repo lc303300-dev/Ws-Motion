@@ -50,8 +50,8 @@ if(flags.includes('--upload')&&pending.length){
   process.env.MIDJOURNEY_CHROME_LAUNCH='0'
   try {
     for(let i=0;i<pending.length;i+=4){
-      const result=await app.invoke('upload_images',{files:pending.slice(i,i+4),confirm:true},{surface:'cli'})
-      if(!result.complete)throw Error('Incomplete upload, check receipts before continuing')
+      const result=await app.invoke('upload_images',{files:pending.slice(i,i+4),clearExisting:i===0,confirm:true},{surface:'cli'})
+      if(!result.complete)throw Error('Incomplete upload, check receipts before continuing: '+(result.results.at(-1)?.reason??'unverified'))
     }
   }finally{(await app.context()).client.close()}
 }

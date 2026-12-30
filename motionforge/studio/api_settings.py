@@ -368,6 +368,15 @@ class APISettings:
         cli = dreamina_executable() if studio or DREAMINA_ID in doc["enabled"] else None
         return _public(doc, cli, studio=studio)
 
+    def dreamina_account_key(self):
+        """Local bookkeeping only. No executable lookup, network request or login."""
+        with closing(self._connect()) as connection:
+            doc = self._load(connection)
+        selected = _selected(doc)
+        if DREAMINA_ID not in doc["enabled"] or not selected:
+            raise SettingsError("请先核对即梦开关和已选账号。")
+        return selected["key"]
+
     def _dreamina_config(self):
         with closing(self._connect()) as connection:
             doc = self._load(connection)
@@ -385,8 +394,9 @@ class APISettings:
         if expected is not None and expected != selected["key"]:
             raise SettingsError("此画布属于其他即梦账号，请切回原账号后继续。")
         try:
-            argv = dreamina.arguments(cli, selected["profile"], dreamina.agent_args(list(args)) if args else [])
-            dreamina.identify(cli, selected["profile"], selected["key"])
+            executable, options = dreamina.business_command(cli, args)
+            argv = dreamina.arguments(executable, selected["profile"], options)
+            dreamina.identify(executable, selected["profile"], selected["key"])
         except dreamina.AccountError as exc:
             raise SettingsError(str(exc)) from None
         # The user may have switched or revoked access while the network probe ran.

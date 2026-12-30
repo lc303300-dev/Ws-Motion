@@ -60,6 +60,22 @@
         </div>
         <small class="provider-result" role="alert" data-error="true" hidden></small>
       </div>
+        <p id="mcp-apps" class="minor">MCP 精修 · 开启后可请 Agent 通过已有授权连接核对工程。AE 开关还控制导出时调用本机 AE。开关不会安装插件、连接宿主或授权修改。</p>
+        <div class="provider-row" id="ae" role="group" data-finishing>
+          <div><strong>After Effects · 合成</strong><span class="minor"></span></div>
+          <button class="app-switch" type="button" role="switch" aria-label="允许核对 After Effects 工程和按需调用 AE 导出" aria-describedby="mcp-apps" aria-checked="false" disabled></button>
+          <b aria-live="polite">等待授权状态</b>
+        </div>
+        <div class="provider-row" id="pr" role="group" data-finishing>
+          <div><strong>Premiere Pro · 序列</strong><span class="minor"></span></div>
+          <button class="app-switch" type="button" role="switch" aria-label="允许 Agent 核对 Premiere Pro 序列" aria-describedby="mcp-apps" aria-checked="false" disabled></button>
+          <b aria-live="polite">等待授权状态</b>
+        </div>
+        <div class="provider-row" id="jianying" role="group" data-finishing>
+          <div><strong>剪映专业版 · 草稿</strong><span class="minor"></span></div>
+          <button class="app-switch" type="button" role="switch" aria-label="允许 Agent 核对剪映草稿" aria-describedby="mcp-apps" aria-checked="false" disabled></button>
+          <b aria-live="polite">等待授权状态</b>
+        </div>
     </section>
     <fieldset id="settings-controls" class="settings-controls" disabled>
       <section class="settings-panel" aria-labelledby="pool-heading">
