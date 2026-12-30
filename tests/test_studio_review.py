@@ -243,6 +243,8 @@ class ReviewTests(unittest.TestCase):
             self.assertFalse(self.get()["destination"])
 
     def test_round_snapshot_and_mixed_feedback(self):
+        thread = "11112222-3333-4444-8555-666677778888"
+        review_thread.set_binding(self.tasks, "demo", thread)
         before = self.spec.read_bytes()
         sheet = self.send(self.get(), frame=4, text="字幕")
         doc = self.path.parent / "original.txt"
@@ -260,54 +262,73 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(self.get()["rounds"][0]["state"], "sending")
         with self.assertRaises(HTTPException):
             self.queue_round(self.get(), ids)
-        with patch.object(review_rounds, "analyze", return_value="1. 修改字幕，待确认。"):
-            deliver(*args)
+        with patch.object(review_thread, "queue_message") as queue:
+            item = deliver(*args)
+            queue.assert_called_once()
+            self.assertIn("只读核对", queue.call_args.args[1])
+        with patch.object(review_thread, "current_thread", return_value=thread):
+            review_thread.receipt(self.tasks, "demo", item.id, "1. 修改字幕，待确认。")
+        review_thread.set_binding(self.tasks, "demo", None)
         received = self.open()["get_review"]("demo")
         first = received["rounds"][0]
         self.assertEqual(first["state"], "received")
+        self.assertEqual(first["reply"], "1. 修改字幕，待确认。")
         self.assertEqual(first["notes"][1]["messageCount"], 2)
+        review_thread.set_binding(self.tasks, "demo", thread)
         with self.assertRaises(HTTPException):
-            self.queue_round(received, ids)
-        edited = self.send(received, "edit", text="新意见")
+            self.queue_round(self.get(), ids)
+        edited = self.send(self.get(), "edit", text="新意见")
         after = self.send(edited, "delete", "chat0001")
         self.assertEqual(after["rounds"][0], first)
         name = first["notes"][1]["documents"][0]
         self.assertIn("测试文档", str(self.routes["review_media"]("demo", name)))
         self.assertEqual(before, self.spec.read_bytes())
 
-    def test_failed_round_retry_and_readonly_process(self):
+    def test_unbound_review_rejects_empty_forged_and_stale_destinations(self):
+        sheet = self.send(self.get(), frame=20, text="离线保存")
+        before = self.path.read_bytes()
+        thread = "11112222-3333-4444-8555-666677778888"
+        review_thread.set_binding(self.tasks, "demo", thread)
+        connected = self.get()
+        review_thread.set_binding(self.tasks, "demo", None)
+        for snapshot in (sheet, dict(sheet, destination="other"), connected):
+            with self.assertRaises(HTTPException) as err:
+                self.queue_round(snapshot, ["review01"])
+            self.assertEqual(err.exception.status_code, 409)
+            self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(self.get()["rounds"], [])
+
+    def test_disconnect_before_delivery_preserves_notes_and_allows_explicit_retry(self):
+        thread = "11112222-3333-4444-8555-666677778888"
+        review_thread.set_binding(self.tasks, "demo", thread)
         sheet = self.send(self.get(), frame=20, text="保留原文")
         deliver, *args = self.queue_round(sheet, ["review01"])
-        with patch.object(review_rounds, "analyze", side_effect=OSError):
+        review_thread.set_binding(self.tasks, "demo", None)
+        with patch.object(review_thread, "queue_message") as queue:
             deliver(*args)
+            queue.assert_not_called()
         failed = self.get()
         self.assertEqual(failed["rounds"][0]["state"], "failed")
         self.assertEqual(sheet["notes"], failed["notes"])
-        deliver, *args = self.queue_round(failed, ["review01"])
-
-        def result(cmd, **kwargs):
-            self.assertEqual(cmd[cmd.index("--sandbox") + 1], "read-only")
-            self.assertEqual(cmd[cmd.index("-c") + 1], "mcp_servers={}")
-            self.assertIn("保留原文", kwargs["input"])
-            self.assertNotIn("保留原文", cmd)
-            Path(cmd[cmd.index("-o") + 1]).write_text("待确认", encoding="utf-8")
-            return Mock(returncode=0)
-
-        with patch.dict("os.environ", CODEX_APP_RUNTIME_CLI_PATH=str(self.spec)), \
-                patch.object(review_rounds.subprocess, "run", side_effect=result):
+        review_thread.set_binding(self.tasks, "demo", thread)
+        deliver, *args = self.queue_round(self.get(), ["review01"])
+        with patch.object(review_thread, "queue_message") as queue:
             deliver(*args)
-        self.assertEqual(self.get()["rounds"][1]["reply"], "待确认")
+            queue.assert_called_once()
+        self.assertEqual(self.get()["rounds"][1]["state"], "queued")
 
     def test_review_launch_failure_does_not_echo_feedback(self):
+        review_thread.set_binding(self.tasks, "demo", "11112222-3333-4444-8555-666677778888")
         sheet = self.send(self.get(), frame=0, text="测试隐私文字")
         deliver, *args = self.queue_round(sheet, ["review01"])
-        result = Mock(returncode=1, stderr="Error loading config.toml: invalid transport\nuser\n测试隐私文字")
-        with patch.dict("os.environ", CODEX_APP_RUNTIME_CLI_PATH=str(self.spec)), \
+        result = Mock(returncode=1, stderr="测试隐私文字")
+        with patch.object(review_rounds.codex_queue, "executable", return_value="codex"), \
+                patch.object(review_rounds.codex_queue, "supports_resume", return_value=False), \
                 patch.object(review_rounds.subprocess, "run", return_value=result):
             deliver(*args)
         receipt = self.get()["rounds"][0]
         self.assertEqual(receipt["state"], "failed")
-        self.assertIn("启动配置", receipt["reply"])
+        self.assertIn("连接 Agent", receipt["reply"])
         self.assertNotIn("隐私", receipt["reply"])
 
     def test_version_and_legacy_isolation(self):

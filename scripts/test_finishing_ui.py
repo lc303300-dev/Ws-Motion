@@ -115,6 +115,52 @@ class FinishingUI(unittest.TestCase):
                         b.cdp("Browser.close")
             process.wait(15)
 
+    def test_review_send_requires_a_healthy_recipient(self):
+        with self.studio() as (b, url, spec, _), patch.object(review_thread, "queue_message") as queue:
+            tasks = spec.parents[2]
+            thread = review_thread.bound_thread(tasks, "shore")
+            review_thread.set_binding(tasks, "shore", None)
+            store = server.ProjectStore(spec)
+            server.review.review(store, tasks, "shore", server.review.Change(
+                revision=0, fingerprint=store.digest(), action="add", id="review01", frame=0, text="测试意见"))
+            b.cdp("Page.navigate", url=url + "/?project=shore&review=1")
+            b.wait("q('#review-copy')?.disabled === false")
+            for width in (1440, 390):
+                b.cdp("Emulation.setDeviceMetricsOverride", width=width, height=740, deviceScaleFactor=1, mobile=False)
+                self.assertTrue(b.js("q('#review-send').disabled && !q('#review-paste').disabled"))
+                b.js("q('#review-send').click()")
+
+            def refresh(target, status):
+                review_thread.set_binding(tasks, "shore", target)
+                b.js("q('#review-refresh').click()")
+                b.wait(f"q('.review-header [data-agent-connect]').dataset.health === '{status}'")
+
+            check = server.codex_queue.CodexQueue.return_value.check_thread
+            check.side_effect = OSError("offline")
+            refresh(thread, "offline")
+            self.assertTrue(b.js("q('#review-send').disabled && !q('#review-copy').disabled"))
+            refresh(None, "none")
+            check.side_effect = None
+            refresh(thread, "ready")
+            b.wait("!q('#review-send').disabled")
+            b.js("q('#review-list input[type=checkbox]').click()")
+            self.assertTrue(b.js("q('#review-send').disabled"))
+            b.js("q('#review-list input[type=checkbox]').click()")
+            refresh(None, "none")
+            self.assertTrue(b.js("q('#review-send').disabled"))
+            refresh(thread, "ready")
+            check.side_effect = OSError("offline")
+            b.js("q('#review-send').click()")
+            b.wait("q('.review-header [data-agent-connect]').dataset.health === 'offline'")
+            self.assertTrue(b.js("q('#review-send').disabled && !q('#review-copy').disabled"))
+            self.assertEqual(server.review.review(store, tasks, "shore")["rounds"], [])
+            queue.assert_not_called()
+            check.side_effect = None
+            refresh(thread, "ready")
+            b.js("q('#review-send').click()")
+            until(lambda: queue.called)
+            queue.assert_called_once()
+
     def test_workspaces(self):
         with self.studio() as (b, url, spec, queue):
             def resize(width):

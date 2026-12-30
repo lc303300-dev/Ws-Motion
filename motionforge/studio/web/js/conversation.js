@@ -6,6 +6,13 @@ let lastCheck, openPicker, retryTimer;
 const draftChecks = new WeakMap();
 const retryDelays = [3000, 8000, 20000];
 
+export const connectionEvents = new EventTarget();
+
+export function connectionHealth(project, destination) {
+  if (project && destination && lastCheck?.project === project && lastCheck.destination === destination)
+    return lastCheck.health;
+}
+
 function display(destination, health) {
   for (const button of buttons()) {
     button.disabled = false;
@@ -18,9 +25,11 @@ function display(destination, health) {
       : health?.problem || [health?.title, "检查连接、切换或断开接收对话"].filter(Boolean).join(" · ");
   }
   for (const button of document.querySelectorAll(".agent-link")) draftChecks.get(button)?.();
+  connectionEvents.dispatchEvent(new Event("change"));
 }
 
-export function showConnection(destination, project) {
+export function showConnection(destination, project, recheck = false) {
+  if (recheck) lastCheck = null;
   if (!destination || !project) {
     clearTimeout(retryTimer);
     lastCheck = null;
@@ -37,7 +46,7 @@ export function showConnection(destination, project) {
 
 function probe(destination, project, attempt) {
   clearTimeout(retryTimer);
-  const previous = lastCheck?.project === project && lastCheck.destination === destination ? lastCheck.health : null;
+  const previous = connectionHealth(project, destination);
   const check = lastCheck = { destination, project, start: Date.now(), health: previous };
   display(destination, previous);
   function receive(health, retry = true) {

@@ -1413,7 +1413,7 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None, 
     @app.post("/api/review/send")
     def send_review(request: Request, project: str, body: review_rounds.Submission, background: BackgroundTasks):
         local_review(request)
-        path, item = review_rounds.reserve(workspace(project).store, tasks, project, body)
+        path, item = review_rounds.reserve(workspace(project).store, tasks, project, body, bridge=bridge)
         background.add_task(review_rounds.deliver, path, project, item, tasks, bridge)
         return {"id": item.id}
 

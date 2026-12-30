@@ -153,18 +153,25 @@ class AgentConnectionTests(unittest.TestCase):
         self.assertEqual(review_thread.bound_thread(self.tasks, "demo"), self.chats[0])
         self.bridge.submit.assert_not_called()
 
-    def test_review_uses_the_shared_cli_lookup_without_leaking_diagnostics(self):
-        def run(args, **kwargs):
-            self.assertEqual(args[:2], ["resolved", "exec"])
-            self.assertIn("read-only", args)
-            Path(args[args.index("-o") + 1]).write_text("待确认", encoding="utf-8")
-            return Mock(returncode=0)
+    def test_review_rejects_offline_or_changed_receiver_before_reserving(self):
+        self.pick()
+        store = server.ProjectStore(self.main)
+        body = review_rounds.Submission(revision=0, fingerprint=store.digest(), ids=["review01"],
+                                        destination=review_thread.tag(self.chats[0]))
 
-        with patch.object(codex_queue, "executable", return_value="resolved"), \
-                patch("subprocess.run", side_effect=run) as runner:
-            result = review_rounds.analyze(self.main, "demo", Mock(notes=[], fingerprint="a"))
-            runner.assert_called_once()
-            self.assertEqual(result, "待确认")
+        def disconnect(thread):
+            review_thread.set_binding(self.tasks, "demo", None)
+
+        for failure, status in [(OSError("offline"), 503), (disconnect, 409)]:
+            self.bridge.check_thread.reset_mock()
+            self.bridge.check_thread.side_effect = failure
+            with self.assertRaises(HTTPException) as err:
+                review_rounds.reserve(store, self.tasks, "demo", body, bridge=self.bridge)
+            self.assertEqual(err.exception.status_code, status)
+            self.assertIn("接收对话", err.exception.detail)
+            self.bridge.check_thread.assert_called_once_with(self.chats[0])
+            self.assertFalse(review_thread.sheet_path(self.tasks, "demo").exists())
+        self.bridge.submit.assert_not_called()
 
     def test_wake_failure_is_queued_not_retried(self):
         bridge = Mock(resume_cli="codex")

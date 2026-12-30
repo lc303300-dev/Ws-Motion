@@ -1,6 +1,7 @@
 import {action as styleAction} from "./actions.js";
 import { confirmDelete } from "./confirm.js";
 import { composeSize } from "./compose-size.js";
+import { connectionEvents, connectionHealth, showConnection } from "./conversation.js";
 import { valueAt } from "./timeline_eval.js";
 import { reviewStrip } from "./review-strip.js";
 import { chatImport } from "./review-chat.js";
@@ -149,16 +150,23 @@ export function reviewMode(player) {
   range.oninput = () => jump(range.valueAsNumber / meta().fps, false);
   range.onchange = () => jump(range.valueAsNumber / meta().fps);
 
+  function updateSend(count = selected().length) {
+    const waiting = sheet?.rounds?.some(inFlight);
+    const health = connectionHealth(project()?.projectId, sheet?.destination);
+    send.textContent = waiting ? "提交中…" : sheet?.destination ? "发送到对话" : "发送给 Agent";
+    send.title = !sheet?.destination ? "请先连接 Agent，再发送审阅意见" :
+      !health ? "正在核对接收对话" : !health.healthy ? "请先重连 Agent，再发送审阅意见" :
+      "发送到此版本绑定的 Codex 对话，回执同步到本页";
+    send.disabled = !health?.healthy || busy || waiting || chat.open || !count;
+  }
+  connectionEvents.addEventListener("change", () => { if (active) updateSend(); });
+
   function controls() {
     const items = pending();
     showWarning(items);
     const count = items.filter(n => !skipped.has(n.id)).length;
     $("review-count").textContent = items.length ? `已选 ${count} / ${items.length}` : "审阅记录";
-    const waiting = sheet?.rounds?.some(inFlight);
-    send.textContent = waiting ? "提交中…" : sheet?.destination ? "发送到对话" : "发送给 Agent";
-    send.title = sheet?.destination ? "发送到此版本绑定的 Codex 对话，回执同步到本页" :
-      "交给独立的只读 Codex 整理清单，结果回到本页";
-    send.disabled = busy || !sheet || waiting || chat.open || !count;
+    updateSend(count);
     copy.disabled = busy || !count || chat.open;
     copy.title = "备用复制所选已保存意见";
     input.disabled = !sheet && !draft;
@@ -316,7 +324,7 @@ export function reviewMode(player) {
   $("review-resolved").onclick = () => { resolvedOpen = !resolvedOpen; render(); };
 
   const request = data => player.api("review", data, project().projectId);
-  async function refresh(passive = false) {
+  async function refresh(passive = false, recheck = false) {
     const token = ++generation;
     try {
       const data = await request();
@@ -325,6 +333,7 @@ export function reviewMode(player) {
         await player.load("已同步外部修改");
         return;
       }
+      showConnection(data.destination, data.projectId, recheck);
       if (passive && sheet?.revision === data.revision && sheet.destination === data.destination) {
         if (data.rounds.some(awaitingReply))
           poll = setTimeout(() => void refresh(true), 4000);
@@ -347,7 +356,7 @@ export function reviewMode(player) {
       controls();
     }
   }
-  $("review-refresh").onclick = () => { tell(); strip.refresh(); void refresh(); };
+  $("review-refresh").onclick = () => { tell(); strip.refresh(); void refresh(false, true); };
   document.addEventListener("visibilitychange", () => {
     if (active && !document.hidden && !busy) {
       clearTimeout(poll);
@@ -426,6 +435,7 @@ export function reviewMode(player) {
       }
       if (active && (!sheet || result.revision >= sheet.revision)) {
         sheet = result;
+        showConnection(sheet.destination, sheet.projectId);
         render(id);
         return true;
       }
@@ -505,6 +515,7 @@ export function reviewMode(player) {
   });
 
   send.onclick = async () => {
+    updateSend();
     if (send.disabled) return;
     if (draft && input.value.trim()) return tell("请先保存正在编辑的逐帧意见。");
     if (chat.open) return;
@@ -517,10 +528,10 @@ export function reviewMode(player) {
     busy = true;
     ++generation;
     controls();
-    tell(sheet.destination ? "正在发送到绑定对话…" : "正在提交给本机只读 Agent…");
+    tell("正在发送到绑定对话…");
     try {
       const result = await player.api("review/send", { ids, revision: sheet.revision, ...(retryUnconfirmed && {retryUnconfirmed}),
-        fingerprint: sheet.fingerprint, destination: sheet.destination || "" }, sheet.projectId);
+        fingerprint: sheet.fingerprint, destination: sheet.destination }, sheet.projectId);
       submitted = result.id;
       if (active) {
         tell("已提交，清单会显示在本轮详情中。", true);
@@ -529,7 +540,7 @@ export function reviewMode(player) {
       }
     } catch (error) {
       if (active) {
-        await refresh();
+        await refresh(false, error.status === 503);
         tell(error.message + "　请核对轮次，未送达的意见可以重试。");
       }
     } finally {
