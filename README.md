@@ -56,7 +56,9 @@ Git 默认忽略制作任务、本机台账和归档。仓库跟踪引擎源码�
 
 ## 启动
 
-**更新已有工作区后**，重启 Studio，在项目库或编辑器顶部点击「配置 AI 增强」「AI 待验收」或「AI 环境」。旧版即使能三维渲染，也可能缺剪辑实时预览组件。按提示完成[部署与 GPU 验收](WINDOWS-DEPLOYMENT.md)，再从原片版本进入 [Agent 剪辑 → AI 增强](docs/studio/NEURAL-RENDERING.md)。普通剪辑可跳过。下方是基础安装。
+**更新已有工作区后**，可按[部署与 GPU 验收](WINDOWS-DEPLOYMENT.md)在本机检查 AI 环境，无需重启。每次启动 Studio 服务时，系统会自动向 [WsData 归档服务](docs/engineering/wsdata/local.md)上传各项目的最新版本（含草稿）和待传归档，可能包括提示词和审阅意见原文、原片采样及无声预览。
+
+Studio 已运行时，在项目库或编辑器顶部点击「配置 AI 增强」「AI 待验收」或「AI 环境」。旧版即使能三维渲染，也可能缺剪辑实时预览组件。按提示完成验收，再从原片版本进入 [Agent 剪辑 → AI 增强](docs/studio/NEURAL-RENDERING.md)。普通剪辑可跳过。下方是基础安装。
 
 在仓库根目录运行 PowerShell。先用 Python Launcher 创建 Python 3.11 虚拟环境，再用版本库中的空白模板验收安装。
 

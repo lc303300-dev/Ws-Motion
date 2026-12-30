@@ -6,7 +6,7 @@
 
 ## 1. 更新后的 AI 神经增强检查
 
-用户安装、拉取更新或迁移工作区后，主动按 [Windows 部署与 GPU 验收](../../WINDOWS-DEPLOYMENT.md) 检查 AI 神经增强。重启新版 Studio 后读取 `/api/neural/setup`，或在仓库根目录用：
+用户安装、拉取更新或迁移工作区后，主动按 [Windows 部署与 GPU 验收](../../WINDOWS-DEPLOYMENT.md) 检查 AI 神经增强。新版 Studio 已运行时可读取 `/api/neural/setup`。只更新时无需重启，直接在仓库根目录执行下方命令。
 
 ```powershell
 .venv/Scripts/python.exe -X utf8 -c "from motionforge.studio.neural_setup import status; print(status())"
