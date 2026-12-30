@@ -2,6 +2,12 @@
 
 适用范围为 Windows x64、Studio Lite、Codex 与 DSH 接入、Three.js、Cinema、Style 0 和手动视频图层增强。AE、外部生成服务、素材库和生产任务另行配置。每条命令成功后再往下执行。升级已有工作区时先保存编辑、停止渲染，备份任务和本机配置，检查 `git status -sb`。有分叉时保留本地提交，先审阅再合并。
 
+## 已部署电脑更新
+
+在 main 分支运行根目录的 `update.cmd`。脚本快进拉取 origin/main，检查神经增强环境，并为已安装且已开启即梦的电脑自动更新项目 CLI。首次收到该脚本时，先正常拉取一次。
+
+**项目默认使用即梦国内公开版最新 CLI**。直接用 Git 拉取后，首次运行 `.venv\Scripts\python.exe -X utf8 -m motionforge dreamina version` 或其他即梦业务命令时自动检查。相同提交下每天检查一次。普通生成和超清共用同一版本。下载后验证 Windows 数字签名、发布者及版本，保存在 `.motionforge/tools/dreamina/`。更新失败时提示并沿用可用版本，下次调用重试。系统 PATH、其他项目和登录凭据保持不变。
+
 ## 1. 准备系统
 
 - 安装 Git、Python 3.11 x64、FFmpeg 与 FFprobe、Chrome 或 Edge，使用带 curl.exe 的 PowerShell。Three.js 离线渲染会使用本机 Chromium。无需 npm。

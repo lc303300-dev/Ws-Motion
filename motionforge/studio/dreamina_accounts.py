@@ -66,19 +66,13 @@ def arguments(executable, profile, args):
 
 
 VIDEO_UPSCALE_MODEL = "video_upscale_mediakit_fast"
-UPSCALE_CLI = Path(__file__).resolve().parents[2] / ".motionforge/tools/dreamina/1.6.1/dreamina-canvas.exe"
-UPSCALE_SHA256 = "01ab780c7f63081fc004d3466d56266f0195c6e1c0dc0699464588dea69487fc"
 
 
 def business_command(cli, args):
-    """Use the verified workspace CLI for model-aware upscale on older Windows installs."""
+    from .dreamina_update import latest
     args = agent_args(list(args)) if args else []
     video = args[:3] == ["node", "upscale", "video"]
-    if (video or args[:2] == ["model", "upscale"]) and UPSCALE_CLI.is_file():
-        with UPSCALE_CLI.open("rb") as source:
-            if hashlib.file_digest(source, "sha256").hexdigest() != UPSCALE_SHA256:
-                raise AccountError("工作区即梦超清工具校验失败，已停止调用。")
-        cli = str(UPSCALE_CLI)
+    cli = latest(cli)
     if video:
         flags = {arg.partition("=")[0] for arg in args[3:]}
         if "--model" not in flags:

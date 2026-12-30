@@ -1,5 +1,7 @@
 推送默认origin/main，测试分支须明示。
 
+Windows 已部署电脑更新优先运行 update.cmd。手动拉取后运行 .venv\Scripts\python.exe -X utf8 -m motionforge.studio.dreamina_update，检查神经增强并自动升级已开启的即梦 CLI。项目默认使用官方最新公开版。
+
 主 Agent，轻用户。自主选授权CLI并行，默认最便宜模型最低档按需调。见AGENT-WORKFLOWS.md。
 
 微信改稿含截图混审只读，1、2…列镜头改法，询问获明确确认再改，聊天回复无效。

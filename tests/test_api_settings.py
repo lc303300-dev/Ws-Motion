@@ -32,9 +32,10 @@ class APISettingsTests(unittest.TestCase):
     @patch("motionforge.studio.api_settings.dreamina_executable", return_value="dreamina-canvas")
     def test_video_upscale_defaults(self, cli):
         args = ["node", "upscale", "video", "--node-id", "example", "--dry-run"]
-        with patch.object(dreamina, "UPSCALE_CLI", self.path.parent / "missing.exe"):
+        with patch("motionforge.studio.dreamina_update.latest", return_value="latest.exe") as latest:
             with self.assertRaises(SettingsError):
                 self.settings.dreamina_command(args)
+            latest.assert_not_called()
             self.enable(DREAMINA_ID)
             self.bind()
             with patch.object(dreamina, "identify"):
@@ -45,10 +46,9 @@ class APISettingsTests(unittest.TestCase):
                 self.assertEqual(self.settings.dreamina_command(args + ["--resolution=4K"])[0][-2:],
                                  ["--model", "video_upscale_mediakit_fast"])
                 for other in (["node", "upscale", "image"], ["node", "create", "video"]):
-                    self.assertEqual(self.settings.dreamina_command(other)[0][4:], other)
-                dreamina.UPSCALE_CLI.write_bytes(b"bad")
-                with self.assertRaisesRegex(SettingsError, "校验失败"):
-                    self.settings.dreamina_command(args)
+                    command, _ = self.settings.dreamina_command(other)
+                    self.assertEqual(command[0], "latest.exe")
+                    self.assertEqual(command[4:], other)
 
     @patch("motionforge.studio.api_settings.dreamina_executable", return_value="dreamina-canvas")
     def test_agent_cannot_authorize_or_probe_disabled_provider(self, cli):
