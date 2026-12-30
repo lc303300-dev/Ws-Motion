@@ -192,7 +192,9 @@ def intake(root, name=None, mode="visual", sound_keys=()):
             f"请在「{Path(__file__).resolve().parents[1]}」打开《docs/studio/VIDEO-INDEX.md》，直接按“索引执行规范”执行。"
             f"素材目录「{root.absolute()}」，库名「{name}」，参考片相对路径为 {json.dumps(data['references'], ensure_ascii=False)}。"
             f"只用 scripts/video_index.py。先 scan，有重复候选时运行一次 dedupe。主 Agent 运行 prepare {name} --agents 12{audio_flag}，"
-            "按 dispatch.json 每组派一个能看图的子 Agent，只写各自答案。名额不足分轮执行。主 Agent 用 check 验收，"
+            "按 dispatch.json 每组派一个能看图的子 Agent，只写各自答案。名额不足分轮执行。"
+            f"大批量可在等待标注时由主 Agent 运行 precache {name} --limit 60 预生成后续拼图，与其他写库命令串行。"
+            "主 Agent 用 check 验收，"
             "只返工失败组，全部通过后由主 Agent 独自 accept，再处理下一批。子 Agent 不再分派。"
             f"不另写脚本、不装模型。仅记录原片事实，不评价、不选段。{policy}"
             "只读原素材，只写本库。遇 no_fresh_windows 停止，运行 status 回报覆盖情况、待办和读取错误。")
@@ -448,41 +450,130 @@ def lookup(folder, data, action, role, words, fresh=False, need=None):
                 yield dict(library=folder.name, **w, fps=f["fps"], size=f["size"], segment=row)
 
 
-def packet(folder, w, step, *, audio=False, tolerate_audio_error=False):
-    """Decode a complete window and retain timed previews and abrupt changes."""
+def nvdec_frames(container, video):
+    """CUVID scales before transfer. Require a matching presentation time per packet."""
     import av
-    import subprocess
-    import numpy as np
+    import heapq
+
+    width = round(video.width * 240 / video.height) * 2
+    decoder = av.CodecContext.create("hevc_cuvid", "r")
+    decoder.extradata = video.codec_context.extradata
+    decoder.width, decoder.height = video.width, video.height
+    decoder.options = {"resize": f"{width}x480"}
+    decoder.open()
+    if decoder.options:
+        raise ValueError("硬解码器不支持缩放")
+    pending = []
+    previous = None
+    for packet in container.demux(video):
+        if packet.size:
+            if packet.pts is None:
+                raise ValueError("视频包缺少显示时间戳")
+            heapq.heappush(pending, packet.pts)
+        for frame in decoder.decode(packet):
+            if (not pending or frame.pts != heapq.heappop(pending)
+                    or (previous is not None and frame.pts <= previous)):
+                raise ValueError("硬解帧与原片显示时间戳不一致")
+            if frame.is_corrupt or (frame.width, frame.height) != (width, 480):
+                raise ValueError("硬解画面损坏或尺寸不符")
+            previous = frame.pts
+            yield frame
+    if pending:
+        raise ValueError("硬解缺少尾帧")
+
+
+class PreviewReader:
+    """One decoder per run. Keep the first frame beyond each half-open window."""
+
+    def __init__(self, threads, *, gpu=False):
+        self.threads = threads
+        self.gpu = gpu
+        self.fallback = None
+        self.container = self.resume = self.ahead = self.frames = None
+
+    def close(self):
+        self.resume = self.ahead = self.frames = None
+        if self.container is not None:
+            self.container.close()
+            self.container = None
+
+    def read(self, w, step):
+        if self.gpu:
+            try:
+                return self._read(w, step)
+            except Exception as exc:
+                # No JPEG has been written yet. Retry this entire window on CPU.
+                self.close()
+                self.gpu = False
+                self.fallback = str(exc)[:200] or type(exc).__name__
+        return self._read(w, step)
+
+    def _read(self, w, step):
+        import av
+        import numpy as np
+        start, end = w["start"], w["end"]
+        if self.resume != (w["path"], start):
+            self.close()
+            self.container = av.open(w["path"])
+            v = stream(self.container)
+            v.thread_type = "AUTO"
+            v.thread_count = self.threads
+            self.origin = v.start_time or 0
+            self.time_base = v.time_base
+            self.height = max(2, round(288 * v.height / v.width))
+            if start:
+                self.container.seek(self.origin + int(start / self.time_base), stream=v)
+            self.frames = nvdec_frames(self.container, v) if self.gpu else self.container.decode(v)
+            self.gray = av.video.reformatter.VideoReformatter()
+            self.rgb = av.video.reformatter.VideoReformatter()
+        self.resume = None  # Reopen after any failed window.
+
+        def preview(frame):
+            return self.rgb.reformat(frame, width=288, height=self.height, format="rgb24").to_image()
+
+        frames = []
+        prev = None
+        last = None
+        while True:
+            frame, self.ahead = self.ahead, None
+            if frame is None:
+                frame = next(self.frames, None)
+            if frame is None:
+                break
+            if frame.pts is None:
+                raise ValueError("画面缺少时间戳，需核对原片")
+            t = float((frame.pts - self.origin) * self.time_base)
+            if t >= end:
+                self.ahead = frame
+                break
+            if t < start:
+                continue
+            small = self.gray.reformat(frame, width=48, height=27, format="gray").to_ndarray().astype("int16")
+            if not frames or t - frames[-1][0] >= step - 0.0001 or np.abs(small - prev).mean() > 26:
+                frames.append((t, preview(frame)))
+            prev, last = small, (t, frame)
+        if last is None:
+            raise ValueError("未解出画面，需核对源时间戳")
+        if last[0] != frames[-1][0]:
+            frames.append((last[0], preview(last[1])))
+        self.resume = (w["path"], end)
+        return frames
+
+
+def packet(folder, w, step, *, audio=False, tolerate_audio_error=False, reader=None):
+    """Decode a complete window and retain timed previews and abrupt changes."""
     from PIL import Image, ImageDraw
     if not math.isfinite(step) or not 0.04 <= step <= 1:
         raise ValueError("预览间隔范围为 0.04–1 秒")
     out = folder / "cache" / w["key"] / str(step)
     out.mkdir(exist_ok=True, parents=True)
-    frames, pages, tracks, errors = [], [], [], []
-    start, end = w["start"], w["end"]
-    with av.open(w["path"]) as c:
-        v = stream(c)
-        v.thread_type = "AUTO"
-        v.thread_count = 4
-        origin = v.start_time or 0
-        if start:
-            c.seek(origin + int(start / v.time_base), stream=v)
-        prev = None
-        last = None
-        for frame in c.decode(v):
-            t = float((frame.pts - origin) * v.time_base)
-            if t >= end:
-                break
-            if t < start:
-                continue
-            small = frame.reformat(width=48, height=27, format="gray").to_ndarray().astype("int16")
-            if not frames or t - frames[-1][0] >= step - 0.0001 or np.abs(small - prev).mean() > 26:
-                frames.append((t, frame.to_image(width=288, height=max(2, round(288*v.height/v.width)))))
-            prev, last = small, (t, frame)
-        if last is None:
-            raise ValueError("未解出画面，需核对源时间戳")
-        if last[0] != frames[-1][0]:
-            frames.append((last[0], last[1].to_image(width=288, height=max(2, round(288*v.height/v.width)))))
+    pages = []
+    source = reader or PreviewReader(min(12, os.cpu_count() or 4))
+    try:
+        frames = source.read(w, step)
+    finally:
+        if reader is None:
+            source.close()
     for offset in range(0, len(frames), 20):
         page = frames[offset:offset+20]
         height = page[0][1].height + 20
@@ -495,7 +586,20 @@ def packet(folder, w, step, *, audio=False, tolerate_audio_error=False):
         path = out / f"page-{offset//20:03}.jpg"
         sheet.save(path, quality=88)
         pages.append(str(path))
-    for i in range(w["audioTracks"] if audio else 0):
+    sound = extract_audio(out, w, tolerate_audio_error) if audio else dict(audio=[], audioErrors=[])
+    result = {**w, "pages": pages, **sound, "timestamps": [round(t, 6) for t, _ in frames],
+              "decoder": "nvdec480" if source.gpu else "cpu"}
+    if source.fallback:
+        result["decoderFallback"] = source.fallback
+    return result
+
+
+def extract_audio(out, w, tolerate_audio_error):
+    import subprocess
+    start, end = w["start"], w["end"]
+    tracks, errors = [], []
+    out.mkdir(exist_ok=True, parents=True)
+    for i in range(w["audioTracks"]):
         path = out / f"audio-{i}.wav"
         try:
             subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-ss", str(start),
@@ -508,8 +612,7 @@ def packet(folder, w, step, *, audio=False, tolerate_audio_error=False):
             if not tolerate_audio_error:
                 raise
             errors.append({"track": i, "error": str(exc)})
-    return {**w, "pages": pages, "audio": tracks, "audioErrors": errors,
-            "timestamps": [round(t, 6) for t, _ in frames]}
+    return dict(audio=tracks, audioErrors=errors)
 
 
 def main():
@@ -522,7 +625,7 @@ def main():
     check.add_argument("--mode", choices=("visual", "dialogue", "mixed"), default="visual",
                        help="画面优先、原声主导或指定原声段")
     check.add_argument("--sound-key", action="append", default=[], help="mixed 模式需核实原声的工作段 key，可重复")
-    for action in ("scan", "status", "next", "find", "packet", "submit", "dedupe", "prepare", "split", "check", "accept", "audit", "frame"):
+    for action in ("scan", "status", "next", "find", "packet", "submit", "dedupe", "prepare", "precache", "split", "check", "accept", "audit", "frame"):
         sub = commands.add_parser(action)
         sub.add_argument("name", help="库名，find 使用 ALL 可跨库")
         if action == "audit":
@@ -555,9 +658,13 @@ def main():
         if action in {"prepare", "split"}:
             sub.add_argument("--agents", type=int, choices=range(1, 25),
                              default=12 if action == "split" else 1, help="按拼图页数分配独立标注组")
+        if action in {"prepare", "precache"}:
+            sub.add_argument("--decoder", choices=("auto", "cpu"), default="auto",
+                             help="新拼图默认混合调度，cpu 强制软件解码")
+            sub.add_argument("--limit", type=int, help="预生成未缓存拼图的段数，默认 60" if action == "precache"
+                             else "本批工作段总数，默认每组约 5 段")
+            sub.add_argument("--workers", type=int, help="并发预处理数 1–4，默认按 CPU 自动分配")
         if action == "prepare":
-            sub.add_argument("--limit", type=int, help="本批工作段总数，默认每组约 5 段")
-            sub.add_argument("--workers", type=int, default=2)
             sub.add_argument("--asr", action="store_true", help="用本库已有 Whisper 模型生成未核实候选")
         if action in {"accept", "check", "split"}:
             sub.add_argument("batch", help="prepare 返回的批次 ID")
@@ -587,7 +694,7 @@ def main():
                     page[i]["segment"] = {k:v for k,v in item["segment"].items() if k in keep}
         return page
     data = read(folder / "manifest.json")
-    if a.action in {"dedupe", "prepare", "split", "check", "accept"}:
+    if a.action in {"dedupe", "prepare", "precache", "split", "check", "accept"}:
         if __package__:
             from . import video_batches as batches
         else:
@@ -595,9 +702,12 @@ def main():
         vi = sys.modules[__name__]
         if a.action == "dedupe":
             return batches.dedupe(vi, folder, data)
+        if a.action == "precache":
+            limit = a.limit if a.limit is not None else 60
+            return batches.prepare(vi, folder, data, limit, a.workers, precache=True, decoder=a.decoder)
         if a.action == "prepare":
             limit = a.limit if a.limit is not None else 5 * a.agents
-            result = batches.prepare(vi, folder, data, limit, a.workers, a.asr, audio=a.audio)
+            result = batches.prepare(vi, folder, data, limit, a.workers, a.asr, audio=a.audio, decoder=a.decoder)
             if result["count"] and a.agents > 1:
                 result.pop("answers")
                 result.update(batches.split(vi, folder, result["batch"], a.agents))

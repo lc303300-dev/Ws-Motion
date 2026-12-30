@@ -1,11 +1,12 @@
 """Local batch preparation for video_index. No model downloads or project writes."""
 import hashlib
 import math
+import os
 import re
 import subprocess
 import sys
 import wave
-from collections import defaultdict
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -144,26 +145,34 @@ def whisper(folder, w, info):
         return {"asr": "unavailable", "reason": str(exc)[:300]}
 
 
-def material(vi, folder, item, w, asr=False, *, audio=False):
+def cached_pages(vi, cache):
+    if cache.is_file():
+        saved = vi.read(cache)
+        pages = saved.get("pages")
+        if saved.get("version") == 1 and pages and all(Path(p).is_file() for p in pages):
+            return saved
+
+
+def material(vi, folder, item, w, asr=False, *, audio=False, reader=None):
     audio = audio or asr
     cache = folder / "cache" / w["key"] / "materials.json"
     try:
         current(Path(w["path"]), item)
-        if cache.exists():
-            saved = vi.read(cache)
-            pages = saved["pages"]
-            if saved.get("version") == 1 and pages and all(Path(p).is_file() for p in pages):
-                if not audio:
-                    return {**saved, "tracks": [], "audioErrors": []}
-            if (saved.get("version") == 1 and pages and len(saved["tracks"]) == w["audioTracks"]
-                    and all(Path(p).is_file() for p in pages + [t["wav"] for t in saved["tracks"]])):
+        saved = cached_pages(vi, cache)
+        if saved:
+            if not audio:
+                return {**saved, "tracks": [], "audioErrors": []}
+            if (len(saved["tracks"]) == w["audioTracks"]
+                    and all(Path(t["wav"]).is_file() for t in saved["tracks"])):
                 if asr:
                     for info in saved["tracks"]:
                         if "asr" not in info:
                             info.update(whisper(folder, w, info))
                     vi.save(cache, saved)
                 return saved
-        pkt = vi.packet(folder, w, .5, audio=audio, tolerate_audio_error=True)
+            pkt = dict(pages=saved["pages"], **vi.extract_audio(cache.parent / "0.5", w, True))
+        else:
+            pkt = vi.packet(folder, w, .5, audio=audio, tolerate_audio_error=True, reader=reader)
         tracks = []
         for file in pkt["audio"]:
             try:
@@ -176,6 +185,10 @@ def material(vi, folder, item, w, asr=False, *, audio=False):
         current(Path(w["path"]), item)
         result = dict(**w, version=1, pages=pkt["pages"], step=.5, tracks=tracks,
                       audioErrors=pkt["audioErrors"], sidecars=item["sidecars"])
+        origin = saved or pkt
+        for key in ("decoder", "decoderFallback"):
+            if key in origin:
+                result[key] = origin[key]
         vi.save(cache, result)
         return result
     except Exception as exc:
@@ -200,8 +213,56 @@ def queue(vi, folder, data):
     return items, sorted(groups.values(), key=lambda group: ranks[group[0]["role"]])
 
 
-def prepare(vi, folder, data, limit, workers, asr=False, *, audio=False):
-    if limit < 1 or not 1 <= workers <= 4:
+def prepare_materials(vi, folder, items, selected, workers, asr, audio, decoder="auto"):
+    """Keep one sequential NVDEC lane alongside independent CPU runs."""
+    cpus = os.cpu_count() or 4
+    gpu, cpu = [], []
+    for w in selected:
+        item = items[w["id"]]
+        width, height = item["size"]
+        eligible = (decoder == "auto" and item["codec"] == "hevc" and width >= height
+                    and width * height >= 3840 * 2160)
+        (gpu if eligible else cpu).append(w)
+    if workers is None:
+        large = any(math.prod(items[w["id"]]["size"]) >= 3840 * 2160 for w in cpu)
+        workers = min(4, min(2 if large else 4, max(1, cpus // 6)) + bool(gpu))
+    cpu_workers = min(max(1, workers - bool(gpu)), len(cpu))
+    threads = max(1, min(12, cpus // max(1, cpu_workers)))
+    # Split long sources across workers, keeping adjacent windows in one pass.
+    chunk = len(cpu) // max(1, cpu_workers)
+    runs = []
+    for w in cpu:
+        if (not runs or len(runs[-1]) >= chunk or runs[-1][-1]["id"] != w["id"]
+                or runs[-1][-1]["end"] != w["start"]):
+            runs.append([])
+        runs[-1].append(w)
+
+    def render(run, use_gpu=False):
+        reader = vi.PreviewReader(threads, gpu=use_gpu)
+        try:
+            return [material(vi, folder, items[w["id"]], w, asr, audio=audio, reader=reader)
+                    for w in run]
+        finally:
+            reader.close()
+
+    def cost(run):
+        return (run[-1]["end"] - run[0]["start"]) * math.prod(items[run[0]["id"]]["size"])
+
+    # Start expensive runs first, but preserve manifest order and batch IDs.
+    with ThreadPoolExecutor(max_workers=min(workers, cpu_workers + bool(gpu))) as pool:
+        jobs = [pool.submit(render, gpu, True)] if gpu else []
+        jobs.extend(pool.submit(render, run) for run in sorted(runs, key=cost, reverse=True))
+        results = {m["key"]: m for job in jobs for m in job.result()}
+        return [results[w["key"]] for w in selected]
+
+
+def decoder_summary(materials):
+    return dict(decoders=dict(Counter(m.get("decoder", "legacy") for m in materials if m["pages"])),
+                decoderFallbacks=sum("decoderFallback" in m for m in materials))
+
+
+def prepare(vi, folder, data, limit, workers, asr=False, *, audio=False, precache=False, decoder="auto"):
+    if limit < 1 or (workers is not None and not 1 <= workers <= 4):
         raise ValueError("limit 至少 1，workers 为 1 到 4")
     items, groups = queue(vi, folder, data)
     selected, reused, failures = [], [], {}
@@ -214,6 +275,8 @@ def prepare(vi, folder, data, limit, workers, asr=False, *, audio=False):
                        and all(r["picture"] == "reviewed" and "transcript" not in r["evidence"]
                                for r in vi.rows(folder, w))), None)
         if source:
+            if precache:
+                continue  # Only a normal prepare may copy a verified note.
             try:
                 current(Path(source["path"]), items[source["id"]])
                 for w in fresh:
@@ -226,9 +289,23 @@ def prepare(vi, folder, data, limit, workers, asr=False, *, audio=False):
                 continue
             except (OSError, ValueError) as exc:
                 failures[source["key"]] = str(exc)
-        selected.append(fresh[0])
+        w = fresh[0]
+        if precache:
+            try:
+                current(Path(w["path"]), items[w["id"]])
+                if cached_pages(vi, folder / "cache" / w["key"] / "materials.json"):
+                    continue
+            except (OSError, ValueError) as exc:
+                failures[w["key"]] = str(exc)
+                continue
+        selected.append(w)
         if len(selected) == limit:
             break
+    if precache:
+        materials = prepare_materials(vi, folder, items, selected, workers, False, False, decoder) if selected else []
+        failures.update({m["key"]: m["error"] for m in materials if "error" in m})
+        return dict(state="precache", cached=sum(bool(m["pages"]) for m in materials),
+                    pages=sum(len(m["pages"]) for m in materials), errors=failures, **decoder_summary(materials))
     if reused:
         vi.report(folder, data)
     result = dict(reused=len(reused), errors=failures, count=len(selected))
@@ -237,8 +314,7 @@ def prepare(vi, folder, data, limit, workers, asr=False, *, audio=False):
     batch_id = hashlib.sha256("|".join(w["key"] for w in selected).encode()).hexdigest()[:16]
     batch = folder / "batches" / batch_id
     draft = batch / "answers.json"
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        materials = list(pool.map(lambda w: material(vi, folder, items[w["id"]], w, asr, audio=audio), selected))
+    materials = prepare_materials(vi, folder, items, selected, workers, asr, audio, decoder)
     vi.save(batch / "materials.json", materials)
     if not draft.exists():
         vi.save(draft, [dict(key=m["key"], segments=[dict(start=m["start"], end=m["end"],
@@ -246,7 +322,7 @@ def prepare(vi, folder, data, limit, workers, asr=False, *, audio=False):
     for m in materials:
         if "error" in m:
             failures[m["key"]] = m["error"]
-    return dict(**result, state="annotate", materials=str(batch / "materials.json"),
+    return dict(**result, **decoder_summary(materials), state="annotate", materials=str(batch / "materials.json"),
                 answers=str(draft), batch=batch_id)
 
 

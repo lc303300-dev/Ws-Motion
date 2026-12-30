@@ -3,6 +3,7 @@ import tempfile
 import unittest
 import wave
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from scripts import video_index as vi
@@ -176,16 +177,124 @@ class VideoIndexTest(unittest.TestCase):
                 pages=[str(self.clip)], audio=[], audioErrors=[])) as packet:
             self.cli("prepare", "甲", "--limit", 1)
             self.assertFalse(packet.call_args.kwargs["audio"])
-            packet.return_value["audio"] = [str(self.clip)]
-            with patch.object(vb, "measure", return_value=dict(wav=str(self.clip))):
+            with patch.object(vi, "extract_audio", return_value=dict(
+                    audio=[str(self.clip)], audioErrors=[])) as extract, patch.object(
+                    vb, "measure", return_value=dict(wav=str(self.clip))):
                 self.cli("prepare", "甲", "--limit", 1, "--audio")
-            self.assertTrue(packet.call_args.kwargs["audio"])
+                extract.assert_called_once()
             with patch.object(vb, "whisper", return_value={"asr": "test"}) as whisper:
                 self.cli("prepare", "甲", "--limit", 1, "--asr")
                 whisper.assert_called_once()
             batch = self.cli("prepare", "甲", "--limit", 1)
             self.assertEqual(vi.read(Path(batch["materials"]))[0]["tracks"], [])
+            packet.assert_called_once()
+
+    def test_precache_skips_active_batch_and_never_submits(self):
+        self.cli("scan", "甲", self.root)
+        progress = (self.lib / "progress.json").read_bytes()
+        with patch.object(vi, "packet", return_value=dict(
+                pages=[str(self.clip)], audio=[], audioErrors=[])) as packet:
+            first = self.cli("prepare", "甲", "--limit", 1)
+            answers = Path(first["answers"])
+            original = answers.read_bytes()
+            self.assertEqual(self.cli("precache", "甲", "--limit", 1)["cached"], 1)
+            self.assertEqual(self.cli("precache", "甲")["cached"], 0)
+            self.assertFalse((self.lib / "notes").exists())
+            self.assertEqual((self.lib / "progress.json").read_bytes(), progress)
+            self.assertEqual(answers.read_bytes(), original)
+            self.assertEqual(list((self.lib / "batches").iterdir()), [answers.parent])
+            notes = vi.read(answers)
+            notes[0]["segments"][0].update(visual="河道", tags=["水面"])
+            vi.save(answers, notes)
+            self.cli("accept", "甲", first["batch"])
+            second = self.cli("prepare", "甲")
+            self.assertEqual(vi.read(Path(second["materials"]))[0]["start"], 20)
             self.assertEqual(packet.call_count, 2)
+            self.clip.write_bytes(b"changed")
+            self.assertTrue(self.cli("precache", "甲")["errors"])
+            self.assertEqual(packet.call_count, 2)
+
+    def test_continuous_previews_preserve_cuts_and_window_boundaries(self):
+        import av
+        import numpy as np
+        with av.open(str(self.clip), "w", format="mp4") as out:
+            video = out.add_stream("mpeg4", rate=10)
+            video.width, video.height, video.pix_fmt = 96, 54, "yuv420p"
+            for n in range(215):
+                level = 230 if n == 2 or n >= 200 else 20
+                frame = av.VideoFrame.from_ndarray(np.full((54, 96, 3), level, np.uint8), format="rgb24")
+                frame.pts = n
+                out.mux(video.encode(frame))
+            out.mux(video.encode())
+        self.probe.return_value["audioTracks"] = 0
+        self.cli("scan", "甲", self.root)
+        windows = self.cli("next", "甲")
+        expected = [vi.packet(self.lib / "solo", w, .5) for w in windows]
+        self.assertEqual(expected[0]["timestamps"][:3], [0, .2, .3])
+        self.assertEqual(expected[0]["timestamps"][-1], 19.9)
+        self.assertEqual(expected[1]["timestamps"], [20, 20.5, 21, 21.4])
+        with patch.object(av, "open", wraps=av.open) as opened:
+            batch = self.cli("prepare", "甲", "--workers", 1)
+            self.assertFalse(batch["errors"])
+            self.assertEqual(opened.call_count, 1)
+            self.cli("prepare", "甲", "--workers", 2)
+            self.assertEqual(opened.call_count, 1)
+        actual = vi.read(Path(batch["materials"]))
+        self.assertEqual([m["key"] for m in actual], [w["key"] for w in windows])
+        for m, ref in zip(actual, expected, strict=True):
+            self.assertEqual([Path(p).read_bytes() for p in m["pages"]],
+                             [Path(p).read_bytes() for p in ref["pages"]])
+        # A driver failure after some frames must discard the partial window.
+        def broken(container, video):
+            yield next(container.decode(video))
+            raise OSError("decoder offline")
+        reader = vi.PreviewReader(2, gpu=True)
+        try:
+            with patch.object(vi, "nvdec_frames", side_effect=broken) as decode:
+                for w, ref in zip(windows, expected, strict=True):
+                    pkt = vi.packet(self.lib / "retry", w, .5, reader=reader)
+                    self.assertEqual(pkt["decoder"], "cpu")
+                    self.assertEqual(pkt["decoderFallback"], "decoder offline")
+                    self.assertEqual(pkt["timestamps"], ref["timestamps"])
+                decode.assert_called_once()
+        finally:
+            reader.close()
+
+    def test_auto_decoder_routes_and_reports_cached_origin(self):
+        self.probe.return_value.update(codec="hevc", size=[3840, 2160])
+        self.cli("scan", "甲", self.root)
+        def render(folder, w, step, *, reader, **kwargs):
+            return dict(pages=[str(self.clip)], audio=[], audioErrors=[],
+                        decoder="nvdec480" if reader.gpu else "cpu")
+        with patch.object(vi, "packet", side_effect=render) as packet:
+            first = self.cli("precache", "甲", "--limit", 1)
+            self.assertEqual(first["decoders"], {"nvdec480": 1})
+            remaining = self.cli("prepare", "甲", "--decoder", "cpu")
+            self.assertEqual(remaining["decoders"], {"nvdec480": 1, "cpu": 1})
+            self.assertEqual(packet.call_count, 2)
+            self.assertEqual(self.cli("prepare", "甲")["decoders"], remaining["decoders"])
+            self.assertEqual(packet.call_count, 2)
+
+    def test_nvdec_checks_presentation_order_and_tail(self):
+        import av
+        video = SimpleNamespace(width=3840, height=2160, codec_context=SimpleNamespace(extradata=b""))
+        packets = [SimpleNamespace(size=1, pts=t) for t in (0, 2, 1)]
+        packets.append(SimpleNamespace(size=0, pts=None))
+        container = SimpleNamespace(demux=lambda _: iter(packets))
+        def frame(t):
+            return SimpleNamespace(pts=t, width=854, height=480, is_corrupt=False)
+        def decode(last):
+            codec = SimpleNamespace(decode=lambda p: [frame(0)] if p.pts == 0 else
+                                    [frame(t) for t in last] if not p.size else [])
+            codec.open = lambda: codec.options.clear()
+            with patch.object(av, "CodecContext") as context:
+                context.create.return_value = codec
+                return [f.pts for f in vi.nvdec_frames(container, video)]
+        self.assertEqual(decode([1, 2]), [0, 1, 2])
+        with self.assertRaisesRegex(ValueError, "时间戳"):
+            decode([2, 1])
+        with self.assertRaisesRegex(ValueError, "尾帧"):
+            decode([1])
 
     def test_sound_scope_depends_on_edit_not_library(self):
         refs = self.root / "参考视频"
