@@ -70,7 +70,31 @@ def _render(project, root, pending, frame_range, bitrate, picture, plan, base, r
                           else report("finalizing"))
 
 
-def deliver_movie(item, project, job, folder, name, bitrate, frame_range, report, cancel, begin_publish):
+def _music_batch(variants, root, origin, pending, first, inspection, frame_range, report, cancel):
+    """Keep the verified first picture private until every requested mix passes QC."""
+    staged = []
+    for index, (title, mix) in enumerate(variants):
+        cancel()
+        if index == 0:
+            file, render, check = pending, first, inspection
+        else:
+            file = pending.parent / f".mix-{index}.mp4"
+            report("remixing")
+            render = remix(mix, root, pending, file, frame_range, cancel)
+            report("verifying")
+            check = verify(file, mix, frame_range=frame_range, expect_silent=not mix.audio.tracks,
+                           progress=lambda n, total: report("verifying", index * total + n, len(variants) * total))
+        if not check["pass"]:
+            raise ValueError(f"「{title}」质检未通过，整批未交付 · " + " · ".join(check["issues"][:3]))
+        check["storyOrigin"] = capture(mix, *origin, file, check, cancel)
+        check["bgm"] = [dict(track.model_dump(), src=mix.assets[track.assetId].src)
+                        for track in mix.audio.tracks if track.group == "BGM" and track.enabled]
+        staged.append((title, file, render, check))
+    return staged
+
+
+def deliver_movie(item, project, job, folder, name, bitrate, frame_range, report, cancel, begin_publish,
+                  *, variants=None):
     started = time.monotonic()
     kind = job["format"]
     path = next_output(folder, name, "." + kind) if name else folder / f"studio.{kind}"
@@ -84,7 +108,10 @@ def deliver_movie(item, project, job, folder, name, bitrate, frame_range, report
     picture = plan = base = None
     if reusable:
         cached, picture = history.find(key, origin, name, path, cancel)
-        if cached:
+        if cached and variants:
+            # A matching first mix says nothing about the rest of this batch.
+            picture = cached
+        elif cached:
             begin_publish()
             result = {**cached.render, "reused": True, "seconds": round(time.monotonic() - started, 3)}
             return dict(status="done", progress=1, render=result, verification=cached.inspection,
@@ -100,7 +127,7 @@ def deliver_movie(item, project, job, folder, name, bitrate, frame_range, report
             result = _render(project, item.root, pending, frame_range, bitrate, picture, plan, base, report, cancel)
             report("verifying")
             inspection = verify(pending, project, frame_range=frame_range, expect_silent=not project.audio.tracks,
-                                progress=lambda n, total: report("verifying", n, total))
+                                progress=lambda n, total: report("verifying", n, total * (len(variants) if variants else 1)))
             if inspection["pass"] or not (result.get("copiedFrames") or result.get("videoReused")):
                 break
             # A failed fast path gets one fresh encode with the same snapshot.
@@ -110,15 +137,24 @@ def deliver_movie(item, project, job, folder, name, bitrate, frame_range, report
             inspection.pop("path", None)
             return dict(status="failed", progress=1, verification=inspection,
                         error="导出未通过检查，未交付 · " + " · ".join(inspection["issues"][:3]))
+        if variants:
+            staged = _music_batch(variants, item.root, origin, pending, result, inspection, frame_range, report, cancel)
+        else:
+            inspection["storyOrigin"] = capture(project, *origin, pending, inspection, cancel)
+            staged = [(name, pending, result, inspection)]
         if key is not None and key != movie_key(project, item.root, bitrate, cancel, frame_range):
             raise ValueError("导出期间原片、字体或调色文件已变化，未交付混用不同素材的成片。")
-        inspection["storyOrigin"] = capture(project, *origin, pending, inspection, cancel)
         begin_publish()
-        if name:
-            path = next_output(folder, name, "." + kind)
-        path, warnings = publish_movie(pending, path, inspection)
-        result["output"] = str(path)
+        warnings, outputs = [], []
+        for title, file, render, check in staged:
+            target = next_output(folder, title, "." + kind) if title else path
+            output, notes = publish_movie(file, target, check)
+            render["output"] = str(output)
+            warnings.extend(notes)
+            outputs.append(render)
         if reusable and inspection["pass"] and not warnings:
-            history.remember(key, origin, name, path, result, inspection, cancel, plan)
+            history.remember(key, origin, name, Path(result["output"]), result, inspection, cancel, plan)
+        if variants:
+            result = dict(result, variants=outputs, seconds=round(time.monotonic() - started, 3))
     return dict(status="done" if inspection["pass"] else "failed", progress=1,
                 render=result, verification=inspection, warning=" · ".join(warnings) or None)

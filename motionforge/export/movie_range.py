@@ -2,7 +2,7 @@
 
 from motionforge.core.timebase import frame_count
 
-MOVIE_OPTIONS = ("firstFrame", "lastFrame", "mute", "hideText", "hiddenLayers")
+MOVIE_OPTIONS = ("firstFrame", "lastFrame", "mute", "hideText", "hiddenLayers", "bgmVariants")
 
 
 def export_canvas(project, resolution, fps=None):

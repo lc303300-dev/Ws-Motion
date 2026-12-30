@@ -546,6 +546,11 @@ function showExportJob(info) {
     const video = info.verification?.video;
     const seekNote = video?.shortGop && info.format === "mp4"
       ? `关键帧最长间隔 ${+video.maxKeyframeGapSeconds.toFixed(3)} 秒 · ` : "";
+    const mixes = info.render?.variants;
+    if (mixes?.length) {
+      showExportStatus(info.error || notice + mixes.length + " 版配乐 · " + mixes.map(m => m.output.split(/[\\/]/).pop()).join("、"), info.status === "failed");
+      return false;
+    }
     showExportStatus(info.error || sourceNote + codecNote + notice + clockNote + seekNote
       + (info.render?.aep || info.render?.output || "查看导出报告"), info.status === "failed");
     return false;

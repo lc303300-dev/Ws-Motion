@@ -210,7 +210,7 @@ def _cut_schema():
         "referenceFingerprint": "For compareVersion paging, use before.fingerprint from the first page",
         "key": "Bin key or stable selected timeline key", "file": "Local media or LUT path",
         "folder": "Bin folder", "at": "Position in seconds", "seconds": "Listen duration up to 60 s",
-        "options": "Export format, fps, resolution, bitrateMbps, engine, firstFrame/lastFrame, mute, hideText, hiddenLayers. See describe export.",
+        "options": "Export format, fps, resolution, bitrateMbps, engine, firstFrame/lastFrame, mute, hideText, hiddenLayers, bgmVariants (one MP4 picture, multiple music mixes). See describe export.",
         "job": "Export job ID or WsMedia job_key for an authorized card batch",
         "change": "Review action with review revision, fingerprint, note id and optional frame/text",
     }.items():

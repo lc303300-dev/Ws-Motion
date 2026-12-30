@@ -1,5 +1,6 @@
 """Isolated video excerpts retain the composition's frame clock and audio trims."""
 
+import json
 from pathlib import Path
 import os
 import tempfile
@@ -121,6 +122,91 @@ class MovieRangeTests(unittest.TestCase):
             changed = self.submit(9, 67, fps=29.97)
             self.assertEqual(self.packets(first), self.packets(changed))
             self.assertNotEqual(self.packets(quiet, "audio"), self.packets(changed, "audio"))
+
+    def test_music_variants_share_picture_preserve_sfx_and_do_not_edit_project(self):
+        from motionforge.studio import movie_delivery
+        with wave.open(str(self.spec.parent / "second.wav"), "wb") as f:
+            f.setparams((1, 2, 48000, 0, "NONE", ""))
+            f.writeframes(np.full(48000*5, -4096, dtype="<i2").tobytes())
+        variants = [dict(name="A"), dict(name="B", tracks=[dict(src="second.wav", mediaStart=.2,
+                        start=.75, dur=2, gainDb=-3, fadeOut=.5)]), dict(name="仅原声", tracks=[])]
+        with patch.object(movie_delivery, "render_project", wraps=movie_delivery.render_project) as render:
+            job = self.submit(bgmVariants=variants)
+            render.assert_called_once()
+        a, b, dry = job["render"]["variants"]
+        self.assertEqual(job["render"]["output"], a["output"])
+        for mix in (b, dry):
+            self.assertTrue(mix["videoReused"])
+            self.assertEqual(self.packets({"render": a}), self.packets({"render": mix}))
+            self.assertNotEqual(self.packets({"render": a}, "audio"), self.packets({"render": mix}, "audio"))
+        reports = [json.loads(Path(r["output"]).with_suffix(".verify.json").read_text(encoding="utf-8"))
+                   for r in (a, b, dry)]
+        self.assertTrue(all(r["pass"] for r in reports))
+        for report in reports:
+            self.assertEqual(report["storyOrigin"]["tracks"][0], reports[0]["storyOrigin"]["tracks"][0])
+            self.assertEqual(report["storyOrigin"]["tracks"][0]["id"], "first")
+        self.assertEqual(reports[0]["bgm"][0]["id"], "fade")
+        self.assertEqual(reports[1]["bgm"][0]["src"], "second.wav")
+        self.assertEqual(reports[1]["bgm"][0]["gainDb"], -3)
+        self.assertEqual(reports[2]["bgm"], [])
+        self.assertEqual(len(reports[2]["storyOrigin"]["tracks"]), 1)
+        self.assertEqual(self.spec.read_bytes(), self.original)
+        self.assertFalse(list(self.spec.parent.glob("spec.v-*.json")))
+        with patch.object(movie_delivery, "render_project", side_effect=AssertionError("redraw")):
+            repeat = self.submit(bgmVariants=[dict(name="A"), dict(name="C", tracks=["fade"])])
+            self.assertEqual(len(repeat["render"]["variants"]), 2)
+            self.assertTrue(all(r["videoReused"] for r in repeat["render"]["variants"]))
+            self.assertNotEqual(repeat["render"]["output"], a["output"])
+
+    def test_music_variant_selects_muted_alternate_for_excerpt_only(self):
+        alternate = self.project.audio.tracks[1].model_copy(update={
+            "id": "alternate", "enabled": False, "gainDb": -9, "mediaStart": .5})
+        self.project.audio.tracks.append(alternate)
+        atomic_json(self.spec, self.project.model_dump(mode="json", by_alias=True))
+        before = self.spec.read_bytes()
+        job = self.submit(24, 47, fps=30, bgmVariants=[
+            dict(name="A"), dict(name="B", tracks=["alternate"]), dict(name="无配乐", tracks=[])])
+        a, b, dry = job["render"]["variants"]
+        self.assertEqual(self.packets({"render": a}), self.packets({"render": b}))
+        self.assertEqual(self.packets({"render": a}), self.packets({"render": dry}))
+        self.assertFalse(dry["audio"])
+        report = json.loads(Path(b["output"]).with_suffix(".verify.json").read_text(encoding="utf-8"))
+        track, = report["storyOrigin"]["tracks"]
+        self.assertEqual(track["id"], "alternate")
+        self.assertEqual(track["mediaStart"], .75)
+        self.assertEqual(track["gainDb"], -9)
+        self.assertEqual(self.spec.read_bytes(), before)
+
+    def test_music_variants_validate_whole_batch_before_render(self):
+        submit = self.api["/api/export"]
+        for bad in (dict(name="a"), dict(name="bad/name"), dict(name="B", tracks=["first"]),
+                    dict(name="B", tracks=["fade", "fade"]), dict(name="B", tracks=["missing"]),
+                    dict(name="B", tracks=[dict(src="missing.wav")]),
+                    dict(name="B", tracks=[dict(src="guide.wav", mediaStart=6)]),
+                    dict(name="B", tracks=[dict(src="guide.wav", dur=1, fadeOut=2)])):
+            with self.subTest(bad=bad), self.assertRaises(HTTPException) as err:
+                submit(Export(format="mp4", bgmVariants=[dict(name="A"), bad]))
+            self.assertEqual(err.exception.status_code, 422)
+        for args in (dict(format="mov"), dict(format="mp4", mute=True),
+                     dict(format="mp4", firstFrame=72, lastFrame=95)):
+            with self.assertRaises(HTTPException):
+                submit(Export(**args, bgmVariants=[dict(name="A", tracks=["fade"])]))
+        self.assertIsNone(self.api["/api/export/latest"]()["job"])
+
+    def test_music_variants_failed_second_mix_does_not_publish_first(self):
+        variants = [dict(name="第一版"), dict(name="第二版", tracks=[])]
+        with patch("motionforge.studio.movie_delivery.remix", side_effect=RuntimeError("mix failed")):
+            job = self.api["/api/export"](Export(format="mp4", bgmVariants=variants))
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                state = self.api["/api/export/{job_id}"](job["jobId"])
+                if state["status"] in ("failed", "done", "cancelled"):
+                    break
+                time.sleep(.02)
+        self.assertEqual(state["status"], "failed")
+        self.assertIn("mix failed", state["error"])
+        self.assertFalse(list(self.root.rglob("*.verify.json")))
+        self.assertFalse(list(self.root.rglob("*第一版*.mp4")))
 
     def test_removed_or_changed_previous_copy_falls_back_to_rendering(self):
         from motionforge.export.remix import remix

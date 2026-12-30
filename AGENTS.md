@@ -22,4 +22,6 @@ MJ含试跑追加改稿默认用户选片，只交审阅链接，缺项简报。
 
 制片改剪生成先读核心硬约束及相关章。新片获答才开工，续作先handoff，选镜先intake。剪辑先inspect summary:true，稳定ID试算再提交。明示才导出。
 
+画面相同只换配乐的 MP4，默认在原版本用 cut export 的 bgmVariants 一次交付，不复制工程。见 knowledge/guides/interview-edit.md。
+
 3D首选内置Three.js、Cinema。先查API池、settings/apps，限开启可用项，关闭禁搜索探测调用、自授绕行。即梦限motionforge dreamina，整批超100积分或价不明停。安装更新迁移按WINDOWS-DEPLOYMENT.md查神经增强。

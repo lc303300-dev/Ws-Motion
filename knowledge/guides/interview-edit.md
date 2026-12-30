@@ -23,6 +23,27 @@ Agent 通过 `motionforge cut` 的请求或对应 MCP 工具执行以下操作�
 
 仅在用户明确要求时导出。通过 Studio Agent 可提交 `{"action":"export","revision":12,"fingerprint":"…","options":{"format":"mp4","firstFrame":595,"lastFrame":906,"mute":true}}`。HTTP 接口把 `options` 中的字段直接放入正文。视频的首末帧均按工程帧率从 0 起算，包含两端，必须成对提供。省略则交付全片。选择图层只用于取时间范围，该段保留所有可见图层。`mute:true` 只去掉本次交付的音轨。
 
+### 同画面多版配乐
+
+只换音乐时沿用原工程、原版本。先核对 BGM 与 SFX 分组、播放区间、音量和淡化。将已选的备用音乐放在 `project/assets/`，可直接引用，无需写入时间线。把下面的 `options` 交给同一个 `wsmotion_cut` 或 `python -m motionforge cut` 的 `export` 请求，带最新 revision 和 fingerprint。
+
+```json
+{
+  "format": "mp4",
+  "outputName": "成片",
+  "bgmVariants": [
+    {"name": "配乐A"},
+    {"name": "配乐B", "tracks": [{"src": "assets/music-b.wav", "gainDb": -6, "fadeOut": 1}]}
+  ]
+}
+```
+
+- 每个方案输出一个独立 MP4。省略 `tracks` 沿用当前混音，空数组只去掉 BGM。其他音轨沿用各自启用状态。已混进同一音频文件的对白和音乐无法按轨分开。
+- `tracks` 指定这一版全部配乐，可填已有 BGM 轨 ID 字符串（含已静音备选轨）或工程内音频文件对象。可选 `start`、`mediaStart`、`dur`、`fadeIn`、`fadeOut` 单位为秒，`gainDb` 单位为 dB。起点按整片时间轴计算，默认从 0 开始，时长取素材与画面剩余时长的较短者。先核实曲长与落点。
+- 同批共用画幅、帧率和选段，不与 `mute:true` 混用。通过 `exportStatus` 核对 `render.variants` 里的每个 `output`、后续各版的 `videoReused` 及对应的 `.verify.json`。报告的 `bgm` 保留配乐来源与参数。需要保留独立可编辑稿时再按要求另存版本。
+
+### 导出结果与交接
+
 任务完成后，`verification.timeline` 提供按输出帧率换算的首末帧、起点秒数和右开终点秒数。`render.reused` 为真表示沿用原文件。新文件中，`render.videoReused` 为真表示 MP4 直接复制了通过质检的画面，音轨与报告按本次请求处理。若只重绘局部，`render.copiedFrames` 记录沿用的帧数，`render.redrawn.firstFrame` 和 `lastFrame` 是按完整关键帧组向外扩展后的首末帧，含两端。可用 `python -m motionforge verify 片段.mp4 --project 工程路径 --selection 595 906 --mute` 单独复核，改过输出参数时带上相同的 `--fps`、`--resolution`。`--frames` 在 verify 中仍指定抽帧保存目录。
 
 - 视频另交无字版可带 `hideText:true`。只隐藏指定图层用 `hiddenLayers:{"main":["caption","logo"]}`，每个合成按稳定 ID 单独列出。子合成的改变适用于全部引用。两项都只在本次导出快照中生效，无法移除原片中已有的文字。离线命令对应 `render --hide-text` 和可重复的 `--hide-layer main caption`。

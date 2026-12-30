@@ -123,13 +123,16 @@ class AgentCut(unittest.TestCase):
                 for options in [dict(format="mov", firstFrame=0, lastFrame=11, mute=True, neural=False,
                                      alphaOverrides={"main": {"one": True}}),
                                 dict(format="mp4", hideText=True, hiddenLayers={"main": ["one"]}),
+                                dict(format="mp4", bgmVariants=[dict(name="A", tracks=["bg"]),
+                                                               dict(name="B", tracks=[])]),
                                 dict(format="premiere", originalsOnly=True)]:
                     result = run("export", revision=0, options=options)
                     self.assertEqual(result["fingerprint"], routes["/api/project"]()["fingerprint"])
                     self.assertEqual({k: result[k] for k in options}, options)
                 old = cut_agent.Studio(str(spec), 8765, scope="header")
                 old.state.pop("movieOptions", None)
-                for options in [dict(mute=True), dict(firstFrame=0, lastFrame=1), dict(hideText=True)]:
+                for options in [dict(mute=True), dict(firstFrame=0, lastFrame=1), dict(hideText=True),
+                                dict(bgmVariants=[dict(name="A")])]:
                     with self.assertRaisesRegex(ValueError, "新版 Studio"):
                         old.run(dict(action="export", revision=0, options={"format": "mp4", **options}))
                 for bad in [[], {}, dict(format="mp4", revision=5), dict(format="mp4", fingerprint="bad")]:

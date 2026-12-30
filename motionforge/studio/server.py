@@ -66,6 +66,7 @@ from motionforge.studio.project_trash import ProjectTrash, TrashSelection
 from motionforge.studio.media_import import import_name, place_import, probe_import
 from motionforge.studio.movie_cache import MovieHistory
 from motionforge.studio.movie_delivery import deliver_movie
+from motionforge.studio.music_variants import MusicVariant, music_variants
 from motionforge.studio.media_cache import Metadata, ProjectMedia, file_stamp, media_token
 from motionforge.studio.export_catalog import (
     ExportTrash, export_options, inspect_movie, list_exports, movie_report, preview_movie,
@@ -198,6 +199,7 @@ class Export(Revision):
     firstFrame: int | None = Field(default=None, ge=0, strict=True)
     lastFrame: int | None = Field(default=None, ge=0, strict=True)
     mute: bool = Field(default=False, strict=True)
+    bgmVariants: list[MusicVariant] | None = Field(default=None, min_length=1)
     hideText: bool = Field(default=False, strict=True)
     hiddenLayers: dict[str, list[str]] | None = None
     engine: Literal["direct", "legacy", "compat"] | None = None
@@ -883,7 +885,7 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None, 
 
     def export_job(job_id, item, kind, sources, *, project=None, engine=None, bitrate=None,
                    folder=None, name=None, originals_only=False, include_media=True, bundle_snapshot=None,
-                   copy_source=None, copy_mode=None, frame_range=None):
+                   copy_source=None, copy_mode=None, frame_range=None, variants=None):
         phases = EXPORT_PHASES["direct" if engine == "compat" else engine or "video"]
 
         def check_cancel():
@@ -993,7 +995,7 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None, 
                 stage(job_id, status="done", progress=1, render=result, verification=inspection, warning=warning)
                 return
             stage(job_id, **deliver_movie(item, project, job, folder, name, bitrate, frame_range,
-                                          report, check_cancel, begin_publish))
+                                          report, check_cancel, begin_publish, variants=variants))
         except Exception as error:
             with job_lock:
                 job = jobs[job_id]
@@ -1762,6 +1764,8 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None, 
                 or (body.fingerprint is not None and body.fingerprint != source_fingerprint)):
             raise HTTPException(409, "工程内容已变化，请刷新后再导出。")
         kind = "aep" if body.format == "ae" else body.format
+        if body.bgmVariants and (kind != "mp4" or body.mute):
+            raise HTTPException(422, "配乐方案仅适用于 MP4，不能同时勾选静音。")
         if kind not in ("mp4", "mov", "webm") and (body.firstFrame is not None or body.lastFrame is not None
                                                  or body.mute or body.hideText or body.hiddenLayers):
             raise HTTPException(422, "按帧选段、隐藏图层和静音仅适用于视频导出。")
@@ -1835,10 +1839,17 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None, 
             sources = submission_files(item.store.path, (s[2] for s in bundle_snapshot) if bundle_snapshot else [raw])
         except (OSError, ValueError) as error:
             raise HTTPException(409, f"读取工程版本或素材失败：{error}") from error
+        variants = None
+        if body.bgmVariants:
+            try:
+                variants = music_variants(document, item.root, sources, name, body.bgmVariants, frame_range)
+            except (ValueError, OSError) as error:
+                raise HTTPException(422, str(error)) from error
+            name, document = variants[0]
         return enqueue_export(project, item, kind, sources, revision, source_fingerprint, project=document,
                               engine=engine, bitrate=body.bitrateMbps, folder=folder, name=name,
                               originals_only=body.originalsOnly, include_media=body.includeMedia,
-                              bundle_snapshot=bundle_snapshot, frame_range=frame_range)
+                              bundle_snapshot=bundle_snapshot, frame_range=frame_range, variants=variants)
 
     @app.get("/api/export/latest")
     def latest_export(project: str | None = None):

@@ -163,7 +163,11 @@ def describe():
             "export": "Only on explicit request. Pass revision, fingerprint and options with format. "
                       "For mp4/mov/webm set firstFrame and lastFrame together (inclusive, zero-based project "
                       "frames) and optionally mute:true, hideText:true or hiddenLayers:{main:['id']} for the "
-                      "movie only. For premiere/jianying use originalsOnly:true for original media. "
+                      "movie only. For same-picture MP4 music options use one export, no version copy: "
+                      "bgmVariants:[{name:'A'},{name:'B',tracks:[{src:'assets/b.wav',gainDb:-6,fadeOut:1}]}]. "
+                      "Omit tracks for the current mix, [] for no BGM. Tracks are BGM track IDs or project audio "
+                      "files with optional start, mediaStart, dur, gainDb, fadeIn, fadeOut. SFX are retained. "
+                      "Read render.variants on completion. For premiere/jianying use originalsOnly:true for original media. "
                       "For jianying use includeMedia:false only when the recipient has the originals.",
             "set": "Recursive values object. Arrays replace wholesale. Use keyframe for local k changes.",
             "example": {"action": "edit", "revision": 0, "dryRun": True,
