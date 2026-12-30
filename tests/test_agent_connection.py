@@ -105,6 +105,21 @@ class AgentConnectionTests(unittest.TestCase):
                 routes[name](request, "demo", body)
             self.assertEqual(error.exception.status_code, 403)
 
+    def test_motion_and_cut_leave_tool_choice_to_the_agent(self):
+        with patch.object(review_thread, "queue_message") as submit:
+            for motion in ({"kind": "canvas"}, {"cut": {}}):
+                with self.subTest(motion=motion):
+                    item = Mock(id="ticket", motion=motion)
+                    review_thread.queue(self.chats[0], "demo", item)
+                    message = submit.call_args.args[1]
+                    self.assertIn("自主选择工具和执行方式", message)
+                    for hint in ("Three.js", "render-3d", "Cinema", "settings --path apps",
+                                 "授权 CLI", "workspace continuity"):
+                        self.assertNotIn(hint, message)
+                    self.assertIn("微信改稿仍先确认，测试不改片", message)
+                    self.assertIn("read ZGVtbw ticket", message)
+                    self.assertIn("reply", message)
+
     def test_agent_instructions_target_the_sending_studio_not_the_default_port(self):
         item = Mock(id="ticket", motion={"cut": {}, "port": "9000"})
         with patch.object(review_thread, "queue_message") as submit:
