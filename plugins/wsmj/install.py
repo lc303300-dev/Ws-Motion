@@ -69,12 +69,24 @@ def dependencies(root):
                     shutil.copyfileobj(src, dst)
 
 
+def fixed_poll_interval(root):
+    # The pinned client increases even a configured 15s delay to 20s after two polls.
+    # Apply only to the private install, after archive verification, before the smoke test.
+    path = root / "vendor/@thenavidm/midjourney-mcp-cli/dist/api/jobs.js"
+    source = path.read_bytes()
+    backoff = b"const interval = Math.min(baseInterval * Math.pow(1.5, Math.max(0, poll - 1)), 20_000);"
+    if source.count(backoff) != 1:
+        raise ValueError("WsMJ 轮询实现已变化，请核对依赖版本。")
+    path.write_bytes(source.replace(backoff, b"const interval = baseInterval;"))
+
+
 def prepare(root):
     for directory in FILES:
         shutil.copytree(SOURCE / directory, root / directory)
     for name in ("bunfig.toml", "tsconfig.json"):
         shutil.copyfile(SOURCE / name, root / name)
     dependencies(root)
+    fixed_poll_interval(root)
     powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
     checked_run([powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                  "-File", "tray/build.ps1"], root, 60)

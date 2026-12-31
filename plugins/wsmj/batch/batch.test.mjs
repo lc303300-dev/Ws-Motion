@@ -210,88 +210,29 @@ test('B blocks a missing pair, wrong order, third image, old style receipts and 
   assert.throws(()=>checkComparison({mjInput:'scene-character',shots:[]},new Map()),/comparison plan/)
 })
 
-test('one prompt is one job with four candidates, up to ten jobs per batch',async()=>{
-  assert.equal(parseSlots(),10)
-  assert.equal(parseSlots('--slots=10'),10)
-  for(const n of [1,2,10]){
-    assert.deepEqual(batchSize(n),{tasks:n,expectedCandidates:n*4})
-    const ready=Array.from({length:n},(_,i)=>i)
-    const sent=[],got=[],samples=[]
-    await schedule({ready,pending:[],pause:async()=>{},start:i=>sent.push(i),wait:i=>i,
-      sample:p=>samples.push(p.length),download:i=>got.push(i)})
-    assert.deepEqual(samples,[n])
-    assert.equal(new Set(sent).size,n)
-    assert.deepEqual(got,sent)
-  }
-})
-test('invalid sizes fail before submission, existing larger plans still collect',async()=>{
-  for(const n of [0,11,1.5,-1,NaN]) {
+test('one new job, no automatic queue sampling or additional slots',async()=>{
+  assert.equal(parseSlots(),1)
+  assert.deepEqual(batchSize(1),{tasks:1,expectedCandidates:4})
+  for(const n of [0,2,10,11,1.5,-1,NaN]){
     assert.throws(()=>batchSize(n))
     assert.throws(()=>parseSlots('--slots='+n))
   }
-  const sent=[],got=[],jobs=Array.from({length:11},(_,i)=>i)
-  await assert.rejects(schedule({ready:[...jobs],pending:[],slots:2,start:i=>sent.push(i)}),/10/)
-  await assert.rejects(schedule({ready:[1],pending:[],slots:11,start:i=>sent.push(i)}),/10/)
-  await schedule({ready:[],pending:[...jobs],wait:i=>i,download:i=>got.push(i)})
-  assert.deepEqual(sent,[])
-  assert.deepEqual(got,jobs)
-})
-test('explicit five-slot limit overlaps downloads without resubmitting',async()=>{
-  const ready=Array.from({length:10},(_,i)=>i)
-  const sent=[],got=[],samples=[]
-  await schedule({ready,pending:[],slots:5,pause:async()=>{},start:i=>sent.push(i),wait:i=>({id:i}),
-    sample:jobs=>samples.push(jobs.length),download:(i,r)=>{
-      if(!got.length)assert.ok(sent.length<10)
-      assert.equal(i,r.id)
-      got.push(i)
-    }})
-  assert.deepEqual(samples,[5,5,5,5,5,5])
-  assert.equal(new Set(sent).size,10)
-  assert.deepEqual(got,sent)
-})
-test('bounded lanes drain on completion and never share a busy stream',async()=>{
-  const busy=new Set(),got=[],expected=Array.from({length:10},(_,i)=>i)
-  let peak=0
-  await schedule({ready:[],pending:[...expected],wait:i=>i,download:async(i,r,lane)=>{
-    assert.equal(r,i)
-    assert(!busy.has(lane))
-    busy.add(lane)
-    peak=Math.max(peak,busy.size)
-    await new Promise(resolve=>setImmediate(resolve))
-    busy.delete(lane)
-    got.push(i)
-  }})
-  assert.equal(peak,2)
-  assert.equal(busy.size,0)
-  assert.deepEqual(got.sort((a,b)=>a-b),expected)
-})
-test('stop on download failure and settle active downloads before closing',async()=>{
-  const seen=[]
-  let closed=false
-  await assert.rejects(schedule({ready:[],pending:[1,2,3,4],wait:i=>i,download:async i=>{
-    seen.push(i)
-    await new Promise(resolve=>setImmediate(resolve))
-    if(i===1)throw Error('access denied')
-    closed=true
-  }}),/access denied/)
-  assert.equal(closed,true)
-  assert.deepEqual(seen,[1,2])
-})
-test('a failed transfer prevents starting more submissions on the next cycle',async()=>{
   const sent=[]
-  await assert.rejects(schedule({ready:[1,2,3,4],pending:[],slots:1,wait:i=>i,
-    start:i=>sent.push(i),sample:()=>new Promise(resolve=>setImmediate(resolve)),
-    download:async()=>{throw Error('transfer stopped')}
-  }),/transfer stopped/)
-  assert(!sent.includes(3))
+  for(const options of [{ready:[1,2]},{slots:2},{lanes:2},{pending:[2]}])
+    await assert.rejects(schedule({ready:[1],pending:[],start:i=>sent.push(i),...options}),/仅/)
+  assert.deepEqual(sent,[])
+  await schedule({ready:[1],pending:[],start:i=>sent.push(i),wait:i=>i,download:i=>sent.push('saved'+i)})
+  assert.deepEqual(sent,[1,'saved1'])
 })
-test('resume never calls start for accepted items and stops on unknown submission',async()=>{
-  const started=[]
-  await assert.rejects(schedule({pending:['a'],ready:['b','c'],start:i=>{started.push(i);throw Error('timeout')}}),/timeout/)
-  assert.deepEqual(started,['b'])
-  const got=[]
-  await schedule({pending:['a'],ready:[],wait:()=>({}),download:x=>got.push(x)})
-  assert.deepEqual(got,['a'])
+test('existing jobs collect serially and stop at first failure',async()=>{
+  const events=[]
+  await assert.rejects(schedule({ready:[],pending:[1,2,3],wait:i=>events.push('wait'+i),
+    download:async i=>{
+      await new Promise(resolve=>setImmediate(resolve))
+      events.push('save'+i)
+      if(i===2)throw Error('access denied')
+    }}),/access denied/)
+  assert.deepEqual(events,['wait1','save1','wait2','save2'])
 })
 test('quota fallback needs explicit exhaustion and rejection',()=>{
   for(const m of ['402','429','out of fast hours','job not created','timeout: out of fast hours, no job created','403: no fast hours left, no job created']){

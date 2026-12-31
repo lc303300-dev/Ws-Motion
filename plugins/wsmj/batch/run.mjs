@@ -10,9 +10,9 @@ import {loadConfig} from '../vendor/@thenavidm/midjourney-mcp-cli/dist/config.js
 
 const flags=process.argv.slice(2)
 const comparison=flags.includes('--compare-abc')
-const [path,flag,concurrency,downloads='--downloads=2',...extra]=flags.filter(f=>!['--with-images','--compare-abc'].includes(f))
+const [path,flag,concurrency,downloads='--downloads=1',...extra]=flags.filter(f=>!['--with-images','--compare-abc'].includes(f))
 if(extra.length)throw Error('Unexpected batch arguments')
-if(!/^--downloads=[12]$/.test(downloads))throw Error('Expected --downloads=1 or --downloads=2')
+if(downloads!=='--downloads=1')throw Error('仅允许 --downloads=1')
 const slots=parseSlots(concurrency)
 const plan=JSON.parse(readFileSync(path,'utf8'))
 const {project,version,shots}=plan
@@ -52,7 +52,6 @@ console.log('Existing',jobs.length-ready.length,'unresolved',unknown.length,'new
 if(!pending.length && (!submit || !ready.length))process.exit(0)
 if(submit&&ready.length)refs.verify()
 const {call,close}=await connect()
-const readers=[]
 let relax=false
 async function start(j){
   const args={...j.s.args}
@@ -106,10 +105,9 @@ async function collect({s,id,log},{image_count,size},lane){
   const out_dir=existsSync(root)?join(root,'resume-'+Date.now()):root
   mkdirSync(resolve(root,'..'),{recursive:true})
   mkdirSync(out_dir)
-  readers[lane]??=await connect({downloadOnly:true})
   log('downloading',{job_id:id,lane,indexes})
   const before=performance.now()
-  const {saved,skipped}=await readers[lane].call('download_job',{job_id:id,indexes,out_dir})
+  const {saved,skipped}=await call('download_job',{job_id:id,indexes,out_dir})
   const downloadMs=Math.round(performance.now()-before)
   const verified=saved.filter(f=>valid(f.path))
   log('download',{job_id:id,lane,downloadMs,bytes:verified.reduce((n,f)=>n+f.bytes,0),saved:verified.length+got.size,skipped:skipped.length,output:relative(process.cwd(),out_dir),size,files:verified.map(f=>relative(process.cwd(),f.path))})
@@ -119,14 +117,7 @@ function valid(file){
   const b=readFileSync(file)
   return b.length>32 && b.subarray(0,8).toString('hex')==='89504e470d0a1a0a'&&b.subarray(-8).toString('hex')==='49454e44ae426082'
 }
-async function sample(active){
-  const before=performance.now()
-  const q=await call('get_queue')
-  const record={at:new Date().toISOString(),sampleMs:Math.round(performance.now()-before),inFlight:active.length,accountRunning:q.running?.length,accountWaiting:q.waiting?.length}
-  appendFileSync(join('logs',project+'-'+version+'-queue.jsonl'),JSON.stringify(record)+'\n')
-  console.log(record)
-}
 try{
-  await schedule({ready:submit?ready:[],pending,start,wait,download:collect,sample,slots,lanes:Number(downloads.at(-1))})
+  await schedule({ready:submit?ready:[],pending,start,wait,download:collect,slots,lanes:Number(downloads.at(-1))})
 }catch(e){console.error(scrub(e.message));process.exitCode=1}
-finally{for(const reader of readers)reader?.close();close()}
+finally{close()}

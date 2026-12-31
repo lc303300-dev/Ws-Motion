@@ -19,8 +19,8 @@
 以 [示例](brief.example.json) 为起点，把实际需求写入 briefs。示例预置三路对照，默认 upload 为 false。只有获准外发的非客户图可设 true，替换为 references 中的真实文件。每个镜头提供 structure.mode、structure.anchors、promptZh、英文 prompt、scene，按需提供 character。摄影风格和参数要逐镜写入 prompt，shared 仅作说明。不要从脚本自动推定原图上不存在的结构。
 
 1. 用 `.\bun.exe batch/prepare.mjs briefs/CourtStudy-v01.json` 离线核对。普通和 Thinking 共用场景、人物、画幅及风格。生图时在本地核对并存档提示词，不在聊天中预先展示网页稿、参数或中间图。图片和审阅页就绪后一起交付。
-2. 缺少回执时，仅对已授权图片执行 `.\bun.exe batch/prepare.mjs briefs/CourtStudy-v01.json --upload`。完整核验后执行 `.\bun.exe batch/prepare.mjs briefs/CourtStudy-v01.json --archive`。拦截、登录、验证或权限拒绝时停下。解决后只复核原回执，不重传。
-3. 用户已授权示例的全部 3 组时才执行 `.\bun.exe batch/run.mjs prompts/CourtStudy/v01.json --submit=3 --slots=1 --downloads=1`。其他任务改成实际总组数。已受理的任务用 `--collect` 代替 `--submit=3`。无 ID 先核对任务库，禁止自动重提。
+2. 先将示例按用户选择整理为单组。缺少回执时，仅对已授权图片执行 `.\bun.exe batch/prepare.mjs briefs/CourtStudy-v01.json --upload`。完整核验后执行 `.\bun.exe batch/prepare.mjs briefs/CourtStudy-v01.json --archive`。拦截、登录、验证或权限拒绝时停下。解决后只复核原回执，不重传。
+3. 三组示例仅作本地对照。联网前先按用户选定方向保留一组并独立归档，提交仅支持 `--submit=1`。已受理任务仅用 `--collect`，无 ID 暂停核对，禁止自动重提。
 4. 用 `.\bun.exe batch/offline.mjs prompts/CourtStudy/v01.json` 和 `.\bun.exe batch/review.mjs prompts/CourtStudy/v01.json` 输出双语审阅页。核对原始镜头、服务端模式、首要识别点、人物与系列色彩。保留未经修改的 MJ PNG。检查用户选片后再进入 [洗图](../batch/WORKFLOW.md)。
 
 ## MCP 与结果核对

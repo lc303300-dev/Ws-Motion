@@ -11,7 +11,8 @@ const [file,...flags]=process.argv.slice(2)
 if(flags.some(f=>!['--archive','--upload','--with-images'].includes(f)))throw Error('Unknown option')
 const brief=JSON.parse(readFileSync(file,'utf8').replace(/^\uFEFF/,''))
 if(!Array.isArray(brief.shots))throw Error('Expected a shots array')
-console.log(batchSize(brief.shots.length))
+if(flags.includes('--upload'))batchSize(brief.shots.length)
+if(!brief.shots.length||brief.shots.length>10)throw Error('本地计划限 1–10 组。')
 const {pairs,files,uploads,verify}=referencePairs(brief)
 for(const r of brief.references??[]){
   delete r.ref

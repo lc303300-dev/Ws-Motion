@@ -4,7 +4,7 @@ import {allowed,environment} from '../upload/config.mjs'
 import {resolve} from 'node:path'
 
 export const scrub = value => String(value).replace(/https?:\/\/[^\s"']+/gi,'[link]').slice(0,700)
-export async function connect({downloadOnly=false}={}){
+export async function connect(){
   const entry=resolve('upload/server.mjs')
   const env={...process.env,...environment,WSMJ_BATCH_SPEED:'1'}
   const child=spawn(process.execPath,[entry],{windowsHide:true,stdio:['pipe','pipe','ignore'],env})
@@ -28,7 +28,6 @@ export async function connect({downloadOnly=false}={}){
     }finally{clearTimeout(timeout)}
   }
   async function call(name,args={}){
-    if(downloadOnly&&!['whoami','download_job'].includes(name))throw Error('Download connection cannot call '+name)
     if(!allowed.includes(name))throw Error('Tool not enabled: '+name)
     const r=await rpc('tools/call',{name,arguments:args})
     if(r.isError)throw Error(scrub(r.content[0].text))

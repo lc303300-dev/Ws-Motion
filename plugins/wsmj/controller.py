@@ -4,6 +4,12 @@ import tarfile
 
 from .install import HOME, FLAGS, configure, current
 
+PAUSED = "WsMJ 联网已暂停。保留本地计划和选片，不会自动恢复。"
+
+
+def network_paused():
+    return (HOME / ".local/network-paused").exists()
+
 
 def authorized():
     from motionforge.io import regular_file
@@ -38,6 +44,8 @@ def manage(action):
             return result("操作失败", "请退出 WsMJ 托盘并检查网络、磁盘空间和目录权限后重试。", update=True)
     if not enabled:
         return result("未启用", "首次启用将下载独立组件，需安装 Chrome。停用保留本机数据和已打开的托盘。")
+    if network_paused():
+        return result("已暂停", PAUSED, update=not current())
     if not current():
         return result("待更新", "请退出 WsMJ 托盘后更新插件，本机作品和登录资料将保留。", update=True)
     try:
@@ -48,6 +56,9 @@ def manage(action):
 
 
 def execute(operation, options):
+    if network_paused() and (operation in ("call", "run", "mcp") or
+                             (operation == "prepare" and "--upload" in options)):
+        raise ValueError(PAUSED)
     if operation == "update" and os.name == "nt" and authorized() and not options:
         configure(True, update_only=True)
         return 0

@@ -54,7 +54,7 @@ async function zeroVisible(client){
   return !!page?.evaluateInPage && await page.evaluateInPage('('+visibleZero.toString()+')()')===true
 }
 
-export function withSpeed(tool, batch=false, allowed=fastAllowed) {
+export function withSpeed(tool, batch=false, allowed=fastAllowed, beforeFallback) {
   if(tool.name==='whoami')return Object.freeze({...tool,async handler(args,ctx){
     const result=await tool.handler(args,ctx)
     if(!result.signed_in)return result
@@ -98,6 +98,7 @@ export function withSpeed(tool, batch=false, allowed=fastAllowed) {
         }
         // Batch scheduler owns explicit speed preferences and remaining shots.
         if(batch) throw Error('Out of Fast hours. No job was created.')
+        if(!zero)await beforeFallback?.(ctx.signal)
         switched=true
         return relax()
       }

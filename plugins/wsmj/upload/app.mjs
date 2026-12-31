@@ -6,6 +6,8 @@ import { diagnose } from './diagnose.mjs'
 import { trayContext } from '../tray/session.mjs'
 import { allowed } from './config.mjs'
 import {withSpeed} from './speed.mjs'
+import {checkPause,pace,singlePrompt,SUBMIT_MS} from './pacing.mjs'
+import {setTimeout as sleep} from 'node:timers/promises'
 import {lstatSync} from 'node:fs'
 
 // The MCP server can outlive a settings change. A new grant must not revive
@@ -19,11 +21,27 @@ function permission() {
 }
 const initialPermission = permission()
 
+function checkAccess(){
+  checkPause()
+  if (!initialPermission || initialPermission !== permission())
+    throw Error('WsMJ 授权未开启或已变更，请核对本机应用设置。')
+}
+
+async function beforeFallback(signal){
+  await sleep(SUBMIT_MS,undefined,{signal})
+  checkAccess()
+}
+
 function withPermission(tool) {
-  return Object.freeze({...tool, async handler(...args) {
-    if (!initialPermission || initialPermission !== permission())
-      throw Error('WsMJ 授权未开启或已变更，请核对本机应用设置。')
-    return tool.handler(...args)
+  return Object.freeze({...tool, async handler(args,ctx) {
+    checkAccess()
+    const invoke=()=>{checkAccess();return tool.handler(args,ctx)}
+    if(tool.spends){
+      singlePrompt(args)
+      return pace('operation',0,()=>pace('submit',SUBMIT_MS,invoke,ctx.signal),ctx.signal)
+    }
+    if(tool.name==='download_job')return pace('operation',0,invoke,ctx.signal)
+    return invoke()
   }})
 }
 
@@ -115,7 +133,7 @@ export function withReferences(tool, resolve = resolveHandle) {
 }
 
 const tools=[...upstream.definition.tools.map(t=>withReferences(t)), ...additions].filter(t=>allowed.includes(t.name))
-  .map(t=>withSpeed(t,process.env.WSMJ_BATCH_SPEED==='1'))
+  .map(t=>withSpeed(t,process.env.WSMJ_BATCH_SPEED==='1',undefined,beforeFallback))
   .map(withPermission)
 for(const tool of tools){
   const generation=['imagine','submit_imagine','submit_architecture'].includes(tool.name)

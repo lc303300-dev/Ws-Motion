@@ -6,6 +6,7 @@ import { MidjourneyClient } from '../vendor/@thenavidm/midjourney-mcp-cli/dist/a
 import { loadConfig } from '../vendor/@thenavidm/midjourney-mcp-cli/dist/config.js'
 import { makeContext } from '../vendor/@thenavidm/midjourney-mcp-cli/dist/tools/kit.js'
 import { readAsset } from './asset.mjs'
+import { pace, IMAGE_MS } from '../upload/pacing.mjs'
 
 const tray = fileURLToPath(new URL('../releases/WsMJ.Tray.exe', import.meta.url))
 const profileDir = fileURLToPath(new URL('../.local/chrome-profile', import.meta.url))
@@ -30,11 +31,12 @@ function ensureTray() {
 export class TrayBrowser extends CdpBrowser {
   #pending
   #blocked
-  constructor(config, ensure = ensureTray) {
+  constructor(config, ensure = ensureTray, paceImage = pace) {
     if (config.origin !== 'https://www.midjourney.com' || config.cdpUrl !== 'http://127.0.0.1:9222')
       throw Error('WsMJ 仅使用本机专用浏览器。')
     super({ origin:config.origin, cdpUrl:config.cdpUrl, profileDir, timeoutMs:config.requestTimeoutMs, autoLaunch:false })
     this.ensure = ensure
+    this.paceImage = paceImage
   }
 
   async launch() {
@@ -67,19 +69,21 @@ export class TrayBrowser extends CdpBrowser {
     const asset = new URL(url)
     if (asset.origin !== 'https://cdn.midjourney.com' || asset.username || asset.password)
       throw Error('仅支持 MJ CDN 原图。')
-    const session = await this.originSession()
     try {
-      return await readAsset(session, url, this.options.origin)
+      return await this.paceImage('image',IMAGE_MS,async()=>{
+        const session=await this.originSession()
+        return readAsset(session,url,this.options.origin)
+      })
     } catch (error) {
       // The upstream downloader catches each item error and continues its loop.
       // Don't send another request after an access or verification failure.
-      if (error.blocked) this.#blocked = error
+      this.#blocked = error
       throw error
     }
   }
 }
 
 export function trayContext() {
-  const config = { ...loadConfig(), profileDir, autoLaunch:false, refreshView:false }
+  const config = { ...loadConfig(), jobPollIntervalMs:15_000, profileDir, autoLaunch:false, refreshView:false }
   return makeContext(new MidjourneyClient(config, new TrayBrowser(config)), config)
 }

@@ -14,6 +14,23 @@ from motionforge.studio.local_apps import check_app, ensure_live, live_command
 
 
 class LocalAppsTest(unittest.TestCase):
+    def test_mj_pause_blocks_network_without_disabling_plugin(self):
+        from plugins.wsmj import controller
+        home = self.apps / "mj"
+        (home / ".local").mkdir(parents=True)
+        (home / "enabled").touch()
+        (home / ".local/network-paused").touch()
+        with patch.object(controller, "HOME", home), patch.object(controller, "current", return_value=True), \
+                patch.object(controller, "mj_status") as probe, patch.object(controller.subprocess, "run") as run:
+            if os.name == "nt":
+                self.assertEqual(controller.manage("start")["status"], "已暂停")
+            for op in ("run", "call", "mcp", "prepare"):
+                with self.assertRaisesRegex(ValueError, "已暂停"):
+                    controller.execute(op, ["--upload"])
+            self.assertTrue(controller.authorized())
+            probe.assert_not_called()
+            run.assert_not_called()
+
     def test_concurrent_settings_and_story_checks_share_one_probe_and_disable_wins(self):
         started, waiting, release = Event(), Event(), Event()
 
