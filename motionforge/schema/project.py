@@ -326,6 +326,9 @@ class SourceInk(Model):
     height: Positive
 
 
+GRADE_TYPES = ("video", "image", "precomp")
+
+
 class ClipGrade(Model):
     inputLut: Source | None = None
     inputAmount: Unit = 1
@@ -420,8 +423,8 @@ class Layer(Model):
 
     @model_validator(mode="after")
     def required_fields(self):
-        if self.grade is not None and self.type not in ("video", "image"):
-            raise ValueError("仅视频和静图片段支持独立调色")
+        if self.grade is not None and self.type not in GRADE_TYPES:
+            raise ValueError("仅视频、图片和预合成片段支持独立调色")
         if self.finishMix is not None and self.type != "video":
             raise ValueError("仅视频片段支持神经精修")
         if self.reverseTrim and (self.playbackRate >= 0 or self.type not in {"video", "precomp"}):

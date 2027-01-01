@@ -66,6 +66,7 @@ class Renderer:
         self.enhanced = {}
         self._enhanced_still = (None, None)
         self.monitor_stills = {}
+        self.ungraded_precomp = None
         self._reset_timeline()
         self.source_video_sizes = {}
         self.images = OrderedDict()
@@ -826,27 +827,30 @@ class Renderer:
             return (l * sx, top * sy, r * sx, bottom * sy), lambda canvas: draw_text(canvas, layer, layout, t)
         sub = self.project.compositions[layer.compId]
         local_time = source_time(layer, t, sub.duration, self.project.meta.fps)
+        cube = None
+        if layer.grade and layer_path == ("main", layer.id) and layer.id != self.ungraded_precomp:
+            cube = cut_color.recipe(self.project, self.root, layer, t)
 
         def draw(canvas):
             if not layer.collapse:
                 canvas.clipRect(skia.Rect.MakeWH(sub.width, sub.height), True)
             if local_time < sub.duration:
-                if layer.compId in self.blended and not layer.collapse:
+                if cube is None and layer.compId in self.blended and not layer.collapse:
                     # A precomp has its own backdrop; a stencil must not punch through its parent.
                     plate = skia.Surface(sub.width, sub.height)
                     self._composition(plate.getCanvas(), layer.compId, sub, local_time, None, layer_path)
                     canvas.drawImage(plate.makeImageSnapshot(), 0, 0, SAMPLING)
-                elif layer.compId in self.blended and not at_base_layer(canvas):
+                elif cube is not None or (layer.compId in self.blended and not at_base_layer(canvas)):
                     # Inside saveLayer the surface snapshot is the parent, not
-                    # the group's backdrop. Keep collapse in device coordinates,
-                    # then apply the outer clip, opacity and effects exactly once.
+                    # the group's backdrop. Grade just this instance in device
+                    # coordinates, then apply outer masks, opacity and effects once.
                     size = canvas.getBaseLayerSize()
                     plate = skia.Surface(size.width(), size.height())
                     plate.getCanvas().setMatrix(canvas.getTotalMatrix())
                     self._composition(plate.getCanvas(), layer.compId, sub, local_time, None, layer_path)
                     with saved(canvas):
                         canvas.resetMatrix()
-                        canvas.drawImage(plate.makeImageSnapshot(), 0, 0)
+                        canvas.drawImage(cut_color.grade_image(plate.makeImageSnapshot(), cube), 0, 0)
                 else:
                     self._composition(canvas, layer.compId, sub, local_time, None, layer_path)
 

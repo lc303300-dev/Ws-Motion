@@ -158,8 +158,10 @@ def grade_fill(fill, cube):
 
 
 def recipe(project, root, layer, t, override=None):
-    src = project.assets[layer.assetId].inputLut
-    look = effect(project, "lut", t)
+    # A precomp has no source asset. Its clip grade applies to the composite,
+    # independently of the source-media LUT lane.
+    src = None if layer.type == "precomp" else project.assets[layer.assetId].inputLut
+    look = None if layer.type == "precomp" else effect(project, "lut", t)
     if look and layer.type == "image" and not still_lane(project):
         look = None
     grade = override or layer.grade

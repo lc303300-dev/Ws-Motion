@@ -785,7 +785,7 @@ export class GPUPlayer {
       const out = layer.out ?? comp.duration;
       if (out <= t || start > endT) continue;
       if (!lookahead && layer.type !== "video" && layer.type !== "precomp") continue;
-      if (compId==="main" && (layer.type==="video" || this.lutCards.has(layer.id) ||
+      if (compId==="main" && (layer.type==="video" || layer.type==="precomp" || this.lutCards.has(layer.id) ||
           (layer.type==="image" && (this.stillLane || layer.grade) && (!layer.effects?.length || liveOverlay(layer))))) {
         const at = Math.max(t, start);
         colorTable(this, layer, at);
@@ -1324,7 +1324,8 @@ export class GPUPlayer {
     const overlay = liveOverlay(layer);
     const directBlend = blend !== "normal" && !overlay && !layer.shimmer
       && (layer.type === "image" || layer.type === "video" || layer.type === "solid");
-    const needsScratch = overlay || (blend !== "normal" && !directBlend) || (state.opacity < 0.999999 && (
+    const grade = depth === 0 && layer.type === "precomp" && colorTable(this, layer, t);
+    const needsScratch = grade || overlay || (blend !== "normal" && !directBlend) || (state.opacity < 0.999999 && (
       layer.type === "precomp" || (layer.type === "shape" && layer.fill && layer.stroke)
     ));
 
@@ -1349,7 +1350,8 @@ export class GPUPlayer {
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       if (blend !== "normal") ctx.globalCompositeOperation = blend;
       ctx.globalAlpha *= state.opacity;
-      ctx.drawImage(scratch.canvas, 0, 0);
+      const source = grade ? colorSource(this, layer, t, scratch.canvas, width, height, grade) : scratch.canvas;
+      ctx.drawImage(source, 0, 0);
     } else {
       if (filterStill) ctx.imageSmoothingQuality = "medium";
       if (directBlend) ctx.globalCompositeOperation = blend;

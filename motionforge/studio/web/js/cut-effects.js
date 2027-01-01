@@ -182,7 +182,8 @@ export function effectDesk(api,commit,pause,redraw,jump,skim) {
   const currentFx=()=>tab==="grade"||left==="media"?null:
     list().find(x=>x.id===selected && x.kind===left) || fxAt(left);
   const normal=()=>shot?.item && shot.layer.type==="video" && shot.layer.enabled!==false && !!speedPoints(shot.layer);
-  const gradable=()=>normal() || (shot?.item && shot.layer.type==="image" && shot.layer.enabled!==false);
+  const gradable=()=>normal() || (shot?.item && shot.layer.enabled!==false &&
+    (shot.layer.type==="image" || (shot.layer.type==="precomp" && p.gradePrecomps)));
   const playing=()=>$("play").textContent!=="▶";
   const resetDraft=()=>{clearTimeout(debounce);draftGrade(null,null);};
   function hide(keepLive=false) {
@@ -280,7 +281,7 @@ export function effectDesk(api,commit,pause,redraw,jump,skim) {
   function schedule() {
     const frame=Math.round(time*fps),ai=fxAt("neural"),hit=cached(frame);
     const smart=mode.value==="smart", running=playing();
-    const enabled=gradable()&&ai&&ai.enabled!==false&&ai.amount!==0;
+    const enabled=gradable()&&shot.layer.type!=="precomp"&&ai&&ai.enabled!==false&&ai.amount!==0;
     const fast=smart&&enabled&&!shot.layer.finishMix&&(ai.settings?.passes??defaults.passes)===1;
     if(!running||!fast)feed.stop();
     if(seeking){hide();return;}
@@ -383,9 +384,11 @@ export function effectDesk(api,commit,pause,redraw,jump,skim) {
   const globalControls=controls(globalPanel);
   const curveState={open:false,channel:"rgb"};
   function gradePanel() {
-    if(!gradable()) return panel.append(el("p","将播放头移到视频或图片上"));
+    if(shot?.layer.type==="precomp"&&!p.gradePrecomps)
+      return panel.append(el("p","预合成调色需重启 Studio，重启会清空撤销历史。"));
+    if(!gradable()) return panel.append(el("p","将播放头移到视频、图片或预合成片段上"));
     const l=shot.layer, path=layerPath(shot.item.i)+"/grade";
-    const asset=p.spec.assets[l.assetId].inputLut;
+    const asset=p.spec.assets?.[l.assetId]?.inputLut;
     const input=l.grade?.inputLut||asset;
     const enabled=l.grade?.enabled!==false;
     const modify=changes=>write([patch(path,{...l.grade,...changes})]);
@@ -505,7 +508,7 @@ export function effectDesk(api,commit,pause,redraw,jump,skim) {
   function globalLutOptions() {
     const {fold,actions}=globalControls;
     const graded=p.spec.compositions.main.layers.map((layer,i)=>({layer,i}))
-      .filter(({layer})=>["video","image"].includes(layer.type)&&layer.enabled!==false&&layer.grade?.inputLut);
+      .filter(({layer})=>["video","image","precomp"].includes(layer.type)&&layer.enabled!==false&&layer.grade?.inputLut);
     if(graded.length>1)fold("批量调整 · "+graded.length+" 个带输入 LUT 的镜头",()=>{
       for(const value of [true,false]){
         const ops=graded.filter(({layer})=>(layer.grade.enabled!==false)!==value)

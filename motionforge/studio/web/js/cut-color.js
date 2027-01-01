@@ -141,7 +141,7 @@ function fallback(source,w,h,data) {
 
 export function colorTable(player,layer,t) {
   const project=player.project, asset=project.spec.assets?.[layer.assetId] ?? project.assets?.[layer.assetId];
-  const fx=layer.type === "image" && !player.stillLane ? null :
+  const fx=layer.type === "precomp" || (layer.type === "image" && !player.stillLane) ? null :
     project.spec.adjustments?.find(x=>x.kind==="lut" && x.enabled!==false && x.start<=t+CUT_EPSILON && t+CUT_EPSILON<x.end && x.amount!==0);
   const grade=layer.type==="solid"?null:draft?.id===layer.id ? draft.grade : layer.grade;
   if(!fx && (grade?.enabled===false || (!asset?.inputLut && !grade))) return null;
@@ -182,8 +182,7 @@ export function cardColor(player,layer,t,fill) {
   return `rgba(${r},${g},${b},${a/255})`;
 }
 
-export function colorSource(player,layer,t,source,w,h) {
-  const table=colorTable(player,layer,t);
+export function colorSource(player,layer,t,source,w,h,table=colorTable(player,layer,t)) {
   if(!table) return source;
   gpu ??= setup() || fallback;
   return gpu(source,w,h,table);

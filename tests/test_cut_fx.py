@@ -41,6 +41,38 @@ class ColorPipeline(unittest.TestCase):
         p.adjustments[0].enabled = False
         self.assertEqual(list(ranges(p)), [])
 
+    def test_precomp_grade_is_per_instance_and_monitor_preserves_overlays(self):
+        from motionforge.renderer.skia_engine import Renderer
+        from motionforge.studio.cut_monitor import monitor
+        main = self.doc["compositions"]["main"]
+        main["layers"] = [
+            dict(id="graded", type="precomp", compId="shot", out=2, grade={"saturation": -100}),
+            {"id":"other", "type":"precomp", "compId":"shot", "in":2},
+            dict(id="title", type="solid", width=80, height=80, fill="#00ff00"),
+        ]
+        self.doc["compositions"]["shot"] = dict(width=320, height=240, duration=5, layers=[
+            dict(id="picture", type="solid", fill="#d03020")])
+        self.doc["adjustments"] = [self.ai]
+        project = Project.model_validate(self.doc)
+        layer = project.compositions["main"].layers[0]
+        with Renderer(project, self.root) as renderer:
+            def pixels(t):
+                surface, _ = renderer.render(t)
+                return surface.makeImageSnapshot().toarray(colorType=skia.kRGBA_8888_ColorType)
+            graded, original = pixels(1.96), pixels(2)
+            self.assertLessEqual(np.ptp(graded[120,160,:3]), 1)
+            self.assertGreater(np.ptp(original[120,160,:3]), 100)
+            np.testing.assert_array_equal(graded[20,20], [0,255,0,255])
+            np.testing.assert_array_equal(graded[300,400], original[300,400])
+        result = monitor(project, self.root, layer, 49, True, edge=480, live=True)
+        self.assertNotEqual(result["images"]["base"], result["images"]["raw"])
+        self.assertEqual(set(result["scopes"]), {"base"})
+        self.assertTrue(result["instruments"])
+        self.assertFalse(result["cacheable"])
+        layer.grade.enabled = False
+        off = monitor(project, self.root, layer, 49, False, edge=480)
+        self.assertEqual(off["images"]["base"], result["images"]["raw"])
+
     def test_still_lane_enhances_once_and_preserves_alpha_and_timing(self):
         from PIL import Image
         from motionforge.export.cut_fx import prepared

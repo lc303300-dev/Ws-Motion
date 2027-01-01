@@ -11,7 +11,7 @@ from fastapi.responses import StreamingResponse
 from motionforge.core import cut_color
 from motionforge.export.cut_fx import prepared
 from motionforge.renderer.skia_engine import Renderer
-from motionforge.schema.project import ClipGrade
+from motionforge.schema.project import GRADE_TYPES, ClipGrade
 
 PreviewMode = Literal["eighth", "quarter", "half", "sharp"]
 
@@ -35,7 +35,7 @@ def install(app, workspace, qualities):
     @app.post("/api/cut/table")
     def table(layer: str, revision: int, t: float, project: str | None = None, grade: ClipGrade | None = None):
         item, spec = snapshot(project, revision)
-        video = next((l for l in spec.compositions["main"].layers if l.id == layer and l.type in ("image", "video")), None)
+        video = next((l for l in spec.compositions["main"].layers if l.id == layer and l.type in GRADE_TYPES), None)
         try:
             if video is not None:
                 result = cut_color.recipe(spec, item.root, video, t, grade)
@@ -54,10 +54,10 @@ def install(app, workspace, qualities):
         item, spec = snapshot(project, revision)
         t = frame / spec.meta.fps
         video = next((l for l in spec.compositions["main"].layers
-                      if l.id == layer and l.enabled and l.type in ("image", "video")
+                      if l.id == layer and l.enabled and l.type in GRADE_TYPES
                       and l.start <= t < (l.out or spec.meta.duration)), None)
         if video is None:
-            raise HTTPException(422, "请将播放头移到视频或静图片段上")
+            raise HTTPException(422, "请将播放头移到视频、图片或预合成片段上")
         try:
             edge = preview_edge(spec.meta.renderCanvas, qualities[size])
             result = monitor(spec, item.root, video, frame, ai, edge, live)

@@ -7,6 +7,7 @@ from threading import Lock
 
 import av
 import cv2
+import skia
 
 from motionforge.core import cut_color
 from motionforge.export import cut_fx, cut_finish
@@ -69,10 +70,19 @@ def decode(project, root, layer, frame, fx, edge, live):
 
 def monitor(project, root, layer, frame, ai, edge=1280, live=False):
     t = frame / project.meta.fps
-    fx = cut_color.effect(project, "neural", t) if ai else None
+    composite = layer.type == "precomp"
+    fx = cut_color.effect(project, "neural", t) if ai and not composite else None
     with _lock:
         use_live = bool(live and fx and fx.settings.passes==1 and cut_live.available())
-        if layer.type == "image":
+        if composite:
+            # Render the whole timeline twice only when the selected instance
+            # has a grade. No source file or DLSS pass exists for a precomp.
+            plates = {"base": None}
+            if layer.grade and layer.grade.enabled:
+                plates = {"raw": None, **plates}
+            frames = {"base"}
+            has_model = fast = False
+        elif layer.type == "image":
             raw, base, enhanced = cut_fx.still_plates(project, root, layer, fx, t, edge)
             plates = {"raw":raw, "base":base}
             if enhanced is not None:
@@ -100,7 +110,13 @@ def monitor(project, root, layer, frame, ai, edge=1280, live=False):
         images, scopes = {}, {}
         with Renderer(project,root,preview=True) as renderer:
             for key,pixels in plates.items():
-                view = cut_live.compose(renderer,layer,frame,pixels,scale)
+                if composite:
+                    renderer.ungraded_precomp = layer.id if key == "raw" else None
+                    surface, _ = renderer.render(t, scale=scale)
+                    view = surface.makeImageSnapshot().toarray(colorType=skia.kBGRA_8888_ColorType,
+                                                               alphaType=skia.kOpaque_AlphaType)
+                else:
+                    view = cut_live.compose(renderer,layer,frame,pixels,scale)
                 visible = cv2.cvtColor(view,cv2.COLOR_BGRA2RGB)
                 images[key] = jpeg(visible)
                 if key in frames:
@@ -108,6 +124,7 @@ def monitor(project, root, layer, frame, ai, edge=1280, live=False):
                     h,w = visible.shape[:2]
                     output = cut_live.plate(cv2.cvtColor(visible[:h-h%2,:w-w%2],cv2.COLOR_RGB2RGBA))
                     scopes[key] = scope(output)
+        images.setdefault("raw", images["base"])
         cacheable = bool("ai" in plates and sum(1 for _ in cut_fx.ranges(project, frame, frame+1)) == 1)
         return {"frame":frame, "images":images, "model":has_model, "live":fast, "cacheable":cacheable,
                 "scopes":scopes, "instruments":instruments(output.reformat(format="p010le"))}

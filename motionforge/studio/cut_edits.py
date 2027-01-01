@@ -3,6 +3,7 @@ from copy import deepcopy
 from uuid import uuid4
 
 from motionforge.schema import Project
+from motionforge.schema.project import GRADE_TYPES
 from .cut_retime import crop_speed, mean, number, read_speed, snap, speed, timed
 from .state import apply_patch
 from . import motion_edits, story
@@ -315,7 +316,7 @@ def change(doc, e):
         a, b = row["start"], row["end"]
         kind = row["key"].split(":")[0]
         items = layers if kind == "layer" else doc["audio"]["tracks"] if kind == "audio" else doc["adjustments"]
-        if op in ("speed", "replace", "roll", "copyGrade") and row["track"] != "video":
+        if op in ("speed", "replace", "roll") and row["track"] != "video":
             raise ValueError("操作需要视频层")
         if op == "set":
             if "id" in e["values"]:
@@ -323,8 +324,8 @@ def change(doc, e):
             merge(x, e["values"])
         elif op == "copyGrade":
             source, = select(doc, e["from"])
-            if source["track"] != "video":
-                raise ValueError("调色来源必须是单个视频片段")
+            if source["item"].get("type") not in GRADE_TYPES or x.get("type") not in GRADE_TYPES:
+                raise ValueError("仅视频、图片和预合成片段可复制调色")
             x["grade"] = deepcopy(source["item"].get("grade") or {})
         elif op == "delete":
             items.pop(i)

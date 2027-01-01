@@ -365,10 +365,10 @@ class Studio:
             return {"directory": str(folder), "frames": frames, "requested": count}
         if mode not in ("grade", "auto", "exact"):
             raise ValueError("预览模式不支持")
-        layers = [r["item"]["id"] for r in select(doc, {"track": "video", "at": t})
-                  if r["item"].get("enabled", True)]
+        layers = [r["item"]["id"] for r in select(doc, {"at": t})
+                  if r["item"].get("type") in ("video", "precomp") and r["item"].get("enabled", True)]
         if not layers:
-            raise ValueError("此处没有视频，请使用 main 查看合成画面")
+            raise ValueError("此处没有视频或预合成，请使用 main 查看合成画面")
         result = self.call("cut/grade", layer=request.get("layer", layers[0]),
                            ai=mode != "grade", live=mode == "auto", **args)
         for key, uri in result["images"].items():

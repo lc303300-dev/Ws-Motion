@@ -1,5 +1,6 @@
 import { frameCount } from "./media-time.js";
 import {stripArt,releaseStrip} from "./strip.js";
+import {sourceTime} from "./gpu_player.js";
 import {drawMeter} from "./grade-meter.js";
 import {compareDivider} from "./compare-divider.js";
 import {view,choice} from "./cut-view.js";
@@ -7,6 +8,22 @@ import {view,choice} from "./cut-view.js";
 const $ = id=>document.getElementById(id);
 const names={base:"调色",ai:"增强",final:"精修"};
 const url=new URL(location.href);
+
+// The contact strip shows source media. Follow the midpoint through nested
+// timelines without rendering every composition when the panel opens.
+function shotArt(btn,project,shot) {
+  let {layer,start,end}=shot;
+  const {compositions,meta}=project.spec;
+  while(layer.type==="precomp") {
+    const sub=compositions[layer.compId];
+    const t=sourceTime(layer,(start+end)/2,sub.duration,meta.fps);
+    const visible=sub.layers.filter(l=>l.enabled!==false && (l.in??0)<=t && t<(l.out??sub.duration));
+    layer=visible.find(l=>l.type==="video"||l.type==="precomp") ?? visible.find(l=>l.type==="image");
+    if(!layer)return;
+    start=end=t;
+  }
+  stripArt(btn,project.assets[layer.assetId],layer,end-start,start);
+}
 
 export function gradeMonitor(jump,message,remember) {
   const screen=$("grade-screen"), [left,right]=screen.querySelectorAll("img");
@@ -37,8 +54,8 @@ export function gradeMonitor(jump,message,remember) {
   }
   function position(project,shots,current) {
     if(!enabled)return;
-    const videos=shots.filter(s=>s.item && ["video","image"].includes(s.layer.type));
-    const key=JSON.stringify([project.projectId,videos.map(s=>[s.layer.id,s.start,s.end,s.layer.assetId,s.layer.mediaStart,s.layer.playbackRate,s.layer.timeRemap])]);
+    const videos=shots.filter(s=>s.item && ["video","image","precomp"].includes(s.layer.type));
+    const key=JSON.stringify([project.projectId,project.mediaRevision,videos.map(s=>[s.layer.id,s.start,s.end,s.layer.assetId,s.layer.compId,s.layer.mediaStart,s.layer.playbackRate,s.layer.timeRemap])]);
     if(lastGrid!==key) {
       lastGrid=key;
       releaseStrip(grid);grid.replaceChildren();
@@ -48,7 +65,7 @@ export function gradeMonitor(jump,message,remember) {
         label.textContent=String(index+1).padStart(2,"0");
         btn.title=(s.layer.name||s.layer.id)+" · "+s.start.toFixed(2)+" s";
         btn.onclick=()=>jump(frameCount(s.start, project.spec.meta.fps)/project.spec.meta.fps);
-        stripArt(btn,project.assets[s.layer.assetId],s.layer,s.end-s.start,s.start);
+        shotArt(btn,project,s);
         btn.append(label);grid.append(btn);
       });
     }

@@ -34,6 +34,16 @@ class AgentCut(unittest.TestCase):
         self.assertEqual(apply_patch(before, patch_ops), result)
         return result
 
+    def test_copy_grade_to_precomp_preserves_nested_layers(self):
+        comps = self.original["compositions"]
+        comps["shot"] = dict(width=320, height=240, duration=4, layers=[comps["main"]["layers"].pop()])
+        comps["main"]["layers"].append({"id":"window", "type":"precomp", "compId":"shot", "in":2})
+        doc = self.edit({"op":"copyGrade", "from":"layer:one", "target":"layer:window"})
+        self.assertEqual(select(doc, "layer:window")[0]["item"]["grade"], {"exposure": .1})
+        self.assertEqual(doc["compositions"]["shot"], comps["shot"])
+        with self.assertRaises(ValueError):
+            self.edit({"op":"copyGrade", "from":"layer:window", "target":"audio:bg"})
+
     def test_speed_and_following_gap(self):
         doc = self.edit(dict(op="speed", target="layer:one", rate=2))
         self.assertEqual(select(doc, {"at": 1.5, "track": "video"}), [])
