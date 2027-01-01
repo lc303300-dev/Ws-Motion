@@ -93,21 +93,17 @@ export class Timeline {
     node.addEventListener("click", event => {
       const el = event.target.closest("button");
       if (!el) return;
-      if (cutting) {
-        if (el.classList.contains("cut-block") && (event.pointerType || event.detail)) {
+      const { group, keys, shot } = el.dataset;
+      if (cutting || shot !== undefined) {
+        if ((shot !== undefined || el.classList.contains("cut-block")) && (event.pointerType || event.detail)) {
           this.callbacks.seek(this.at(event), true);
         } else if (el.dataset.seek !== undefined) {
           // Keyboard activation has no position on the ruler.
           this.callbacks.seek(Number(el.dataset.seek), true);
         }
-        return;
-      }
-      const { group, keys, shot } = el.dataset;
-      if (shot !== undefined) {
-        const layer = this.project.compositions.main.layers[Number(shot)];
-        this.callbacks.seek(Number(el.dataset.seek), true);
         // Navigate the picture without dropping the audio clip being adjusted.
-        if (this.audioOnly) return;
+        if (cutting || this.audioOnly) return;
+        const layer = this.project.compositions.main.layers[Number(shot)];
         this.callbacks.select(layer.id, true);
         this.node.scrollTop = 0;
         this.render();
@@ -633,6 +629,9 @@ export class Timeline {
       const operations = this.clipOperations(state);
       this.render();
       if (operations.length) this.callbacks.commit(operations);
+    } else if (state.kind === "move" || state.kind === "trim") {
+      // Only a click ends without a drag range, including on narrow clip handles.
+      this.callbacks.seek(this.at(event), true);
     }
   }
 }
