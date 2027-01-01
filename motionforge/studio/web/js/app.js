@@ -1009,6 +1009,12 @@ window.addEventListener("blur", finishNudge);
 window.addEventListener("pointerdown", finishNudge, true);
 window.addEventListener("keydown", event => {
   if (!project || review.active || event.target.closest?.("input,textarea,select,dialog,[contenteditable]")) return;
+  if (event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey && event.code === "KeyM") {
+    if (event.defaultPrevented || event.isComposing || document.querySelector("dialog[open],:popover-open")) return;
+    event.preventDefault();
+    if (!event.repeat) $("export-link").click();
+    return;
+  }
   if (event.key === "Escape") {
     if (nudge) { clearTimeout(nudge.timer); nudge = null; gizmo.draw(); }
     gizmo.cancel();
