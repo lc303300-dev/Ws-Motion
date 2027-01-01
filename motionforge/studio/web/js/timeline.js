@@ -94,9 +94,11 @@ export class Timeline {
       const el = event.target.closest("button");
       if (!el) return;
       if (cutting) {
-        if (el.dataset.seek !== undefined) {
-          const point = event.detail && el.dataset.entry ? this.at(event) : Number(el.dataset.seek);
-          this.callbacks.seek(point, true);
+        if (el.classList.contains("cut-block") && (event.pointerType || event.detail)) {
+          this.callbacks.seek(this.at(event), true);
+        } else if (el.dataset.seek !== undefined) {
+          // Keyboard activation has no position on the ruler.
+          this.callbacks.seek(Number(el.dataset.seek), true);
         }
         return;
       }

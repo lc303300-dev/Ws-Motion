@@ -821,10 +821,7 @@ export function effectDesk(api,commit,pause,redraw,jump,skim) {
       }
     }
     if(cancelled)return;
-    if(d.fx) {
-      if(!d.moved && !active(d.fx,time))jump(d.fx.start);
-      choose(d.fx.kind,d.fx.id);
-    }
+    if(d.fx)choose(d.fx.kind,d.fx.id);
   }
   timeline.addEventListener("pointerup",finish);
   timeline.addEventListener("pointercancel",finish);
