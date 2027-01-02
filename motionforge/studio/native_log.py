@@ -231,6 +231,9 @@ def prepare(spec, before, after, operation, request_id=None, intent=None):
     data = event(spec, request_id, "edit", operation=operation, intent=intent, state="pending",
                  attempt=existing.get("attempt", 1)+1 if existing else 1,
                  before=fingerprint(before), after=fingerprint(after), **changes(spec, before, after))
+    if explicit and {"story", "drama"}.intersection(data["sections"]):
+        from .story_drafts import changed_drafts
+        data["storyDrafts"] = changed_drafts(before, after)
     if explicit:
         claim(spec, data)
     else:

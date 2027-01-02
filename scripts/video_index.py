@@ -10,6 +10,11 @@ from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+DEFAULT_GROUPS = 24
+DEFAULT_WINDOWS = DEFAULT_GROUPS * 5
 BASE = Path(__file__).resolve().parents[1] / "tasks" / "_video-index"
 VIDEO = set(".mp4 .mov .m4v .mxf .mkv .webm .avi .mts .m2ts .mpg .mpeg .wmv .ts .flv .3gp .r3d .braw .insv .lrf".split())
 SIDE = {".srt", ".vtt", ".xml", ".cpf"}
@@ -127,6 +132,17 @@ def scan(folder, root, refs):
     return data
 
 
+def open_team(folder, data):
+    """Keep the original assignment across restarts and changes to batch defaults."""
+    fresh = {w["key"] for w in windows(data) if not note_path(folder, w).exists()}
+    if fresh:
+        for path in sorted((folder / "batches").glob("*/team.json")):
+            groups = read(path)["groups"]
+            keys = {k for group in groups for k in group}
+            if keys and keys <= fresh:
+                return dict(batch=path.parent.name, groups=len(groups), count=len(keys))
+
+
 def intake(root, name=None, mode="visual", sound_keys=()):
     """Read directory metadata and current notes without decoding or persisting anything."""
     resolved = root.resolve(strict=True)
@@ -184,6 +200,8 @@ def intake(root, name=None, mode="visual", sound_keys=()):
         if state == "ready":
             result["state"] = "review"
     if state == "index":
+        if fresh and (team := open_team(folder, {**data, "files": known})):
+            result["activeBatch"] = team
         audio_flag = " --audio" if mode == "dialogue" else ""
         policy = {"visual": "只做画面索引，跳过音频分析与转写。",
                   "dialogue": "需要核对原片对白。分组只做画面，主 Agent 另按声音复核规则处理有声原片，不能听时保留未核实。",
@@ -191,9 +209,11 @@ def intake(root, name=None, mode="visual", sound_keys=()):
         result["handoff"] = (
             f"请在「{Path(__file__).resolve().parents[1]}」打开《docs/studio/VIDEO-INDEX.md》，直接按“索引执行规范”执行。"
             f"素材目录「{root.absolute()}」，库名「{name}」，参考片相对路径为 {json.dumps(data['references'], ensure_ascii=False)}。"
-            f"只用 scripts/video_index.py。先 scan，有重复候选时运行一次 dedupe。主 Agent 运行 prepare {name} --agents 12{audio_flag}，"
-            "按 dispatch.json 每组派一个能看图的子 Agent，只写各自答案。名额不足分轮执行。"
-            f"大批量可在等待标注时由主 Agent 运行 precache {name} --limit 60 预生成后续拼图，与其他写库命令串行。"
+            f"只用 scripts/video_index.py。先 scan，有重复候选时运行一次 dedupe。有 activeBatch 先按原批次 check，核实在途任务。"
+            f"新批次由主 Agent 运行 prepare {name} --agents {DEFAULT_GROUPS} --dispatch{audio_flag}，"
+            "优先使用已授权的 Codex CLI。只把 fallback 组按 dispatch.json 派给能看图的宿主子 Agent，"
+            "名额不足分轮，无法分派时主 Agent 补齐。held 先核对回执，不能重复投递。"
+            f"大批量可运行 precache {name} --limit {DEFAULT_WINDOWS} 预生成后续拼图，与其他写库命令串行。"
             "主 Agent 用 check 验收，"
             "只返工失败组，全部通过后由主 Agent 独自 accept，再处理下一批。子 Agent 不再分派。"
             f"不另写脚本、不装模型。仅记录原片事实，不评价、不选段。{policy}"
@@ -579,6 +599,13 @@ def packet(folder, w, step, *, audio=False, tolerate_audio_error=False, reader=N
         height = page[0][1].height + 20
         sheet = Image.new("RGB", (288 * min(4, len(page)), math.ceil(len(page)/4)*height))
         draw = ImageDraw.Draw(sheet)
+        # Unused cells must look distinct from a real fade to black.
+        for n in range(len(page), sheet.width // 288 * (sheet.height // height)):
+            x, y = n % 4 * 288, n // 4 * height
+            draw.rectangle((x, y, x+287, y+height-1), fill="#999999")
+            draw.line((x, y, x+287, y+height-1), fill="#bbbbbb", width=3)
+            draw.line((x+287, y, x, y+height-1), fill="#bbbbbb", width=3)
+            draw.text((x+144, y+height//2), "NO FRAME", anchor="mm", fill="#222222", font_size=22)
         for n, (t, image) in enumerate(page):
             x, y = n % 4 * 288, n // 4 * height
             sheet.paste(image, (x, y))
@@ -616,7 +643,6 @@ def extract_audio(out, w, tolerate_audio_error):
 
 
 def main():
-    from itertools import islice
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
     check = commands.add_parser("intake", help="剪辑开工时只读检查索引，按需生成转发文字")
@@ -625,7 +651,7 @@ def main():
     check.add_argument("--mode", choices=("visual", "dialogue", "mixed"), default="visual",
                        help="画面优先、原声主导或指定原声段")
     check.add_argument("--sound-key", action="append", default=[], help="mixed 模式需核实原声的工作段 key，可重复")
-    for action in ("scan", "status", "next", "find", "packet", "submit", "dedupe", "prepare", "precache", "split", "check", "accept", "audit", "frame"):
+    for action in ("scan", "status", "next", "find", "packet", "submit", "dedupe", "prepare", "precache", "split", "dispatch", "check", "accept", "audit", "frame"):
         sub = commands.add_parser(action)
         sub.add_argument("name", help="库名，find 使用 ALL 可跨库")
         if action == "audit":
@@ -657,21 +683,34 @@ def main():
             sub.add_argument("file", type=Path)
         if action in {"prepare", "split"}:
             sub.add_argument("--agents", type=int, choices=range(1, 25),
-                             default=12 if action == "split" else 1, help="按拼图页数分配独立标注组")
+                             default=None, help="按拼图页数分组，自动分派和 split 默认 24 组，普通 prepare 默认单人")
+        if action in {"prepare", "dispatch"}:
+            sub.add_argument("--parallel", type=int, choices=range(1, 25), default=DEFAULT_GROUPS,
+                             help="Codex CLI 同时运行的组数上限，默认 %(default)s")
         if action in {"prepare", "precache"}:
             sub.add_argument("--decoder", choices=("auto", "cpu"), default="auto",
                              help="新拼图默认混合调度，cpu 强制软件解码")
-            sub.add_argument("--limit", type=int, help="预生成未缓存拼图的段数，默认 60" if action == "precache"
+            sub.add_argument("--limit", type=int, help=f"预生成未缓存拼图的段数，默认 {DEFAULT_WINDOWS}" if action == "precache"
                              else "本批工作段总数，默认每组约 5 段")
             sub.add_argument("--workers", type=int, help="并发预处理数 1–4，默认按 CPU 自动分配")
         if action == "prepare":
+            sub.add_argument("--dispatch", action="store_true", help="用已授权的 Codex CLI 看图，只写分组草稿")
             sub.add_argument("--asr", action="store_true", help="用本库已有 Whisper 模型生成未核实候选")
-        if action in {"accept", "check", "split"}:
+        if action in {"accept", "check", "split", "dispatch"}:
             sub.add_argument("batch", help="prepare 返回的批次 ID")
     a = parser.parse_args()
     if a.action == "intake":
         return intake(a.root, a.name, a.mode, a.sound_key)
     folder = library(a.name)
+    if a.action in {"prepare", "dispatch", "accept", "split", "submit", "scan", "dedupe", "precache"}:
+        from motionforge.io import writer_lock
+        with writer_lock(folder / "index.lock", wait=False):
+            return execute(a, folder, parser)
+    return execute(a, folder, parser)
+
+
+def execute(a, folder, parser):
+    from itertools import islice
     if a.action == "scan":
         if a.name == "ALL":
             parser.error("ALL 保留给跨库检索")
@@ -694,23 +733,31 @@ def main():
                     page[i]["segment"] = {k:v for k,v in item["segment"].items() if k in keep}
         return page
     data = read(folder / "manifest.json")
-    if a.action in {"dedupe", "prepare", "precache", "split", "check", "accept"}:
-        if __package__:
-            from . import video_batches as batches
-        else:
-            import video_batches as batches
+    if a.action in {"dedupe", "prepare", "precache", "split", "dispatch", "check", "accept"}:
+        from scripts import video_batches as batches
         vi = sys.modules[__name__]
         if a.action == "dedupe":
             return batches.dedupe(vi, folder, data)
         if a.action == "precache":
-            limit = a.limit if a.limit is not None else 60
+            limit = a.limit if a.limit is not None else DEFAULT_WINDOWS
             return batches.prepare(vi, folder, data, limit, a.workers, precache=True, decoder=a.decoder)
+        if a.action == "dispatch" or (a.action == "prepare" and a.dispatch):
+            from scripts.video_dispatch import dispatch
+            if a.action == "dispatch":
+                return dispatch(vi, folder, data, a.batch, a.parallel)
+            if team := open_team(folder, data):
+                team.update(state="resume")
+                team.update(dispatch(vi, folder, data, team["batch"], a.parallel))
+                return team
         if a.action == "prepare":
-            limit = a.limit if a.limit is not None else 5 * a.agents
+            agents = a.agents or (DEFAULT_GROUPS if a.dispatch else 1)
+            limit = a.limit if a.limit is not None else 5 * agents
             result = batches.prepare(vi, folder, data, limit, a.workers, a.asr, audio=a.audio, decoder=a.decoder)
-            if result["count"] and a.agents > 1:
+            if result["count"] and (agents > 1 or a.dispatch):
                 result.pop("answers")
                 result.update(batches.split(vi, folder, result["batch"], a.agents))
+                if a.dispatch:
+                    result.update(dispatch(vi, folder, data, result["batch"], a.parallel))
             return result
         if a.action == "split":
             return batches.split(vi, folder, a.batch, a.agents)

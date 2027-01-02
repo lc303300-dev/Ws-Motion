@@ -4,7 +4,7 @@
 
 ## Tiny 材质
 
-现成库在 [Tiny.blend](../../../tasks/_cache/blender-library/Tiny/Tiny.blend)，与同目录的 `blender_assets.cats.txt` 配套。可在资产浏览器查看这个文件的「当前文件」分类，或从脚本直接追加所需材质。525 个材质分布在 23 个分类中，名字用 T01、T02、T03 区分重名。源文件 Wood 01、Terrain 03 共 49 个材质原来缺少资产标记。Grating 004、018 已用相应编号的 PNG 替换重复引用。保留材质的 `source_blend` 和 `original_material` 便于追溯。
+已部署 Tiny 材质库的机器上，文件位于 `tasks/_cache/blender-library/Tiny/Tiny.blend`，与同目录的 `blender_assets.cats.txt` 配套。可在资产浏览器查看这个文件的「当前文件」分类，或从脚本直接追加所需材质。525 个材质分布在 23 个分类中，名字用 T01、T02、T03 区分重名。源文件 Wood 01、Terrain 03 共 49 个材质原来缺少资产标记。Grating 004、018 已用相应编号的 PNG 替换重复引用。保留材质的 `source_blend` 和 `original_material` 便于追溯。
 
 以下代码在 Blender 内运行，`repo` 是仓库根目录的 pathlib.Path，`obj` 是有 UV 的目标网格对象。只把所需材质带入工程，避免加载整个包。
 
@@ -53,7 +53,7 @@ $blender = 'C:/Program Files/Steam/steamapps/common/Blender/blender.exe'
 
 后续已完成原生散布与组合实渲。见[十项插件实操](plugin-cookbook.md)和[场景与渔村资产](realistic-scenes.md)。上文静态树结论只代表首次测试。
 
-2026-12-16 已在当前用户配置启用 10 个插件。[实测、适配包和日志](../../../tasks/20261216-0044-hengmian/04-deliver/Blender工具实测/安装与实测.md) 保留了重启检查和西望同机位三档雾量实渲。需要插件时使用正常用户配置，启动参数 --factory-startup 不加载用户启用状态。
+2026-12-16 在当时的用户配置启用了 10 个插件。[插件实操](plugin-cookbook.md) 记录了用法和横沔样本位置。有该任务的电脑可查重启检查和西望同机位三档雾量实渲。需要插件时使用正常用户配置，启动参数 --factory-startup 不加载用户启用状态。
 
 - 选光优先分场景试 TrueSKY 或 Physical Atmosphere²。已有 HDRI 的镜头先试 Physical Fog 局部体积，检查逆光下主体轮廓和暗部层次。BagaPie 用于重复构件，Mix Damage 用于少量近景磕碰。Baga Rain、Particles Box、Physical Open Waters 按天气和水域选用。
 - engon 植物库与 Crowd Mixer CE 人物库分别依赖 tasks/_cache/blender-library/botaniq_full 和 CrowdMixer-CE，清理时保留。后台 engon 默认不会像界面启动时那样扫描植物库。脚本可直接用原生库追加。

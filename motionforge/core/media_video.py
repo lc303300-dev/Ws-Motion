@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import shutil
 import subprocess
 import uuid
 from collections import OrderedDict
@@ -11,7 +12,7 @@ from pathlib import Path
 import av
 import skia
 
-from motionforge.io import replace_file
+from motionforge.io import replace_file, writer_lock
 from motionforge.core.cadence import cadence_24, pts_24
 from motionforge.core.raster_cache import cpu_image
 
@@ -104,9 +105,13 @@ def _has_alpha(source: Path) -> bool:
 
 
 class VideoClip:
+    @staticmethod
+    def _open_container(path):
+        return av.open(str(path), options={"protocol_whitelist": "file"})
+
     def __init__(self, path: Path, *, random_access=False, cache_size=0, max_edge=None, interactive=False,
                  cpu_raster=False):
-        self.container = av.open(str(path), options={"protocol_whitelist": "file"})
+        self.container = self._open_container(path)
         if not self.container.streams.video:
             self.container.close()
             raise ValueError("media contains no video stream")
@@ -240,6 +245,21 @@ def needs_web_proxy(source: Path) -> bool:
         return stream.codec_context.name == "hevc" or _stream_has_alpha(stream.pix_fmt, stream.metadata)
 
 
+def native_preview(source: Path) -> bool:
+    """Skip downscaling only for small, browser-ready formats."""
+    suffix = source.suffix.lower()
+    if suffix not in {".mp4", ".m4v", ".webm"}:
+        return False
+    with av.open(str(source), options={"protocol_whitelist": "file"}) as container:
+        stream = container.streams.video[0]
+        if not 0 < max(stream.width, stream.height) <= 960:
+            return False
+        if suffix == ".webm":
+            return stream.codec_context.name in {"vp8", "vp9"}
+        return (stream.codec_context.name == "h264" and stream.pix_fmt in {"yuv420p", "yuvj420p"}
+                and not _stream_has_alpha(stream.pix_fmt, stream.metadata))
+
+
 def proxy_target(source, directory, *, alpha=False):
     """Recognize existing proxy libraries without transcoding the entire project again."""
     stat = source.stat()
@@ -256,7 +276,48 @@ def proxy_target(source, directory, *, alpha=False):
     return current
 
 
-def generate_proxy(source: Path, directory: Path):
+BACKGROUND_PROXY_BYTES = 1024**3
+PROXY_RESERVE_BYTES = 2 * 1024**3
+
+
+class ProxyBudgetExceeded(RuntimeError):
+    """Do not publish partial media or retry an oversized background job."""
+
+
+def _proxy_room(directory, background):
+    room = shutil.disk_usage(directory).free - PROXY_RESERVE_BYTES
+    if background:
+        with os.scandir(directory) as entries:
+            used = sum(e.stat(follow_symlinks=False).st_size for e in entries
+                       if e.name.endswith((".mp4", ".webm")) and e.is_file(follow_symlinks=False))
+        room = min(room, BACKGROUND_PROXY_BYTES - used)
+    return room
+
+
+def _encode_proxy(args, temporary, path, background):
+    directory = path.parent
+    limit = _proxy_room(directory, background)
+    if limit <= 0:
+        raise ProxyBudgetExceeded
+    try:
+        # FFmpeg can exit successfully at -fs. Never publish that truncated clip.
+        subprocess.run([*args, "-fs", str(limit), str(temporary)], check=True,
+                       capture_output=True, encoding="utf-8", errors="replace")
+        size = temporary.stat().st_size
+        if not 0 < size < limit:
+            raise ProxyBudgetExceeded
+        # Count in-flight files too. Other versions/processes may have finished
+        # since the initial estimate, so recheck before publishing.
+        with writer_lock(directory / "publish.lock"):
+            if _proxy_room(directory, background) < 0:
+                raise ProxyBudgetExceeded
+            replace_file(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return path
+
+
+def generate_proxy(source: Path, directory: Path, *, background=False):
     """Resize the long edge to at most 960 px and preserve the input timeline.
 
     Alpha-channel sources skip H.264 proxy generation because yuv420p drops alpha.
@@ -270,17 +331,13 @@ def generate_proxy(source: Path, directory: Path):
     temporary = directory / f"{path.stem}.{uuid.uuid4().hex}.tmp.mp4"
     scale = "scale=w='if(gte(iw,ih),min(iw,960),-2)':h='if(gte(iw,ih),-2,min(ih,960))',scale=trunc(iw/2)*2:trunc(ih/2)*2"
     args = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(source), "-map", "0:v:0", "-an",
-            "-vf", scale, "-fps_mode", "passthrough", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "1",
-            "-crf", "22", "-preset", "ultrafast", "-threads", "3", "-movflags", "+faststart", str(temporary)]
-    try:
-        subprocess.run(args, check=True, capture_output=True, encoding="utf-8", errors="replace")
-        replace_file(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
-    return path
+            "-vf", scale, "-fps_mode", "passthrough", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            "-g", "6", "-bf", "0", "-crf", "22", "-preset", "veryfast", "-threads", "3",
+            "-movflags", "+faststart"]
+    return _encode_proxy(args, temporary, path, background)
 
 
-def generate_alpha_web_proxy(source: Path, directory: Path) -> Path | None:
+def generate_alpha_web_proxy(source: Path, directory: Path, *, background=False) -> Path | None:
     """Encode an alpha-channel video as VP9 WebM (yuva420p) for browser GPU preview."""
     path = proxy_target(source, directory, alpha=True)
     if path.is_file():
@@ -306,11 +363,5 @@ def generate_alpha_web_proxy(source: Path, directory: Path) -> Path | None:
         "-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p",
         "-auto-alt-ref", "0", "-g", "1", "-crf", "24", "-b:v", "0",
         "-deadline", "realtime", "-cpu-used", "5", "-threads", "4",
-        str(temporary),
     ]
-    try:
-        subprocess.run(args, check=True, capture_output=True, encoding="utf-8", errors="replace")
-        replace_file(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
-    return path
+    return _encode_proxy(args, temporary, path, background)

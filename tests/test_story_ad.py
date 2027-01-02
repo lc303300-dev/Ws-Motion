@@ -308,6 +308,7 @@ class AdRoutes(unittest.TestCase):
         key = self.send("execution")
         receipt = review_thread.receipt(self.tasks,"demo",key)
         self.assertEqual(receipt["production"],"ad")
+        self.assertEqual(receipt["experience"]["id"], "av/use/board")
         source = self.run_agent("ad",episode=NAME,stage="materials",full=True)["episode"]
         self.assertEqual(receipt["planning"]["scriptHash"],source["scriptHash"])
         change(dict(op="storyCardPlan",scriptHash=source["scriptHash"],kinds=["shot"],

@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from threading import Lock
 
-from motionforge.core.media_video import proxy_target
+from motionforge.core.media_video import ProxyBudgetExceeded, native_preview, proxy_target
 from motionforge.core.render_plan import timeline_assets, timeline_look_files
 from motionforge.schema.project import resolve_asset
 
@@ -80,6 +80,7 @@ class ProjectMedia:
         self.assets = {}
         self.inputs = ()
         self.pending = set()
+        self.skip_background = {}
         self.failed_until = {}
         self.checked = 0
 
@@ -88,6 +89,7 @@ class ProjectMedia:
         self.web_proxies.pop(src, None)
         self.proxy_stamps.pop(src, None)
         self.failed_until.pop(src, None)
+        self.skip_background.pop(src, None)
 
     def _restore(self, asset, stamp):
         """Reuse a finished proxy on the first scrub, before any background work."""
@@ -161,6 +163,7 @@ class ProjectMedia:
                 src = asset.src
                 if (asset.type != "video" or not self.stamps.get(src) or src in self.pending
                         or src in self.proxies or src in self.web_proxies
+                        or self.skip_background.get(src) == self.stamps[src]
                         or self.failed_until.get(src, 0) > time.monotonic()):
                     continue
                 if asset.sourceKey:
@@ -204,8 +207,19 @@ class ProjectMedia:
                 else:
                     self._forget(src)
             directory = self.root / ".cache/proxy"
-            regular = build(source, directory)
-            result = regular or alpha(source, directory)
+            background = on_demand is None
+            try:
+                if background and native_preview(source):
+                    with self.lock:
+                        self.skip_background[src] = stamp
+                    return None
+                regular = build(source, directory, background=background)
+                result = regular or alpha(source, directory, background=background)
+            except ProxyBudgetExceeded:
+                if background:
+                    with self.lock:
+                        self.skip_background[src] = stamp
+                return None
             if result is None or file_stamp(source) != stamp:
                 return None
             with self.lock:

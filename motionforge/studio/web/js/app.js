@@ -9,7 +9,7 @@ import { Timeline } from "./timeline.js";
 import { motionNeural } from "./motion-neural.js";
 import { clipNeighbors, cutDesk, cutting } from "./cut.js";
 import { editedValue, inspector, transformAt, transformPatch } from "./inspector.js";
-import { RAMPlayer } from "./ram_player.js";
+import { RAMPlayer, warmRange } from "./ram_player.js";
 import { GPUPlayer, precisionReason } from "./gpu_player.js";
 import { prefetchAudio } from "./preview-audio.js";
 import { audition } from "./cut-tracks.js";
@@ -43,7 +43,7 @@ let selectedAudio = null, comparisonTime = null;
 let settle, previewTimer, seekTimer, lastPreview = 0, editing, lastSeek = 0, socket;
 let chain = Promise.resolve(), saving = 0, navigating = false;
 let cachedRanges = [];
-const precache = { timer: null, requestId: null, startFrame: 0 };
+const precache = { timer: null, requestId: null, startFrame: 0, cursor: null };
 // Only settled Skia seeks own these bitmaps. Playback and temporary patches
 // have separate lifetimes, and a patch can share the saved revision.
 const settledFrames = new Map();
@@ -135,26 +135,11 @@ function frameAt(seconds) {
   return end <= 0 ? 0 : Math.min(end - 1, Math.max(0, Math.round(seconds * project.spec.meta.fps)));
 }
 
-function hasFrame(ranges, index) {
-  return ranges.some(([start, stop]) => index >= start && index < stop);
-}
-
-function nextUncachedRange(ranges, from, end, chunkSize) {
-  let cursor = from;
-  for (const [start, stop] of ranges) {
-    if (stop <= cursor) continue;
-    if (start <= cursor) cursor = stop;
-    else break;
-  }
-  if (cursor >= end) return null;
-  const nextCached = ranges.find(([start]) => start > cursor)?.[0] ?? end;
-  return [cursor, Math.min(end, cursor + chunkSize, nextCached)];
-}
-
 function stopPrecache() {
   clearTimeout(precache.timer);
   precache.timer = null;
   precache.requestId = null;
+  precache.cursor = null;
 }
 
 function schedulePrecache(delay = 80) {
@@ -169,15 +154,12 @@ function stepPrecache() {
   if (document.hidden || isGpu() || !ready || !project || !socket || !project.previewQualities) return;
   if (ram.session || gizmo.drag || timeline.drag || precache.requestId !== null) return;
   const startFrame = frameAt(time);
-  // Only warm a short runway when paused. RAMPlayer streams the rest on demand.
-  const lookahead = Math.min(128, Math.ceil(project.spec.meta.fps * 4));
-  const end = Math.min(totalFrames(), startFrame + lookahead);
-  if (end <= 0 || startFrame >= end) return;
-  const quality = activeQuality();
-  const chunkSize = quality === "sharp" ? 8 : Math.min(32, Math.max(16, Math.round(project.spec.meta.fps / 2)));
-  const next = nextUncachedRange(cachedRanges, startFrame, end, chunkSize);
+  const quality = activeQuality(), total = totalFrames();
+  const next = warmRange(cachedRanges, startFrame, total, project.spec.meta.fps, quality, cutting,
+    precache.startFrame === startFrame ? precache.cursor ?? startFrame : startFrame);
   if (!next) return;
   precache.startFrame = startFrame;
+  precache.cursor = next[1] + (next[0] < startFrame ? total : 0);
   precache.requestId = socket.send({
     cmd: "ram_preview", precache: true, frameStart: next[0], frameEnd: next[1], quality, revision: project.revision,
   });
@@ -294,21 +276,30 @@ const connectViewport = () => new ViewportSocket({
   },
   done: message => {
     const currentQuality = activeQuality();
-    if (message.revision === project.revision && message.quality === currentQuality) {
+    // A cancelled source batch may finish after the proxy became ready.
+    const active = message.requestId === precache.requestId || ram.session?.requests.has(message.requestId);
+    if (active && message.revision === project.revision && message.quality === currentQuality) {
       cachedRanges = message.ranges;
       timeline.setCachedFrames(message.ranges);
     }
     void ram.done(message);
     if (message.requestId === precache.requestId) {
       precache.requestId = null;
-      if (message.revision === project.revision && message.quality === currentQuality
-          && hasFrame(cachedRanges, precache.startFrame)) {
+      if (message.revision === project.revision && message.quality === currentQuality) {
         schedulePrecache(20);
       }
     }
   },
   proxyReady: ({ assetId }) => {
     if (isGpu()) gpu.upgradeProxy(assetId);
+    else if (!ram.session && activeQuality() !== "sharp") {
+      // Switching from source to proxy invalidates the server's RAM ranges.
+      // Restart at the playhead, even if a source batch is still returning.
+      stopPrecache();
+      cachedRanges = [];
+      timeline.setCachedFrames([]);
+      schedulePrecache(120);
+    }
   },
   status: (message, id) => {
     if (id === undefined) {
@@ -324,6 +315,8 @@ const connectViewport = () => new ViewportSocket({
   },
 });
 
+let localSeek = 0;
+
 function seek(seconds, settled = true) {
   if (!project) return;
   stopPrecache();
@@ -334,11 +327,25 @@ function seek(seconds, settled = true) {
     gpu.seek(time, settled);
     return;
   }
-  latest = 0;
+  if (settled || pendingFull) latest = 0;
+  pendingFull = null;
   const qEdge = qualityEdge();
   const fullScale = activeQuality() !== "sharp" && qEdge !== null ? .5 : 1;
   const fullEdge = fullScale === 1 ? viewportEdge() : qEdge;
   if (showSettled(fullEdge, fullScale, settled)) return;
+  // A RAM frame has no hit boxes. Use it only during the drag and always
+  // request the precise, interactive frame on release.
+  const hit = !settled && ram.cachedFrame(project.revision, activeQuality(), frameAt(time));
+  if (hit) {
+    const id = latest = --localSeek;
+    createImageBitmap(hit.blob).then(bitmap => {
+      try {
+        if (latest === id && !isGpu() && !ram.session && project.revision === hit.meta.revision)
+          draw(bitmap, hit.meta);
+      } finally { bitmap.close(); }
+    }).catch(() => { if (latest === id && !isGpu()) renderFull(); });
+    return;
+  }
   const send = () => {
     lastSeek = performance.now();
     latest = socket.send({ cmd: "seek", t: time, scale: .5, maxEdge: qEdge ?? (cutting ? viewportEdge() : undefined), revision: project.revision });

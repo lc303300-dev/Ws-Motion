@@ -284,10 +284,37 @@ class TokenEfficiencyTests(unittest.TestCase):
         changed = sheet(self.spec, since=token, region=[0,0,.5,.5], scale=1)
         self.assertEqual(changed["tileSize"], dict(width=320, height=180))
         self.assertTrue(all(2 <= t < 4 for t in changed["times"]))
+        with patch.object(cli, "resolve_studio_target", return_value=(self.spec, "sample", self.root)):
+            result = mcp_server._call_tool("wsmotion_project_contact_sheet",
+                                           dict(project="sample", validate=True, since=token))
+            self.assertTrue(result["validation"]["valid"])
+            self.assertEqual(result["scope"], "changed")
+            self.assertTrue(Path(result["output"]).is_file())
+            self.assertEqual(result["times"], changed["times"])
         with self.assertRaises(ValueError):
             sheet(self.spec, region=[0,0,2,1])
         with self.assertRaises(ValueError):
             sheet(self.spec, times=[2], since=token)
+
+    def test_combined_validation_and_sheet(self):
+        from motionforge.studio.agent_context import save, snapshot
+        doc = read_spec(server.TASKS / "_template/project/spec.json")
+        atomic_json(self.spec, doc)
+        token = save(self.spec, snapshot(self.spec, doc))
+        args = dict(project="demo", validate=True, since=token)
+        with patch.object(cli,"resolve_studio_target",return_value=(self.spec,"demo",self.root)):
+            result = mcp_server._call_tool("wsmotion_project_contact_sheet", args)
+            self.assertTrue(result["validation"]["valid"])
+            self.assertIsNone(result["output"])
+            self.assertEqual(result["scope"],"noVisualSpecChanges")
+            with patch.object(cli,"validate_project",return_value=dict(valid=False, canvasIssues=["odd"])), \
+                    patch.object(cli,"render_contact_sheet",side_effect=AssertionError):
+                bad = mcp_server._call_tool("wsmotion_project_contact_sheet", args)
+                self.assertEqual(bad["validation"]["canvasIssues"],["odd"])
+                self.assertIsNone(bad["output"])
+        with patch.object(cli,"render_contact_sheet",side_effect=lambda *a,**kw: atomic_json(self.spec, dict(doc, changed=True))):
+            with self.assertRaisesRegex(ValueError, "工程已变化"):
+                cli.review_sheet(self.spec, validate=True)
 
     def test_mcp_cold_session_does_not_load_render_stack(self):
         code = """
@@ -390,6 +417,55 @@ print(sorted({"numpy","cv2","skia","av","motionforge.studio.server"}.intersectio
             self.assertEqual(report["fontWarnings"], validation["fontWarnings"])
             self.assertNotIn("title", report)
             self.assertEqual(mcp_server._call_tool("wsmotion_project_validate", {"details":True})["title"], "film")
+
+    def test_review_pages_preserve_notes_without_history_echo(self):
+        from motionforge.studio.cut_brief import review_page
+        rounds = [dict(id=str(i), state="received", notes=[dict(text="反馈"*200)],
+                       motion=dict(kind="audio", prompt="旧的生成提示"*200), reply="旧答复"*100) for i in range(80)]
+        sheet = dict(projectId="film", revision=4, fingerprint="fp", rounds=rounds, notes=[dict(text="本轮修改")])
+        page = review_page(sheet, {})
+        self.assertLess(len(json.dumps(page, ensure_ascii=False)), 1600)
+        self.assertEqual(page["notes"], sheet["notes"])
+        self.assertEqual(page["rounds"][0]["id"], "79")
+        self.assertEqual(page["page"]["totals"], dict(rounds=80))
+        uncertain = [dict(rounds[0], deliveryUncertain=True), *rounds[1:]]
+        self.assertEqual(review_page(dict(sheet, rounds=uncertain), {})["uncertainDeliveries"], 1)
+        self.assertEqual(review_page(sheet, {"since": page["cursor"]}), {"unchanged":True})
+        self.assertIn("notes",review_page(dict(sheet,revision=5), {"since":page["cursor"]}))
+        one = review_page(sheet, dict(key="4"))
+        self.assertEqual(one["round"]["reply"], rounds[4]["reply"])
+        self.assertEqual(one["notes"], rounds[4]["notes"])
+        self.assertEqual(review_page(sheet, dict(details=True))["rounds"], rounds)
+        with self.assertRaises(ValueError):
+            review_page(sheet, dict(key="missing"))
+
+    def test_status_wait_only_repeats_reads_and_stops(self):
+        def call(**kwargs):
+            return cut_agent.execute("film", kwargs)
+
+        with patch.object(cut_agent, "Studio") as cls, patch.object(cut_agent, "time") as clock:
+            clock.monotonic.return_value = 0
+            run = cls.return_value.run
+            for bad in (True, -1, 31, "5", 0.5):
+                with self.assertRaises(ValueError):
+                    call(action="exportStatus", job="one",waitSeconds=bad)
+            for action, mode in (("storyDraw","manifest"), ("storyDraw","queue"), ("export","")):
+                with self.assertRaises(ValueError):
+                    call(action=action,mode=mode,waitSeconds=3)
+            cls.assert_not_called()
+            run.side_effect = [dict(status=s) for s in ("queued","rendering","done")]
+            self.assertEqual(call(action="exportStatus",job="one",waitSeconds=5), dict(status="done"))
+            self.assertFalse(cls.call_args.kwargs["autostart"])
+            self.assertEqual(clock.sleep.call_count,2)
+            self.assertTrue(all(c.args[0]["action"]=="exportStatus" for c in run.call_args_list))
+            run.side_effect = [dict(handledByStudio=True,running=1), dict(handledByStudio=True,running=1,blocked=1)]
+            self.assertEqual(call(action="storyDraw",key="one",mode="status",waitSeconds=5)["blocked"],1)
+            self.assertFalse(cls.call_args.kwargs["autostart"])
+            clock.monotonic.side_effect = [0, 0, 2]
+            run.side_effect = [dict(status="rendering",progress=p) for p in (.1,.2)]
+            self.assertEqual(call(action="exportStatus",job="one",waitSeconds=2)["progress"],.2)
+
+    def test_short_error_text(self):
         from pydantic import TypeAdapter, ValidationError
         with self.assertRaises(ValidationError) as err:
             TypeAdapter(list[int]).validate_python(["x"*500]*100)

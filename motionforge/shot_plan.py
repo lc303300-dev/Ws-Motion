@@ -78,13 +78,44 @@ def review_shot(shot):
     return result
 
 
-def review_plan(path):
+def review_plan(path, *, summary=False, selected=(), since=None):
     shots = json.loads(Path(path).read_text(encoding="utf-8-sig"))
     if not isinstance(shots, list) or not shots:
         raise ValueError("镜头计划须为非空 JSON 数组")
     results = [review_shot(s) for s in shots]
     if len({s["id"].strip() for s in results}) != len(results):
         raise ValueError("镜头 id 重复")
-    return {"shots": results, "needsReview": [s["id"] for s in results if "review" in s],
-            "overridden": [s["id"] for s in results if "override" in s],
-            "notice": "仅供选型。执行前核对用户授权、服务开关和整批报价。"}
+    gates = {"needsReview": [s["id"] for s in results if "review" in s],
+             "overridden": [s["id"] for s in results if "override" in s],
+             "notice": "仅供选型。执行前核对用户授权、服务开关和整批报价。"}
+    result = {"shots": results, **gates}
+    if not (summary or selected or since is not None):
+        return result
+    from .agent_output import digest
+    # Always run every check. Goal/evidence changes and permission-dependent
+    # results must invalidate a receipt even when the suggested route is identical.
+    cursor = digest([str(Path(path).resolve()), shots, results, list(selected), gates])
+    if since == cursor:
+        return dict(gates, unchanged=True, total=len(shots), cursor=cursor)
+    return dict(summarize_plan(result, selected), cursor=cursor)
+
+
+def summarize_plan(result, selected=()):
+    """Group identical advice. Reviewing a subset never narrows the plan's warnings."""
+    groups = {}
+    details = []
+    missing = set(selected)
+    for shot in result["shots"]:
+        if shot["id"] in selected:
+            details.append(shot)
+            missing.discard(shot["id"])
+        advice = {k: shot[k] for k in ("proposed", "route", "reason", "post", "review") if shot.get(k)}
+        key = (shot["proposed"], shot["route"], shot["reason"], tuple(shot["post"]), shot.get("review"))
+        groups.setdefault(key, dict(advice, ids=[]))["ids"].append(shot["id"])
+    if missing:
+        raise ValueError(f"镜头计划中找不到 {sorted(missing)}")
+    out = {k: v for k, v in result.items() if k != "shots"}
+    out.update(total=len(result["shots"]), groups=list(groups.values()))
+    if details:
+        out["shots"] = details
+    return out

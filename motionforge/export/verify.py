@@ -16,6 +16,7 @@ from PIL import Image
 from motionforge.core.encoding import fast_start, seek_interval
 from motionforge.core.media_video import decode_video, stream_duration
 from motionforge.core.timebase import frame_count
+from motionforge.export import audio_delivery
 from motionforge.export.movie_range import window_ranges
 
 
@@ -89,15 +90,19 @@ def alpha_range(frame):
     return round(int(alpha.min()) * scale), round(int(alpha.max()) * scale)
 
 
-def _decode_audio(path, stop):
+def _decode_audio(path, stop, delivery, cancel=None):
     """Check the decoded sample clock, including containers with no stream duration."""
     try:
         with av.open(str(path)) as container:
             stream = container.streams.audio[0]
+            declared = float(stream.duration * stream.time_base) if stream.duration and stream.time_base else None
+            meter = audio_delivery.AudioMeter(declared)
             samples = 0
             start = rate = None
             tolerance = max(.002, float(stream.time_base))
             for frame in container.decode(stream):
+                if cancel:
+                    cancel()
                 if stop.is_set():
                     return None, "取消音频校验"
                 if frame.is_corrupt or not frame.sample_rate:
@@ -110,19 +115,35 @@ def _decode_audio(path, stop):
                 if frame.time is not None and abs(frame.time - start - samples / rate) > tolerance:
                     return None, "音频时间戳不连续"
                 samples += frame.samples
+                meter.feed(frame)
             if not samples:
                 return None, "音轨没有可解码的采样"
             duration = samples / rate
-            if stream.duration and stream.time_base:
-                declared = float(stream.duration * stream.time_base)
+            if declared:
                 # MP4's final AAC packet can include encoder padding outside its edit list.
                 padding = (stream.codec_context.frame_size or 0) / rate
                 if not -tolerance <= duration - declared <= padding + tolerance:
                     return None, "音轨时长与实际采样不符"
                 duration = declared
+            delivery.update(meter.finish())
             return start + duration, None
     except (av.error.FFmpegError, OSError, ValueError, IndexError) as error:
         return None, str(error)
+
+
+def refresh_audio_delivery(path, inspection, cancel):
+    """Backfill a session cache once, without changing a published sidecar or re-rendering."""
+    audio = inspection.setdefault("audio", {})
+    if (audio.get("delivery") or {}).get("version") == audio_delivery.VERSION:
+        return
+    if audio.get("codec"):
+        delivery = {}
+        _, error = _decode_audio(path, Event(), delivery, cancel)
+        if error:
+            delivery = audio_delivery.report("failed", error=error)
+    else:
+        delivery = audio_delivery.report("noTrack")
+    audio["delivery"] = delivery
 
 
 def verify(path: Path, project=None, *, still=None, motion=None, reference=None, reference_time=None, out_dir=None,
@@ -136,8 +157,9 @@ def verify(path: Path, project=None, *, still=None, motion=None, reference=None,
         with av.open(str(path)) as container:
             video, audio = _stream_info(path, container)
             if audio:
+                delivery = {}
                 audio_pool = ThreadPoolExecutor(max_workers=1)
-                audio_future = audio_pool.submit(_decode_audio, path, stop)
+                audio_future = audio_pool.submit(_decode_audio, path, stop, delivery)
             stream = container.streams.video[0]
             stream.thread_type = "AUTO"
             stream.codec_context.thread_count = min(12, os.cpu_count() or 4)
@@ -213,7 +235,10 @@ def verify(path: Path, project=None, *, still=None, motion=None, reference=None,
         if audio:
             audio_end, audio_error = audio_future.result()
             audio_ok = audio_error is None
+            if not audio_ok:
+                delivery = audio_delivery.report("failed", error=audio_error)
         else:
+            delivery = audio_delivery.report("noTrack")
             audio_end, audio_error = None, None
             audio_ok = expect_silent or not (project and any(tr.enabled and tr.start < until / fps and tr.start + tr.dur > first / fps
                                             for tr in project.audio.tracks))
@@ -300,6 +325,7 @@ def verify(path: Path, project=None, *, still=None, motion=None, reference=None,
                       "bitrateMbps": float(video.get("bit_rate", 0)) / 1e6, "fps": fps},
             "fullDecode": {"frames": count, "expected": expected, "timestampErrors": timestamp_errors,
                            "error": decode_error, "audioError": audio_error},
-            "audio": {"codec": audio.get("codec_name") if audio else None, "durationDelta": duration_error},
+            "audio": {"codec": audio.get("codec_name") if audio else None, "durationDelta": duration_error,
+                      "delivery": delivery},
             "antiJitter": checks, "motionAlive": activity, "reference": match,
             "verifySeconds": round(time.perf_counter() - started, 3)}

@@ -12,7 +12,7 @@ def disabled_assets(doc, episode):
         c["assetId"] for c in cards if not c.get("disabled") and c.get("assetId")}
 
 
-def ordered_mentions(ep, text, *, strict=False):
+def ordered_mentions(ep, text, *, strict=False, ambiguous=None):
     """An explicit @name is a script link. A character's name in the story alone is not."""
     names = {}
     for card in ep["materials"]:
@@ -32,6 +32,8 @@ def ordered_mentions(ep, text, *, strict=False):
             result.update(dict.fromkeys(names[name]))
         elif strict:
             raise ValueError(f"@{name} 有同名素材。请在资源库双击名称改名，再重新选择。")
+        elif ambiguous is not None:
+            ambiguous.update(names[name])
     return tuple(result)
 
 
@@ -92,17 +94,23 @@ def usage(doc, ep):
     for unit, keys in by_unit.items():
         for key in keys:
             uses[key].append(dict(label=unit, origin="plan"))
+    for key, row in script_uses(ep):
+        uses[key].append(row)
+    return uses
+
+
+def script_uses(ep, *, ambiguous=None):
+    """Script references remain plans, independent of choices made on the board."""
     if ep.get("ad"):
         for row in ep["ad"]["rows"]:
             label = "镜 " + row["code"] + " · " + row["title"]
             for key in row["refs"]:
-                uses[key].append(dict(label=label, origin="execution", code=row["code"]))
-            for key in mentions(ep, ep["ad"]["prompts"].get(row["code"], "")):
-                uses[key].append(dict(label=label, origin="prompts", code=row["code"]))
+                yield key, dict(label=label, origin="execution", code=row["code"])
+            for key in ordered_mentions(ep, ep["ad"]["prompts"].get(row["code"], ""), ambiguous=ambiguous):
+                yield key, dict(label=label, origin="prompts", code=row["code"])
     for stage, label in (("brief","创意脚本"), ("prompts", "即梦 AI 脚本"), ("execution", "执行脚本"), ("novel", "小说式脚本")):
-        for key in mentions(ep, content(ep, stage)):
-            uses[key].append(dict(label=label, origin=stage))
-    return uses
+        for key in ordered_mentions(ep, content(ep, stage), ambiguous=ambiguous):
+            yield key, dict(label=label, origin=stage)
 
 
 def source(card):

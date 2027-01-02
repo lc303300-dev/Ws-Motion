@@ -1,11 +1,10 @@
 """Read-only timeline audio features. Keep only timing and normalized strengths."""
 import math
-import subprocess
 
 import numpy as np
 
 from motionforge.core.motion import grid
-from motionforge.export.audio_mix import audio_args
+from motionforge.export.audio_mix import decode_window
 from motionforge.schema import Project
 from .cut_retime import number
 
@@ -14,27 +13,7 @@ HOP = RATE//100
 
 
 def decode(project, track, root, start, end):
-    # Reuse export's exact trim, timeline offset, fade and gain filters.
-    audio = project.audio.model_copy(update={"tracks": [track]})
-    inputs, filters = audio_args(audio, project.assets, root, end, ".mov")
-    if not inputs:
-        raise ValueError("所选时间段没有启用的音频")
-    # Input 0 is reserved for video in audio_args. No intermediate file.
-    command = ["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "anullsrc=d=0.01",
-               "-protocol_whitelist", "file,pipe", *inputs, *filters[:-2],
-               "-ss", str(start), "-t", str(end-start), "-ar", str(RATE), "-ac", "2",
-               "-c:a", "pcm_f32le", "-f", "f32le", "pipe:1"]
-    try:
-        result = subprocess.run(command, capture_output=True, timeout=60,
-                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise ValueError("节奏分析无法解码音频，请检查本地 FFmpeg 和素材") from exc
-    if result.returncode or not result.stdout:
-        raise ValueError("节奏分析解码失败 "+result.stderr.decode("utf-8", "replace")[-240:])
-    samples = np.frombuffer(result.stdout, dtype="<f4").reshape(-1, 2)
-    if not np.isfinite(samples).all():
-        raise ValueError("音轨含无效采样")
-    return samples
+    return decode_window(project, track, root, start, end, rate=RATE)
 
 
 def spectral_rise(samples, bins):
@@ -99,7 +78,11 @@ def detect(samples):
 def analyze(doc, root, request, *, snapshot=False):
     if root is None:
         raise ValueError("分析音轨需要工程路径")
-    project = Project.model_validate(doc)
+    if snapshot:
+        from .source_cues import for_analysis
+        project = for_analysis(doc)
+    else:
+        project = Project.model_validate(doc)
     target = request.get("target")
     track = next((t for t in project.audio.tracks if "audio:"+t.id == target), None)
     if track is None or not track.enabled:

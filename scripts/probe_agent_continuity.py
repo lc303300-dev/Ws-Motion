@@ -21,12 +21,10 @@ from motionforge.studio.review import fingerprint
 from tests.test_workbench import coast
 
 
-def fixture(tasks):
+def write_sources(spec):
+    """Generate a small local video and two silent audio files for the coast fixture."""
     import av
     import numpy as np
-    doc = coast()
-    spec = tasks / "coast/project/spec.json"
-    atomic_json(spec, doc)
     with av.open(str(spec.parent/"wave.mp4"), "w") as out:
         stream = out.add_stream("libx264", rate=24)
         stream.width, stream.height = 96, 54
@@ -40,6 +38,13 @@ def fixture(tasks):
         with wave.open(str(spec.parent/name),"wb") as sound:
             sound.setparams((1,2,24000,0,"NONE",""))
             sound.writeframes(bytes(12*2*24000))
+
+
+def fixture(tasks):
+    doc = coast()
+    spec = tasks / "coast/project/spec.json"
+    atomic_json(spec, doc)
+    write_sources(spec)
     with patch.object(server, "TASKS", tasks):
         cut_agent.execute("coast", dict(action="remember", requestId="D1", fingerprint=fingerprint(doc),
                           options=dict(kind="decision", text="采用第二处，标题与这处画面一起。声音和总长不变。",

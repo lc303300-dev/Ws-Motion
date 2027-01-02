@@ -168,7 +168,7 @@ class StudioVersions(unittest.TestCase):
         self.assertFalse((folder / "items/cut").exists())
         self.assertEqual(trash.entries(), [])
 
-    def test_recycle_legacy_interruption_is_read_only_until_explicit_restore(self):
+    def test_recycle_legacy_interruption_can_restore(self):
         folder = self.tasks / ("_deleting-" + "1"*32)
         folder.mkdir()
         self.spec.parent.parent.rename(folder / "cut")
@@ -177,11 +177,54 @@ class StudioVersions(unittest.TestCase):
         row, = trash.entries()
         self.assertTrue(row["interrupted"])
         choice = project_trash.TrashSelection(**row)
-        with self.assertRaises(HTTPException):
-            trash.purge(choice)
         self.assertFalse(self.spec.exists())
         self.assertEqual(trash.restore(choice), ["cut"])
         self.assertEqual(self.spec.read_bytes(), before)
+        self.assertFalse(folder.exists())
+
+    def test_legacy_purge_only_removes_confirmed_directories(self):
+        folder = self.tasks / ("_deleting-" + "2"*32)
+        folder.mkdir()
+        self.spec.parent.parent.rename(folder / "cut")
+        # A newer project at the original location must survive the purge.
+        self.spec.parent.mkdir(parents=True)
+        self.spec.write_bytes(b"new")
+        other = folder / "unrelated.txt"
+        other.write_bytes(b"keep")
+        listing = self.routes["/api/projects/trash", "GET"]
+        purge = self.routes["/api/projects/purge", "POST"]
+        row, = listing()["projects"]
+        choice = project_trash.TrashSelection(**row)
+        with self.assertRaises(HTTPException):
+            purge(choice.model_copy(update={"taskIds":["another"]}))
+        self.assertTrue((folder / "cut/project/spec.json").is_file())
+        self.assertEqual(purge(choice), {"purged":["cut"]})
+        self.assertFalse((folder / "cut").exists())
+        self.assertEqual(self.spec.read_bytes(), b"new")
+        self.assertEqual(other.read_bytes(), b"keep")
+        self.assertFalse(listing()["projects"])
+
+    def test_legacy_purge_failure_leaves_retryable_receipt(self):
+        folder = self.tasks / ("_deleting-" + "3"*32)
+        folder.mkdir()
+        self.spec.parent.parent.rename(folder / "cut")
+        trash = project_trash.ProjectTrash(self.tasks)
+        choice = project_trash.TrashSelection(**trash.entries()[0])
+
+        def interrupted(path, **kwargs):
+            (path / "project/spec.json").unlink(missing_ok=True)
+            raise PermissionError("locked")
+
+        with (patch.object(project_trash.shutil, "rmtree", interrupted),
+              patch.object(project_trash.time, "sleep"), patch.object(project_trash.gc, "collect"),
+              self.assertRaises(HTTPException)):
+            trash.purge(choice)
+        row, = trash.entries()
+        self.assertTrue(row["blocked"])
+        self.assertEqual(row["taskIds"], ["cut"])
+        self.assertFalse(row["interrupted"])
+        trash.purge(project_trash.TrashSelection(**row))
+        self.assertFalse(trash.entries())
         self.assertFalse(folder.exists())
 
     @unittest.skipUnless(os.name == "nt", "Windows read-only attribute")

@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from motionforge.shot_plan import review_plan, review_shot
+from motionforge.shot_plan import review_plan, review_shot, summarize_plan
 
 
 class ShotPlanTests(unittest.TestCase):
@@ -72,6 +72,44 @@ class ShotPlanTests(unittest.TestCase):
                 path.write_text(json.dumps(invalid), encoding="utf-8")
                 with self.assertRaises(ValueError):
                     review_plan(path)
+
+    def test_summary_keeps_all_review_gates_and_selected_detail(self):
+        root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory(dir=root / "tasks/_cache") as tmp:
+            path = Path(tmp) / "plan.json"
+            rows = [dict(self.shot, id=f"s{i}", proposed="dreamina") for i in range(80)]
+            rows += [self.shot, dict(self.shot, id="p03", override="用户要求手绘效果")]
+            path.write_text(json.dumps(rows), encoding="utf-8")
+            full = review_plan(path)
+            result = summarize_plan(full)
+            self.assertEqual(result["total"], 82)
+            self.assertEqual(result["needsReview"], ["p02"])
+            self.assertEqual(result["overridden"], ["p03"])
+            self.assertEqual(result["groups"][0]["post"], full["shots"][0]["post"])
+            self.assertEqual(result["groups"][1]["review"], full["shots"][-2]["review"])
+            self.assertLess(len(json.dumps(result)), len(json.dumps(full)) // 5)
+            with self.assertRaisesRegex(ValueError, "找不到"):
+                summarize_plan(full, ["bad"])
+            run = subprocess.run([sys.executable, "-X", "utf8", "-m", "motionforge", "shot-plan",
+                                  str(path), "--summary", "--shot", "p03"], cwd=root,
+                                 capture_output=True, encoding="utf-8")
+            self.assertEqual(run.returncode, 1, run.stderr)
+            selected = json.loads(run.stdout)
+            self.assertEqual(selected["needsReview"], ["p02"])
+            self.assertEqual(selected["shots"], [full["shots"][-1]])
+            again = subprocess.run([sys.executable, "-X", "utf8", "-m", "motionforge", "shot-plan",
+                                    str(path), "--since", selected["cursor"], "--shot", "p03"], cwd=root,
+                                    capture_output=True, encoding="utf-8")
+            self.assertEqual(again.returncode, 1, again.stderr)
+            repeat = json.loads(again.stdout)
+            self.assertTrue(repeat["unchanged"])
+            self.assertEqual(repeat["needsReview"], ["p02"])
+            self.assertEqual(repeat["overridden"], ["p03"])
+            self.assertNotIn("groups", repeat)
+            self.assertNotIn("unchanged", review_plan(path, since=repeat["cursor"]))
+            rows[0]["goal"] = "新目标但选型不变"
+            path.write_text(json.dumps(rows), encoding="utf-8")
+            self.assertNotIn("unchanged", review_plan(path, since=repeat["cursor"], selected=["p03"]))
 
     def test_covered_graphics_allows_motion_without_false_review(self):
         existing_clip = dict(

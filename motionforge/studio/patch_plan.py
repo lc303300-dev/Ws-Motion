@@ -5,7 +5,7 @@ from hashlib import sha256
 
 from motionforge.core.cut_color import solid_cards, still_lane
 from motionforge.core.encoding import seek_interval
-from motionforge.core.render_plan import blended_comps, static_layer_count
+from motionforge.core.render_plan import blended_comps, static_layer_count, transition_ranges
 from motionforge.core.timebase import frame_count
 
 
@@ -83,6 +83,15 @@ def picture_plan(project, picture):
             stamp.update(children[key])
         return stamp.digest()
 
-    layers = tuple((frame_count(layer.start, fps), frame_count(layer.out or main.duration, fps), signature(layer))
-                   for layer in main.layers if layer.enabled)
+    extended = transition_ranges(project)
+    # A hard cut may truncate a neighbouring layer's exposure by up to one frame.
+    margin = int(any(l.enabled and l.shutter and l.shutter.active for l in main.layers))
+
+    def span(layer):
+        start = frame_count(layer.start, fps)
+        end = frame_count(layer.out or main.duration, fps)
+        a, b = extended.get(layer.id, (start, end))
+        return max(0, min(a, start) - margin), min(frames, max(b, end) + margin), signature(layer)
+
+    layers = tuple(span(layer) for layer in main.layers if layer.enabled)
     return PicturePlan(fixed, layers, frames, group)

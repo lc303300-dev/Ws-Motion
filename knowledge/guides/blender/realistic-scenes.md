@@ -21,7 +21,7 @@
 ```
 
 - 源库只读。缩略图在 `D:/C4D_Ku/Blender/古代渔村/_Previews`，先看 Props_Common_View_01、All_Boats、All_Buildings 等 JPG。**禁止使用这套库的人物**，跳过 MAN、WOMAN 的 POSED、RIG 文件和人群预览。此限制专指渔村包。
-- 精确路径为 `D:/C4D_Ku/Blender/古代渔村/WaterVillage_ASSET_LIBRARY/WaterVillage_ASSET_LIBRARY/BMS_WaterVillagre_Steet_Props_2K .blend.blend`。保留拼写、空格和双扩展名。2026-12-16 用 Blender 仅读库名表，167 个集合、726 个对象、717 个网格、127 个材质。详见 [本机名称清单](../../../tasks/20261216-0044-hengmian/02-work/blender/rebuild01/scatter/inspect/古代渔村.json)。下方竹篮集合已独立追加过，返回 9 个竹篮对象。未逐一试渲。追加后临时文件有一个库记录，正式使用前检查仍在使用的链接，局部化后保存并重开验证。
+- 精确路径为 `D:/C4D_Ku/Blender/古代渔村/WaterVillage_ASSET_LIBRARY/WaterVillage_ASSET_LIBRARY/BMS_WaterVillagre_Steet_Props_2K .blend.blend`。保留拼写、空格和双扩展名。2026-12-16 用 Blender 仅读库名表，167 个集合、726 个对象、717 个网格、127 个材质。有[横沔样本](plugin-cookbook.md)时可在其脚本根目录查 `scatter/inspect/古代渔村.json`。下方竹篮集合已独立追加过，返回 9 个竹篮对象。未逐一试渲。追加后临时文件有一个库记录，正式使用前检查仍在使用的链接，局部化后保存并重开验证。
 - 古代或老旧中国场景可以复用小摆件。按生活动作摆放，例如系船处有绳、桨、网和晾晒点，摊主伸手能拿到秤盘与碗，担货能穿过巷道。房屋可拆改，先按地区改檐口、墙体、门窗比例与基础，再统一色彩。检查现代字样、服饰、招牌和时代错置。文保复原时避开已有考据的结构。
 
 | 目标 | 可按原名追加的集合 |

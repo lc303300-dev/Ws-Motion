@@ -339,6 +339,26 @@ document.body.textContent=JSON.stringify({diff, local: inverseVector(box.parentM
         self.assertEqual(result["single"][1], {"t": 1, "v": 12})
         self.assertEqual(result["original"], 2)
 
+    def test_motion_warmup_and_scrub_cache(self):
+        result = self.run_page("""<!doctype html><body>waiting<script type="module">
+import {warmRange, RAMPlayer} from "./ram_player.js";
+const next = (ranges, at, total=360, cut=false, cursor=at) =>
+  warmRange(ranges, at, total, 24, "half", cut, cursor);
+const ram = new RAMPlayer(()=>{},()=>{},()=>{});
+ram.setProject({projectId:"first", revision:2});
+ram.accept({revision:2,frameIndex:5}, new Blob(["a"]), "half");
+const hit = ram.cachedFrame(2,"half",5)?.size;
+const miss = !ram.cachedFrame(2,"quarter",5) && !ram.cachedFrame(1,"half",5);
+ram.setProject({projectId:"second", revision:2});
+document.body.textContent = JSON.stringify([
+  next([[0,96]],0), next([[0,96]],0,360,true), next([[0,96]],0,1500),
+  next([[200,360]],200), next([[200,220],[225,360]],200),
+  next([],200,360,false,560), next([[0,360]],0),
+  hit,miss,!ram.cachedFrame(2,"half",5)
+]);
+</script>""")
+        self.assertEqual(result, [[96,112], None, None, [0,16], [220,225], None, None, 1, True, True])
+
     def test_viewport_only_sends_latest_waiting_seek(self):
         self.assertEqual(self.run_page("""<!doctype html><body>waiting<script type="module">
 import { ViewportSocket } from "./ws.js";

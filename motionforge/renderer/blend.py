@@ -107,13 +107,25 @@ def screen_plate(dst_arr, pixels, opacity):
 
 
 def _composite(dst_arr, src_arr, mode):
+    # A masked highlight can cover just a few pixels of a large scratch
+    # surface. Bound the actual premultiplied ink after masks and filters,
+    # so blur tails are included and transparent pixels remain untouched.
+    alpha = None
+    if mode != "screen" and src_arr.shape[0] * src_arr.shape[1] >= 65536:
+        alpha = cv2.extractChannel(src_arr, 3)
+        x, y, w, h = cv2.boundingRect(alpha)
+        if not w or not h:
+            return
+        dst_arr = dst_arr[y:y+h, x:x+w]
+        src_arr = src_arr[y:y+h, x:x+w]
+        alpha = alpha[y:y+h, x:x+w]
     if mode == "screen":
         # Overflow-free premultiplied Screen: dst + (src - dst*src/255)
         prod = cv2.multiply(dst_arr, src_arr, scale=1.0 / 255.0)
         cv2.subtract(src_arr, prod, dst=prod)
         cv2.add(dst_arr, prod, dst=dst_arr)
     else:
-        src_a = cv2.cvtColor(src_arr[:, :, 3], cv2.COLOR_GRAY2BGRA)
+        src_a = cv2.cvtColor(alpha if alpha is not None else src_arr[:, :, 3], cv2.COLOR_GRAY2BGRA)
         prod = cv2.multiply(dst_arr, src_a, scale=1.0 / 255.0)
         inv_dst = cv2.subtract(dst_arr, prod)
         if mode in ("add", "linear-dodge"):

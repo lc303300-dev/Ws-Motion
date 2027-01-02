@@ -186,7 +186,7 @@ def build(library,work):
     scene.frame_set(1)
     scene.render.filepath = "//frames/"
     bpy.ops.file.pack_all()
-    bpy.ops.wm.save_as_mainfile(filepath=str(work/"actors.blend"),relative_remap=True)
+    bpy.ops.wm.save_as_mainfile(filepath=str(work/"actors.blend"),relative_remap=True,compress=True)
     result = audit(scene)
     result["motion"] = plan["motionReport"]
     result["tracks"] = tracks

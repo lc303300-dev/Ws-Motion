@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="534" viewBox="0 0 1120 534" role="img" aria-labelledby="title desc">
+  <title id="title">居中裁切后，人和门还在吗？</title>
+  <desc id="desc">左图在十六比九的画面中央标出九比十六的裁切框，只剩墙和投影。右图把裁切框分别移到人物和门，让视线把两镜接起来。分开后仍无法证明两者的实际距离。</desc>
+  <defs>
+    <g id="person">
+      <ellipse cx="2" cy="75" rx="34" ry="5" fill="#2c443e" opacity=".22"/>
+      <path d="M-11 12 L-3 12 L-4 71 L-12 74 Z M1 12 L9 12 L16 72 L8 72 Z" fill="#28403d"/>
+      <path d="M-8 -36 Q-24 -29 -21 10 L-26 36 Q-1 42 20 34 L12 -16 Q10 -34 -1 -36 Z" fill="#a34a2d"/>
+      <path d="M-13 -25 L-8 1 L1 17" stroke="#dc8754" stroke-width="6" fill="none" stroke-linecap="round"/>
+      <path d="M-5 -40 L-4 -33 L5 -33 L6 -40 Q13 -40 13 -48 L17 -50 L12 -56 Q10 -68 -1 -66 L-12 -56 Z" fill="#ce8058"/>
+      <path d="M-12 -39 Q-25 -56 -12 -65 Q3 -76 12 -59 L4 -56 L-1 -44 Z" fill="#283e39"/>
+    </g>
+    <g id="door">
+      <rect width="78" height="181" fill="#374f49"/>
+      <path d="M6 181 V7 H72 V181" fill="#79a092"/>
+      <path d="M6 181 L40 140 L72 142 V181" fill="#c4d7c0"/>
+      <path d="M6 7 L49 23 V181 H6 Z" fill="#436a60"/>
+      <circle cx="42" cy="105" r="3" fill="#ffe7af"/>
+    </g>
+  </defs>
+  <rect width="1120" height="534" fill="#f7f5ee"/>
+  <g font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" fill="#213e39">
+    <text x="42" y="53" font-size="28" font-weight="bold">居中裁切后，人和门还在吗？</text>
+    <path d="M40 76 H1080" stroke="#a8b3aa"/>
+    <g font-size="18">
+      <text x="40" y="109">原构图　16∶9</text>
+      <text x="226" y="109" fill="#a34a2d">居中取景　9∶16</text>
+      <text x="688" y="109">A　人物的视线</text>
+      <text x="908" y="109">B　视线的落点</text>
+    </g>
+    <g transform="translate(40 130)">
+      <rect width="544" height="306" fill="#e1dac5"/>
+      <path d="M0 0 H544 V35 H0 Z M0 35 H28 V225 H0 Z M373 35 H392 V225 H373 Z" fill="#8a9886"/>
+      <path d="M0 225 H544 V306 H0 Z" fill="#b1b4a0"/>
+      <path d="M28 35 H183 L325 225 H170 Z" fill="#c4c5ae"/>
+      <path d="M175 225 H325 L255 306 H47 Z M429 225 H503 L446 306 H319 Z" fill="#e7d9b1"/>
+      <path d="M28 202 H544" stroke="#586b5f" stroke-width="3" opacity=".45"/>
+      <use href="#door" x="425" y="44"/>
+      <use href="#person" x="99" y="177"/>
+      <path d="M0 0 H186 V306 H0 Z M358 0 H544 V306 H358 Z" fill="#263934" opacity=".13"/>
+      <path d="M122 126 H467" fill="none" stroke="#9d4326" stroke-dasharray="9 7" stroke-width="3"/>
+      <path d="M463 119 L478 126 L463 133 Z" fill="#9d4326"/>
+      <path d="M186 0 V306 M358 0 V306" stroke="#fffdf6" stroke-width="4"/>
+      <path d="M186 1.5 H358 M186 304.5 H358" stroke="#fffdf6" stroke-width="3"/>
+    </g>
+    <path d="M617 283 H652 M641 272 L652 283 L641 294" stroke="#36554b" stroke-width="3" fill="none"/>
+    <g transform="translate(688 130)">
+      <rect width="172" height="306" fill="#e1dac5"/>
+      <path d="M0 0 H172 V35 H0 Z" fill="#8a9886"/>
+      <path d="M0 35 H154 L172 59 V225 H141 Z" fill="#c4c5ae"/>
+      <rect y="225" width="172" height="81" fill="#b1b4a0"/>
+      <path d="M146 225 H172 V306 H18 Z" fill="#e7d9b1"/>
+      <path d="M0 202 H172" stroke="#586b5f" stroke-width="3" opacity=".45"/>
+      <use href="#person" x="70" y="177"/>
+      <path d="M93 126 H162" stroke="#9d4326" stroke-dasharray="9 7" stroke-width="3"/>
+      <path d="M155 119 L170 126 L155 133 Z" fill="#9d4326"/>
+    </g>
+    <g transform="translate(908 130)">
+      <rect width="172" height="306" fill="#e1dac5"/>
+      <path d="M0 0 H172 V35 H0 Z M1 35 H20 V225 H1 Z" fill="#8a9886"/>
+      <rect y="225" width="172" height="81" fill="#b1b4a0"/>
+      <path d="M57 225 H131 L74 306 H0 V265 Z" fill="#e7d9b1"/>
+      <path d="M0 202 H172" stroke="#586b5f" stroke-width="3" opacity=".45"/>
+      <use href="#door" x="53" y="44"/>
+      <path d="M0 126 H87" stroke="#9d4326" stroke-dasharray="9 7" stroke-width="3"/>
+      <path d="M82 119 L97 126 L82 133 Z" fill="#9d4326"/>
+    </g>
+    <g font-size="18">
+      <text x="40" y="481">白框只留下墙面和投影，丢了人物与门的关系。</text>
+      <text x="688" y="481">分开取景能接视线，不能交代实际距离。</text>
+    </g>
+  </g>
+</svg>

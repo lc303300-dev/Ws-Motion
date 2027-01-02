@@ -59,6 +59,28 @@ class ProjectBrowser(StudioBrowser):
     def click(self, selector):
         self.js(f"document.querySelector('{selector}').click()")
 
+    def test_legacy_purge_requires_confirmation_and_preserves_active_project(self):
+        old = self.root / ("_deleting-" + "1"*32) / "legacy"
+        (old / "project").mkdir(parents=True)
+        (old / "project/spec.json").write_bytes(self.spec.read_bytes())
+        self.call("Page.navigate", url=self.address + "/projects?project=demo")
+        self.until("!!document.querySelector('.project-card select')")
+        self.click("#trash")
+        self.until("!!document.querySelector('.recycled .purge')")
+        self.call("Emulation.setDeviceMetricsOverride", width=360, height=780, deviceScaleFactor=1, mobile=True)
+        self.click(".purge")
+        self.assertTrue(self.js("document.documentElement.scrollWidth<=innerWidth"))
+        message = self.js("document.getElementById('confirm-message').textContent")
+        for text in ("旧版", "无法撤销", "tasks/legacy"):
+            self.assertIn(text, message)
+        self.click("#confirm-cancel")
+        self.assertTrue(old.exists())
+        self.click(".purge")
+        self.click("#confirm-ok")
+        self.until("document.getElementById('library').textContent.includes('回收站为空')")
+        self.assertFalse(old.exists())
+        self.assertEqual(self.movie.read_bytes(), b"original movie")
+
     def test_project_library_search_recycle_restore(self):
         self.call("Page.navigate", url=self.address + "/projects?project=demo")
         self.until("document.querySelector('.project-card select')?.options.length===2")
@@ -89,3 +111,14 @@ class ProjectBrowser(StudioBrowser):
         self.assertEqual(self.movie.read_bytes(), b"original movie")
         self.click("#trash")
         self.until("document.getElementById('library').textContent.includes('回收站为空')")
+        self.click("#active")
+        self.until("!!document.querySelector('.project-card .delete')")
+        self.click(".delete")
+        self.click("#confirm-ok")
+        self.until("!document.getElementById('confirm-dialog').open && !document.querySelector('.project-card')")
+        self.click("#trash")
+        self.until("!!document.querySelector('.recycled .purge')")
+        self.click(".purge")
+        self.click("#confirm-ok")
+        self.until("document.getElementById('library').textContent.includes('回收站为空')")
+        self.assertFalse(list((self.root / "_trash/projects").iterdir()))

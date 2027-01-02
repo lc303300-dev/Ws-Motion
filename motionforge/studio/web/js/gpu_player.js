@@ -80,6 +80,8 @@ export function precisionReason(spec) {
     for (const layer of comp.layers) {
       if (layer.enabled === false || (layer.in ?? 0) >= comp.duration) continue;
       if (layer.type === "precomp") visible.add(layer.compId);
+      if (layer.transitionOut || (layer.shutter && (layer.shutter.angle ?? 180) > 0 &&
+          (layer.shutter.samples ?? 4) > 1)) return "双源转场或局部快门";
       if (!canvasBlends.has(layer.blend ?? "normal")) return "特殊混合模式";
       if (layer.masks?.some(m => m.path?.k && !polygonTrack(m.path))) return "复杂遮罩动画";
       if (layer.type === "shape" && layer.fill?.k && layer.effects?.length) return "动态填色与效果";

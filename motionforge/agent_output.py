@@ -100,7 +100,7 @@ def sample(value, width=180):
     return value
 
 
-def page(value, *, path="", fields=None, offset=0, limit=8, since=None, scope=""):
+def page(value, *, path="", fields=None, offset=0, limit=8, since=None, scope="", complete_record=False):
     """Return one page. A field projection over a list applies to each row."""
     if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 50:
         raise ValueError("offset >= 0, limit 1–50")
@@ -113,6 +113,8 @@ def page(value, *, path="", fields=None, offset=0, limit=8, since=None, scope=""
                 raise ValueError("fields 只用于对象或对象列表")
             return {k:row[k] for k in fields if k in row}
         value = [project(row) for row in value] if isinstance(value, list) else project(value)
+    if complete_record and isinstance(value,dict):
+        scope=[scope,"record"]
     cursor = digest([scope, path, fields, offset, limit, value])
     if since == cursor:
         return {"unchanged": True}
@@ -126,6 +128,9 @@ def page(value, *, path="", fields=None, offset=0, limit=8, since=None, scope=""
     if not isinstance(value, (list, dict)):
         return dict(out, data=value)
     mapping = isinstance(value, dict)
+    # A bounded guide is an authored record. Its evidence and child selectors
+    # must survive unchanged even where a generic object preview would sample.
+    keep=complete_record and mapping and len(compact(value))<=1600
     keys = list(value) if mapping else range(len(value))
     data = {} if mapping else []
     for key in keys[offset:offset+limit]:
@@ -139,7 +144,7 @@ def page(value, *, path="", fields=None, offset=0, limit=8, since=None, scope=""
                 item["_moreFields"] = len(value[key])-12
             if len(compact(item)) > 1400:
                 item = sample(value[key])
-        else:
+        elif not keep:
             item = sample(item, 400)
         if data and len(compact(data))+len(compact(item)) > MAX_CHARS:
             break

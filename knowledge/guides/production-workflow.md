@@ -37,6 +37,8 @@
 
 ## 3. 动态参考与执行路线
 
+创作经验可跳过。用户目标和手头资料优先。workspace `guides` 按问题查[工作台](av.guide.json) `av/index`，已知任务直取如 `av/use/board`，`fields=try,avoid,check`。需要再查[画面](av-visual.guide.json) `av-visual/index`、[声音](av-sound.guide.json) `av-sound/index`、[剪接](av-edit.guide.json) `av-edit/index`。查[证据](av-cases.guide.json)用 `av-cases/find` 的 `visual,edit,sound` 字段或指定案例。只迁移符合当前资料的关系，原片时间和测量值不可当预设。
+
 ### 即梦生成额度、模型与补帧
 
 核实视频超清能力用 `python -m motionforge dreamina model upscale --kind post_edit --type video`。在 `data.matches[].postEdit.params` 中找到 `name=model_name`，检查 `rule.stringValues`。这是后处理参数，提交时用 `--model`。生成模型的 `model find` 返回空列表不能判定超清不可用。

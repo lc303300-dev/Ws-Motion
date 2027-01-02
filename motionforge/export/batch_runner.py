@@ -31,7 +31,8 @@ def batch_item(spec: Path, output: Path, bitrate: float, threads: int, worker_li
                           reference=reference, ink_background=background, ink_boxes=boxes)
 
 
-def render_checked(spec, project, output, bitrate, *, threads=None, worker_limit=None, frame_range=None, **verification):
+def render_checked(spec, project, output, bitrate, *, threads=None, worker_limit=None, frame_range=None,
+                   resume_mib=0, **verification):
     """Use the same staged render and quality gates for single and batch CLI output."""
     sources = submission_files(spec, [project.model_dump(by_alias=True, exclude_none=True)])
     output = output.absolute()
@@ -39,7 +40,8 @@ def render_checked(spec, project, output, bitrate, *, threads=None, worker_limit
     with tempfile.TemporaryDirectory(dir=output.parent, prefix=".batch-") as staging:
         pending = Path(staging) / output.name
         rendered = render_project(project, spec.parent, pending, bitrate_mbps=bitrate, threads=threads,
-                                  worker_limit=worker_limit, frame_range=frame_range)
+                                  worker_limit=worker_limit, frame_range=frame_range,
+                                  **({"resume_mib":resume_mib} if resume_mib else {}))
         check = verify(pending, project, frame_range=frame_range, **verification)
         sources.verify(lambda: None)
         path, warnings = publish_movie(pending, output, check)

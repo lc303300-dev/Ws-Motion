@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="610" viewBox="0 0 1120 610" role="img" aria-labelledby="title desc">
+  <title id="title">同一条人门轴线，三处机位</title>
+  <desc id="desc">左侧平面图，人面向门，机位一、二同在人门连线下侧，机位三在上侧。右侧对应取景，一、二中人左门右，三中门左人右。三种取景都可以用，关键是观众是否明白方向为什么改变。</desc>
+  <defs>
+    <g id="figure">
+      <path d="M-7 28 L-2 28 L-5 54 H-10 Z M0 28 H6 L14 54 H9 Z" fill="#30433f"/>
+      <path d="M-3 -8 Q-16 -6 -14 14 L-17 33 Q-3 37 15 33 L8 0 Q8 -7 2 -8 Z" fill="#a34a2d"/>
+      <path d="M-8 -1 L-5 13 L2 19" stroke="#db8655" stroke-width="4" fill="none" stroke-linecap="round"/>
+      <path d="M-4 -15 L-4 -7 L3 -7 L5 -12 L9 -13 L9 -17 L12 -18 L8 -23 Q4 -31 -3 -27 L-8 -22 Z" fill="#ce8058"/>
+      <path d="M-10 -10 Q-17 -24 -8 -28 Q1 -35 8 -24 L1 -21 L-2 -13 Z" fill="#283e39"/>
+      <path d="M18 -19 H58" stroke="#9d4326" stroke-width="2.5"/>
+      <path d="M55 -24 L66 -19 L55 -14 Z" fill="#9d4326"/>
+    </g>
+    <g id="frame">
+      <rect width="337" height="116" fill="#e4decb"/>
+      <rect y="90" width="337" height="26" fill="#b7baa5"/>
+      <path d="M0 0 H85 L153 90 H68 Z" fill="#d3d3bb"/>
+      <path d="M208 90 H251 L215 116 H148 Z" fill="#eee2bd"/>
+    </g>
+    <g id="door">
+      <rect width="43" height="80" fill="#374f49"/>
+      <path d="M4 80 V4 H39 V80" fill="#8bab98"/>
+      <path d="M4 4 L26 11 V80 H4 Z" fill="#436a60"/>
+      <circle cx="22" cy="46" r="2.2" fill="#ffe7af"/>
+    </g>
+    <g id="camera">
+      <path d="M-21 -12 H21 V13 H-21 Z M-10 -11 L-16 -23 H16 L10 -11 Z"/>
+      <path d="M-11 0 H11" stroke="#fffdf6" stroke-width="3"/>
+    </g>
+  </defs>
+  <rect width="1120" height="610" fill="#f7f5ee"/>
+  <g font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" fill="#213e39">
+    <text x="40" y="53" font-size="28" font-weight="bold">换了机位，门还在人物的哪一侧？</text>
+    <path d="M40 76 H1080" stroke="#a8b3aa"/>
+    <text x="40" y="112" font-size="18">俯视　以人与门的连线为轴</text>
+    <text x="670" y="112" font-size="18">取景　对照人物朝向与门的位置</text>
+    <path d="M606 100 V520" stroke="#c7ccc0"/>
+    <g transform="translate(40 135)">
+      <rect width="526" height="384" fill="#e9e7d9"/>
+      <path d="M0 192 H526 V384 H0 Z" fill="#e1e9de"/>
+      <path d="M267 66 L16 184 V247 H510 V184 Z" fill="#e7c6ab" opacity=".75"/>
+      <path d="M125 326 L46 128 H510 V222 Z" fill="#bbd0bf" opacity=".7"/>
+      <path d="M389 326 L16 222 V128 H479 Z" fill="#92b3a1" opacity=".55"/>
+      <path d="M125 326 L199 192 M389 326 L321 192" stroke="#497463" stroke-width="2" fill="none"/>
+      <path d="M267 66 L260 192" stroke="#9d4d2e" stroke-width="2"/>
+      <path d="M16 192 H510" stroke="#344e45" stroke-width="2.5" stroke-dasharray="9 7"/>
+      <g transform="translate(100 192)">
+        <ellipse rx="15" ry="31" fill="#a34a2d"/>
+        <circle cx="1" cy="-1" r="14" fill="#263e39"/>
+        <path d="M12 -6 L25 0 L12 6 Z" fill="#ce8058"/>
+      </g>
+      <path d="M139 177 H210 M200 171 L211 177 L200 183" stroke="#9d4326" stroke-width="2.5" fill="none"/>
+      <path d="M420 110 V153 M420 231 V274" stroke="#395a50" stroke-width="10"/>
+      <path d="M420 153 H342" stroke="#426b60" stroke-width="6"/>
+      <path d="M342 153 A78 78 0 0 0 420 231" stroke="#597c6e" stroke-width="2" fill="none" stroke-dasharray="5 4"/>
+      <use href="#camera" transform="translate(125 326) rotate(29)" fill="#356856"/>
+      <use href="#camera" transform="translate(389 326) rotate(-27)" fill="#356856"/>
+      <use href="#camera" transform="translate(267 66) rotate(183)" fill="#a34a2d"/>
+      <g font-size="18">
+        <text x="76" y="145">人物</text>
+        <text x="439" y="147">门</text>
+        <text x="296" y="71" fill="#964426">3　另一侧</text>
+        <text x="55" y="334">1</text>
+        <text x="448" y="334">2</text>
+        <text x="225" y="343">同一侧</text>
+      </g>
+    </g>
+    <g transform="translate(743 135)">
+      <use href="#frame"/>
+      <use href="#door" x="228" y="10"/>
+      <use href="#figure" transform="translate(73 47) scale(1.08)"/>
+      <text x="-65" y="65" font-size="23" font-weight="bold">1</text>
+    </g>
+    <g transform="translate(743 269)">
+      <use href="#frame"/>
+      <use href="#door" transform="translate(213 3) scale(1.09)"/>
+      <use href="#figure" transform="translate(116 53) scale(.83)"/>
+      <text x="-65" y="65" font-size="23" font-weight="bold">2</text>
+    </g>
+    <g transform="translate(743 403)">
+      <g transform="translate(337 0) scale(-1 1)">
+        <use href="#frame"/>
+        <use href="#door" x="218" y="10"/>
+        <use href="#figure" transform="translate(95 48)"/>
+      </g>
+      <text x="-65" y="65" font-size="23" font-weight="bold" fill="#964426">3</text>
+    </g>
+    <text x="40" y="566" font-size="18">从 1 到 2，门仍在画面右边。切到 3，左右对调。需要换边时，可让观众看见机位或人物怎样越过这条线。</text>
+  </g>
+</svg>

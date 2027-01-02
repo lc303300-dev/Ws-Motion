@@ -21,8 +21,10 @@ from motionforge.renderer.blend import at_base_layer, blend_canvas
 from motionforge.renderer.fx import color, image_filter, overlay, sample_effect
 from motionforge.renderer.hit_test import hit_box
 from motionforge.renderer.layer_drawers import SAMPLING, draw_media, draw_shape, draw_text
+from motionforge.renderer.temporal import TemporalPlan, matrix_to_skia
 from motionforge.core.raster_cache import RasterCache
 from motionforge.schema.project import Project, resolve_asset
+from motionforge.schema.temporal import has_temporal
 
 
 RGBA = skia.kRGBA_8888_ColorType
@@ -30,11 +32,6 @@ BGRA = skia.kBGRA_8888_ColorType
 PREMUL = skia.kPremul_AlphaType
 STRAIGHT = skia.kUnpremul_AlphaType
 DRAFT_SAMPLING = skia.SamplingOptions()
-
-
-def matrix_to_skia(matrix):
-    a, b, c, d, e, f = matrix
-    return skia.Matrix.MakeAll(a, c, e, b, d, f, 0, 0, 1)
 
 
 @contextmanager
@@ -115,6 +112,7 @@ class Renderer:
     def _reset_timeline(self):
         self.timelines = {}
         comp = self.project.compositions["main"]
+        self.temporal = TemporalPlan(self.project) if has_temporal(self.project) else None
         self.has_video = any(l.enabled and l.type == "video" for l in comp.layers)
         self.direct_frames = self.has_video and static_layer_count(comp) == 0
         self.blended = blended_comps(self.project)
@@ -252,7 +250,7 @@ class Renderer:
             with saved(canvas):
                 canvas.translate((width - comp.width * factor) / 2, (height - comp.height * factor) / 2)
                 canvas.scale(factor, factor)
-                if self.playback and boxes is None and not dynamic_stills:
+                if self.playback and boxes is None and not dynamic_stills and not self.temporal:
                     self._playback_composition(canvas, composition, comp, t, width, height)
                 else:
                     self._composition(canvas, composition, comp, t, boxes, (composition,), skip=skip)
@@ -359,6 +357,8 @@ class Renderer:
                 time = max(time, end)
             if layer.out is not None and layer.out < comp.duration:
                 time = max(time, layer.out)
+        if self.temporal:
+            time = self.temporal.settled_after(time)
         return min(time, comp.duration)
 
     def _video_covers(self, comp, t, width, height):
@@ -369,6 +369,8 @@ class Renderer:
         if state is None:
             return False
         layer = state.layer
+        if self.temporal and (layer.id in self.temporal.shutters or self.temporal.transition(t)):
+            return False
         if (layer.type != "video" or layer.blend != "normal" or layer.masks or layer.effects
                 or layer.fit == "native" or (layer.width or comp.width) != comp.width
                 or (layer.height or comp.height) != comp.height):
@@ -518,13 +520,16 @@ class Renderer:
         """Conservative equality key for consecutive box-free renders of one snapshot."""
         if self.project.adjustments or self.enhanced or self.monitor_stills:
             return None
+        if self.temporal and self.temporal.transition(t):
+            return None
         self.active_clips.clear()
         key = []
         for state in self._states("main", self.project.compositions["main"], t):
             layer = state.layer
             if layer.type == "null" or state.opacity <= 0 and not layer.blend.startswith("stencil-"):
                 continue
-            if (layer.type == "precomp" or layer.blend == "dancing-dissolve" or layer.textAnimator
+            if (self.temporal and self.temporal.moving_at(layer.id, t)
+                    or layer.type == "precomp" or layer.blend == "dancing-dissolve" or layer.textAnimator
                     or layer.shimmer or layer.trim or id(layer) in self.sample_ids
                     or any(effect.tracks for effect in layer.effects)):
                 return None
@@ -557,7 +562,16 @@ class Renderer:
                 canvas.resetMatrix()
                 canvas.drawImage(image, 0, 0)
 
-    def _composition(self, target, cid, comp, t, boxes, instance, *, skip=0, states=None):
+    def _prepare_layer(self, layer, comp, t, instance):
+        if id(layer) in self.sample_ids:
+            layer = sample_content(layer, t)
+        bounds, content = self._content(layer, comp, t, (*instance, layer.id))
+        return layer, bounds, content
+
+    def _composition(self, target, cid, comp, t, boxes, instance, *, skip=0, states=None, prepared=None):
+        if self.temporal and states is None and cid == "main" and comp is self.project.compositions["main"]:
+            self.temporal.draw(self, target, comp, t, boxes, instance, skip)
+            return
         skipped = {layer.id for layer in comp.layers[:skip]}
         for state in self._states(cid, comp, t) if states is None else states:
             layer = state.layer
@@ -567,9 +581,8 @@ class Renderer:
             if boxes is None and invisible:
                 continue
             cache_id = id(layer)
-            if cache_id in self.sample_ids:
-                layer = sample_content(layer, t)
-            bounds, content = self._content(layer, comp, t, (*instance, layer.id))
+            layer, bounds, content = (prepared[layer.id] if prepared is not None else
+                                      self._prepare_layer(layer, comp, t, instance))
             if boxes is not None:
                 boxes.append(hit_box(state, bounds, cid))
             if invisible:
@@ -784,6 +797,8 @@ class Renderer:
                     image = clip.at(t-start)
                 else:
                     clip = self.clip(layer, layer_path)
+                    if main and self.temporal:
+                        self.temporal.check_clip(layer, clip, t)
                     image = clip.at(source_time(layer, t, clip.duration, clip.rate))
                     if main:
                         image = cut_color.grade_image(image, cut_color.recipe(self.project, self.root, layer, t),

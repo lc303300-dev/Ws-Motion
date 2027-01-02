@@ -6,6 +6,8 @@
 
 在 main 分支运行根目录的 `update.cmd`。脚本快进拉取 origin/main，检查神经增强环境，并为已安装且已开启即梦的电脑自动更新项目 CLI。首次收到该脚本时，先正常拉取一次。
 
+手动拉取后运行 `.venv\Scripts\python.exe -X utf8 -m motionforge.studio.dreamina_update`，检查神经增强并自动升级已开启的即梦 CLI。
+
 **项目默认使用即梦国内公开版最新 CLI**。直接用 Git 拉取后，首次运行 `.venv\Scripts\python.exe -X utf8 -m motionforge dreamina version` 或其他即梦业务命令时自动检查。相同提交下每天检查一次。普通生成和超清共用同一版本。下载后验证 Windows 数字签名、发布者及版本，保存在 `.motionforge/tools/dreamina/`。更新失败时提示并沿用可用版本，下次调用重试。系统 PATH、其他项目和登录凭据保持不变。
 
 ## 1. 准备系统
@@ -82,6 +84,8 @@ WsMusic 单独锁定 NumPy 和 SciPy 版本，升级时保留健康的独立环�
 - 最终输出应出现 `alpha: true`，`cinemaFrames`、`threeFrames`、`veFrames` 均为 6。未强制开启时，缺少依赖可能回退到原画面，普通导出成功不能证明 GPU 增强生效。
 
 ## 4. 客户端和 Studio Lite
+
+在工作区根目录更新后，重载客户端的工作区或插件使其读取新技能和 MCP 说明。检查创作入口可运行 `.venv\Scripts\python.exe -X utf8 -m motionforge workspace guides --path core --query "跟拍"`，或在 MCP 调用 `wsmotion_workspace(area="guides",path="core",query="跟拍")`。两端应同时返回核心规则、`experience.id=av-camera/follow` 和 `experience.data.tools.cut` 中的 `cameraMotion`。这一步无需启动 Studio、研究样片或额外模型。若返回 `unavailable`，用 `workspace experience --path verify` 核查经验文件。若只有客户端缺项，检查 MCP 指向的仓库和解释器，重连客户端。详见[创作经验](knowledge/guides/workspace-agent.md#创作经验)。
 
 从当前目录重新加载 Codex 工作区。DSH 在 Plugins 中添加本仓库的 `dsh/`，已有链接时检查其目标目录并重载。两端应能列出 [README 的九个 MCP 工具](README.md#deepseek-harness-插件)。在客户端调用 `wsmotion_studio_start`，新机可显式选择 `tasks/_template/project`。也可在前台执行以下命令。
 

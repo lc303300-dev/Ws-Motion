@@ -1,18 +1,21 @@
 """Small, read-only views shared by CLI and MCP across the whole workspace."""
 import argparse
+import json
 import re
 from pathlib import Path
 
-from .agent_output import ROOT, alerts, page, public, read_result
+from .agent_output import ROOT, alerts, digest, page, public, read_result
 from .io import read_spec
 from .versions import Library, delivery_for, split_key, task_projects
 
-GLOBAL = ("commands", "guides", "projects", "settings", "capabilities", "neural", "search", "report")
+GLOBAL = ("commands", "guides", "projects", "storage", "settings", "capabilities", "neural", "search", "report", "experience")
 PROJECT = ("overview", "deliveries", "motion", "three", "music", "backgrounds", "blender", "audio", "fonts", "assets", "color", "grade",
            "review", "versions", "references", "bin", "exports", "timeline", "story", "drama", "ad",
            "continuity", "sequence", "history", "finishing", "intake")
 LIVE = {"gradeJob":"grade/job", "exportJob":"export/latest", "sessions":"agent/sessions"}
 AREAS = ("areas", *GLOBAL, *PROJECT, *LIVE)
+RECORD_NAME = re.compile(r"[a-z][a-z0-9-]{0,63}")
+CORE = "AGENT-WORKFLOWS/核心硬约束"
 
 
 def commands():
@@ -34,10 +37,43 @@ def commands():
     return describe(parser())
 
 
+def _record_guide(file, section):
+    """A *.guide.json maps stable section IDs to bounded records. Subsections are opt-in."""
+    if file.resolve() != file:
+        raise ValueError("指南路径不能为链接")
+    records = json.loads(file.read_text(encoding="utf-8-sig"))
+    if not isinstance(records, dict):
+        raise ValueError("结构化指南需要章节对象")
+    names = [key for key in records if "/" not in key]
+    if not section:
+        return names
+    if section.isdecimal() and int(section) < len(names):
+        section = names[int(section)]
+    if section not in records:
+        raise ValueError("请指定有效的章节 ID 或从 0 开始的章节序号")
+    return records[section]
+
+
 def guide(path):
     """Read only indexed documentation, never user-supplied file paths."""
+    if path == "core":
+        path = CORE
+    guides = ROOT/"knowledge"/"guides"
+    name, _, section = path.partition("/")
+    # Resolve a structured record directly, without walking every manual on each lookup.
+    if RECORD_NAME.fullmatch(name):
+        file = guides / (name + ".guide.json")
+        if file.is_file():
+            return _record_guide(file, section)
+    if name in ("AGENT-WORKFLOWS", "AGENTS"):
+        # Startup does not need a recursive index of the other manuals.
+        # A wheel contains the same files under knowledge/guides.
+        file = ROOT / (name + ".md")
+        if not file.exists():
+            file = guides / (name + ".md")
+        return _markdown(file, name, section)
     docs = {ROOT.joinpath(name).stem: ROOT / name for name in (
-        "AGENT-WORKFLOWS.md", "README.md", "WINDOWS-DEPLOYMENT.md", "architecture_blueprint.md")}
+        "AGENTS.md", "AGENT-WORKFLOWS.md", "README.md", "WINDOWS-DEPLOYMENT.md", "architecture_blueprint.md")}
     # Keep the original short names stable for CLI/MCP callers after moving the manuals.
     docs["docs"] = ROOT / "docs" / "README.md"
     for group in ("studio", "operations", "engineering", "history"):
@@ -45,15 +81,22 @@ def guide(path):
         for manual in (ROOT / "docs" / group).glob("*.md"):
             if manual.resolve() == manual and manual.is_file():
                 docs[prefix + manual.stem] = manual
-    guides = ROOT/"knowledge"/"guides"
     docs.update({p.relative_to(guides).with_suffix("").as_posix().replace("/", ":"):p
                  for p in guides.rglob("*.md") if p.resolve().is_relative_to(guides)})
     if not path:
-        return sorted(docs)
-    name, _, section = path.partition("/")
-    if name not in docs or docs[name].resolve() != docs[name]:
+        records = {key for p in guides.glob("*.guide.json")
+                   if RECORD_NAME.fullmatch(key := p.name.removesuffix(".guide.json"))
+                   and p.resolve() == p and p.is_file()}
+        return sorted(docs.keys() | records)
+    if name not in docs:
         raise ValueError("请从 guides 列表选择文档名")
-    lines = docs[name].read_text(encoding="utf-8-sig").splitlines()
+    return _markdown(docs[name], name, section)
+
+
+def _markdown(file, name, section):
+    if file.resolve() != file or not file.is_file():
+        raise ValueError("请从 guides 列表选择文档名")
+    lines = file.read_text(encoding="utf-8-sig").splitlines()
     headings = []
     fenced = False
     for i, line in enumerate(lines):
@@ -65,11 +108,25 @@ def guide(path):
         headings.insert(0,(0,name))
     if not section:
         return [title for _,title in headings]
-    if not section.isdecimal() or int(section) >= len(headings):
-        raise ValueError("请指定文档内章节序号，从 0 开始")
-    n = int(section)
+    if section.isdecimal() and int(section) < len(headings):
+        n = int(section)
+    else:
+        matches = [i for i, (_, title) in enumerate(headings) if title.lstrip("# ").strip() == section]
+        if len(matches) != 1:
+            raise ValueError("请指定唯一的章节标题或从 0 开始的章节序号")
+        n = matches[0]
     end = headings[n+1][0] if n+1 < len(headings) else len(lines)
     return "\n".join(lines[headings[n][0]:end])
+
+
+def creative_advice(query, *, default=""):
+    """Optional content must never block core rules, receipts or project tools."""
+    try:
+        from .experience_start import suggest
+        return suggest(ROOT, guide, query, default=default)
+    except (ImportError, OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError):
+        # Keep filesystem paths and malformed guide data out of Agent messages.
+        return dict(optional=True, data=None, unavailable=True)
 
 
 def inventory(spec, area):
@@ -112,6 +169,10 @@ def inventory(spec, area):
 
 
 def global_data(area, query, job):
+    if area == "storage":
+        from .storage import usage
+        from .studio.runtime import tasks_root
+        return usage(tasks_root())
     if area == "capabilities":
         from .studio.local_apps import app_permissions, finishing_apps
         from .dreamina_credits import policy_summary
@@ -183,8 +244,8 @@ def project_data(area, spec, key, tasks):
             sources.append((root, catalog.paths[root].parent))
         return local_references(sources)
     if area == "review":
-        from .studio.review import read_sheet, review_path
-        return read_sheet(review_path(spec,tasks,key),key).model_dump()
+        from .studio.review import read_sheet, review_path, sheet_view
+        return sheet_view(read_sheet(review_path(spec,tasks,key),key),None,spec)
     if area == "bin":
         from .studio.source_bin import inventory as bin_inventory
         return bin_inventory(spec)
@@ -235,15 +296,53 @@ def inspect(area="areas", project=None, path="", fields=None, limit=8, offset=0,
         return {"local":GLOBAL,"project":tuple(k for k in PROJECT if k != "blender" or apps["blender"]),
                 "live":list(LIVE), "apps":apps,
                 "3d":"首选内置三维工作室、Three.js render-3d、Cinema。查 guides/THREE-STUDIO。关闭的应用禁探测和调用。",
-                "help":"continuity query=focus|layer:ID|shot:ID|asset:ID. sequence fields for all rows. "
+                "help":"Creative work: guides path=core query=decision. Reuse experience or request path=auto. "
+                       "continuity query=focus|layer:ID|shot:ID|asset:ID. sequence fields for all rows. "
                        "capabilities for tools and delegation. Repeat with since:cursor."}
     if area not in AREAS:
         raise ValueError("未知模块，请查 workspace areas")
+    if area == "experience":
+        if path == "auto":
+            if type(limit) is not int or not 1 <= limit <= 50 or type(offset) is not int:
+                raise ValueError("offset 为整数，limit 1–50")
+            if fields or offset or not isinstance(query, str) or not query.strip():
+                raise ValueError("auto 请用 query 指定一个创作问题。选字段或翻页请按经验 ID 查询")
+            result = creative_advice(query) or dict(skipped=True)
+            cursor = digest([area, path, query, result])
+            return {"unchanged":True} if since == cursor else dict(cursor=cursor, **result)
+        from .experience import lookup
+        return lookup(ROOT, guide, query=query, path=path, fields=fields, limit=limit,
+                      offset=offset, since=since)
+    if area == "guides":
+        content = guide(path)
+        scope = [area,project,resultId,query,path]
+        advice = None
+        if path in ("core", CORE) and query and not offset:
+            advice = creative_advice(query)
+            if advice:
+                scope.append(advice)
+        result = page(content, scope=scope, fields=fields, limit=limit, offset=offset,
+                      since=since, complete_record=True)
+        if advice and not result.get("unchanged"):
+            result["experience"] = advice
+        return result
     from starlette.exceptions import HTTPException
 
     try:
-        if area == "guides":
-            data = guide(path)
+        if area == "settings" and path == "access":
+            # Same switches and API pool as settings/apps and settings/pool.
+            # A permission check need not enumerate every model in every category.
+            from .studio.local_apps import app_permissions
+            from .studio.api_settings import APISettings
+            apps = app_permissions()
+            keys = ("id", "name", "kind", "enabled", "available", "hasKey", "categories", "account", "browser")
+            pool = [{k: row[k] for k in keys if k in row}
+                    for row in APISettings().read()["pool"] if not query or row["id"] == query]
+            result = page(public(pool), scope=[area, path, query, apps], since=since,
+                          offset=offset, limit=limit, fields=fields)
+            if not result.get("unchanged"):
+                result["data"] = {"apps": apps, "pool": result["data"]}
+            return result
         elif area == "settings" and (path == "credits" or path.startswith("credits/")):
             from .dreamina_credits import policy_summary
             data = {"credits":policy_summary()}
@@ -295,8 +394,8 @@ def inspect(area="areas", project=None, path="", fields=None, limit=8, offset=0,
         data = [r for r in data if term in (r["id"]+" "+(r["title"] or "")).casefold()]
     if area in ("blender","deliveries") and query:
         data = [r for r in data if query.casefold() in r["file"].casefold()]
-    result = page(data if area == "guides" else public(data), scope=[area,project,resultId,query,path],
-                  path="" if area == "guides" else path, fields=fields,
+    result = page(public(data), scope=[area,project,resultId,query,path],
+                  path=path, fields=fields,
                   limit=limit, offset=offset, since=since)
     if project and not result.get("unchanged"):
         result["projectId"] = project
@@ -311,7 +410,8 @@ def add_command(commands):
     cmd.add_argument("--project")
     cmd.add_argument("--path", default="")
     cmd.add_argument("--fields", help="Comma-separated keys")
-    cmd.add_argument("--query", default="")
+    cmd.add_argument("--query", default="", help="For creative decisions use guides --path core --query CUE "
+                     "or experience --path auto --query CUE when core is known. Omit for routine operations.")
     cmd.add_argument("--result-id")
     cmd.add_argument("--offset", type=int, default=0)
     cmd.add_argument("--limit", type=int, default=8)

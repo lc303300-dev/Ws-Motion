@@ -10,7 +10,7 @@ from motionforge.export.ffmpeg_pipe import render_project
 from motionforge.export.movie_range import mute
 from motionforge.export.remix import remix
 from motionforge.export.splice import splice
-from motionforge.export.verify import verify
+from motionforge.export.verify import refresh_audio_delivery, verify
 from motionforge.studio.movie_cache import movie_key
 from motionforge.studio.patch_plan import picture_plan
 from motionforge.studio.story_trace import capture
@@ -41,7 +41,7 @@ def _patch(project, root, pending, bitrate, plan, base, report, cancel):
         return result
 
 
-def _render(project, root, pending, frame_range, bitrate, picture, plan, base, report, cancel):
+def _render(project, root, pending, frame_range, bitrate, picture, plan, base, report, cancel, resume_mib=0):
     if base:
         try:
             result = _patch(project, root, pending, bitrate, plan, base, report, cancel)
@@ -65,6 +65,7 @@ def _render(project, root, pending, frame_range, bitrate, picture, plan, base, r
         pending.unlink(missing_ok=True)
     report("rendering")
     return render_project(project, root, pending, bitrate_mbps=bitrate, check_cancel=cancel,
+                          **({"resume_mib": resume_mib} if resume_mib else {}),
                           frame_range=frame_range,
                           progress=lambda n, total: report("rendering", n, total) if n < total
                           else report("finalizing"))
@@ -112,6 +113,7 @@ def deliver_movie(item, project, job, folder, name, bitrate, frame_range, report
             # A matching first mix says nothing about the rest of this batch.
             picture = cached
         elif cached:
+            refresh_audio_delivery(cached.path, cached.inspection, cancel)
             begin_publish()
             result = {**cached.render, "reused": True, "seconds": round(time.monotonic() - started, 3)}
             return dict(status="done", progress=1, render=result, verification=cached.inspection,
@@ -124,7 +126,8 @@ def deliver_movie(item, project, job, folder, name, bitrate, frame_range, report
     with tempfile.TemporaryDirectory(prefix=".studio-export-", dir=path.parent) as directory:
         pending = Path(directory) / path.name
         while True:
-            result = _render(project, item.root, pending, frame_range, bitrate, picture, plan, base, report, cancel)
+            result = _render(project, item.root, pending, frame_range, bitrate, picture, plan, base, report, cancel,
+                             **({"resume_mib": job["resumeMiB"]} if job.get("resumeMiB") else {}))
             report("verifying")
             inspection = verify(pending, project, frame_range=frame_range, expect_silent=not project.audio.tracks,
                                 progress=lambda n, total: report("verifying", n, total * (len(variants) if variants else 1)))
@@ -151,6 +154,8 @@ def deliver_movie(item, project, job, folder, name, bitrate, frame_range, report
             output, notes = publish_movie(file, target, check)
             render["output"] = str(output)
             warnings.extend(notes)
+            if variants:
+                render = dict(render, audioDelivery=check.get("audio", {}).get("delivery"))
             outputs.append(render)
         if reusable and inspection["pass"] and not warnings:
             history.remember(key, origin, name, Path(result["output"]), result, inspection, cancel, plan)

@@ -125,12 +125,21 @@ def copy_media(source, root, audio, verified):
     directory.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
         pending = Path(tmp)/("render"+source.suffix.lower())
-        shutil.copyfile(source, pending)
+        # A second receive (e.g. changing the shot's start) need not stage
+        # another full-size movie. Verify both files before reusing the asset.
+        movie = None
+        if any(not p.is_symlink() and p.is_file() and p.stat().st_size == verified[2]
+               for p in directory.glob("*" + pending.suffix)):
+            key = digest(source)
+            existing = directory/(key+pending.suffix)
+            if existing.resolve() == existing and existing.is_file() and digest(existing) == key:
+                movie = existing
+        if movie is None:
+            shutil.copyfile(source, pending)
         if signature(source) != verified:
             raise ValueError("视频在复制期间发生变化，请重新验收")
-        key = digest(pending)
-        movie = directory/(key+pending.suffix)
-        if movie.is_symlink() or not movie.exists() or digest(movie) != key:
+        if movie is None:
+            movie = directory/(digest(pending)+pending.suffix)
             replace_file(pending, movie)
         wav = None
         if audio:

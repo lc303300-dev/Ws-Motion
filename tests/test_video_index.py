@@ -1,4 +1,7 @@
+import json
+import subprocess
 import sys
+import threading
 import tempfile
 import unittest
 import wave
@@ -8,6 +11,7 @@ from unittest.mock import patch
 
 from scripts import video_index as vi
 from scripts import video_batches as vb
+from scripts import video_dispatch as vd
 
 
 class VideoIndexTest(unittest.TestCase):
@@ -34,6 +38,7 @@ class VideoIndexTest(unittest.TestCase):
         self.assertEqual((first["state"], first["newFiles"]), ("index", 1))
         self.assertIn(str(self.root), first["handoff"])
         self.assertIn("素材库", first["handoff"])
+        self.assertIn("--agents 24 --dispatch", first["handoff"])
         self.assertFalse(vi.BASE.exists())
         self.probe.assert_not_called()
         self.cli("scan", "素材库", self.root)
@@ -337,6 +342,138 @@ class VideoIndexTest(unittest.TestCase):
         self.assertFalse(vb.candidates(srt+"原话", [], 20, 21))
         self.assertEqual(vb.candidates(srt+"原话", [[20, 21]], 20, 21),
                          [dict(start=20.1, end=21, text="原话")])
+
+    def fake_vision(self, duration=40):
+        self.probe.return_value["duration"] = duration
+        self.cli("scan", "甲", self.root)
+
+        def packet(folder, w, step, **kwargs):
+            path = folder / "cache" / w["key"] / "0.5" / "page-000.jpg"
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b"mock")
+            return dict(pages=[str(path)], audio=[], audioErrors=[], timestamps=[w["start"]])
+
+        self.enterContext(patch.object(vi, "packet", side_effect=packet))
+        self.access = self.enterContext(patch.object(vd.local_apps, "permission", return_value="enabled"))
+        self.discovery = self.enterContext(patch.object(vd.delegation, "discover", return_value=(
+            ["codex", "exec", "--", "-"], {}, dict(model="mock", effort="low"))))
+        self.worker = self.enterContext(patch.object(vd, "invoke", side_effect=self.vision_reply))
+
+    def vision_reply(self, command, env, pages, prompt):
+        windows = json.loads(prompt.splitlines()[-1])
+        self.assertEqual(len(pages), sum(w["pages"] for w in windows))
+        self.assertNotIn(str(self.root), prompt)
+        answers = [dict(key=w["key"], segments=[dict(start=w["start"], end=w["end"],
+                                                       visual="蓝色", tags=["蓝色"])]) for w in windows]
+        return "\n".join(map(json.dumps, [
+            dict(type="item.completed", item=dict(type="agent_message", text=json.dumps(answers))),
+            dict(type="turn.completed", usage=dict(input_tokens=5))]))
+
+    def test_dispatch_24_groups_default_parallel_no_implicit_commit(self):
+        self.fake_vision(2600)
+        barrier = threading.Barrier(24, timeout=15)
+        threads = set()
+
+        def worker(*args):
+            threads.add(threading.get_ident())
+            barrier.wait()
+            return self.vision_reply(*args)
+
+        self.worker.side_effect = worker
+        result = self.cli("prepare", "甲", "--dispatch")
+        self.assertEqual((result["count"], result["groups"], len(threads)), (120, 24, 24))
+        self.discovery.assert_called_once_with(vision=True)
+        self.assertTrue(result["valid"])
+        self.assertEqual(result["ready"], list(range(1, 25)))
+        self.assertFalse((self.lib / "notes").exists())
+        self.assertEqual(self.cli("intake", self.root)["activeBatch"]["batch"], result["batch"])
+        replay = self.cli("prepare", "甲", "--dispatch", "--limit", 20)
+        self.assertEqual(replay["skipped"], result["ready"])
+        self.assertEqual(self.worker.call_count, 24)
+        self.cli("accept", "甲", result["batch"])
+        self.assertEqual(self.cli("intake", self.root)["freshWindows"], 10)
+
+    def test_no_probe_when_disabled_and_resume_old_batch(self):
+        self.fake_vision(400)
+        old = self.cli("prepare", "甲", "--agents", 12, "--limit", 15)
+        self.access.return_value = ""
+        result = self.cli("prepare", "甲", "--dispatch")
+        self.assertEqual(result["batch"], old["batch"])
+        self.assertEqual(result["fallback"], list(range(1, 13)))
+        self.discovery.assert_not_called()
+        self.worker.assert_not_called()
+        self.access.return_value = "enabled"
+        self.assertTrue(self.cli("dispatch", "甲", old["batch"], "--parallel", 24)["valid"])
+
+    def test_resume_default_24_parallel_and_unavailable_preflight(self):
+        self.fake_vision(480)
+        self.discovery.side_effect = ValueError("unavailable")
+        result = self.cli("prepare", "甲", "--dispatch")
+        self.assertEqual(result["reason"], "cli_unavailable")
+        self.assertEqual(result["fallback"], list(range(1, 25)))
+        self.worker.assert_not_called()
+        self.discovery.side_effect = None
+        barrier = threading.Barrier(24, timeout=15)
+        def worker(*args):
+            barrier.wait()
+            return self.vision_reply(*args)
+        self.worker.side_effect = worker
+        resumed = self.cli("dispatch", "甲", result["batch"])
+        self.assertTrue(resumed["valid"])
+        self.assertEqual(resumed["submitted"], list(range(1, 25)))
+
+    def test_unconfirmed_stops_queue_and_is_never_resent(self):
+        self.fake_vision()
+        self.worker.side_effect = subprocess.TimeoutExpired("codex", 300)
+        result = self.cli("prepare", "甲", "--dispatch", "--parallel", 1)
+        self.assertEqual((result["held"], result["fallback"]), ([1], [2]))
+        self.assertEqual(self.cli("check", "甲", result["batch"])["held"], [1])
+        self.worker.side_effect = self.vision_reply
+        second = self.cli("dispatch", "甲", result["batch"])
+        self.assertEqual((second["held"], second["submitted"]), ([1], [2]))
+        self.assertFalse(second["valid"])
+
+    def test_reject_bad_reply_and_foreign_page_without_overwriting_drafts(self):
+        self.fake_vision()
+        result = self.cli("prepare", "甲", "--agents", 24)
+        path = Path(result["materials"])
+        records = vi.read(path)
+        records[0]["pages"] = [str(self.clip)]
+        vi.save(path, records)
+        self.worker.side_effect = None
+        self.worker.return_value = "{}"
+        reply = self.cli("dispatch", "甲", result["batch"])
+        self.assertEqual((reply["fallback"], reply["submitted"]), ([1, 2], [2]))
+        self.assertFalse(reply["valid"])
+        self.assertEqual(self.cli("dispatch", "甲", result["batch"])["submitted"], [])
+        self.worker.assert_called_once()
+
+    def test_revocation_during_dispatch_drops_late_reply_and_stops_queue(self):
+        self.fake_vision()
+        def revoke(*args):
+            self.access.return_value = ""
+            return self.vision_reply(*args)
+        self.worker.side_effect = revoke
+        result = self.cli("prepare", "甲", "--dispatch", "--parallel", 1)
+        self.assertEqual(result["submitted"], [1])
+        self.assertEqual(result["fallback"], [1, 2])
+        self.assertEqual(result["ready"], [])
+        self.assertFalse((self.lib / "notes").exists())
+
+    def test_invented_cut_time_requires_review(self):
+        self.fake_vision(20)
+        def reply(*args):
+            payload, done = self.vision_reply(*args).splitlines()
+            msg = json.loads(payload)
+            rows = json.loads(msg["item"]["text"])
+            first = rows[0]["segments"][0]
+            rows[0]["segments"] = [dict(first, end=12.5), dict(first, start=12.5)]
+            msg["item"]["text"] = json.dumps(rows)
+            return json.dumps(msg) + "\n" + done
+        self.worker.side_effect = reply
+        result = self.cli("prepare", "甲", "--dispatch", "--agents", 1)
+        self.assertEqual(result["fallback"], [1])
+        self.assertFalse(result["valid"])
 
     def test_parallel_batch_no_cross_group_or_partial_commit(self):
         self.probe.return_value["duration"] = 1200

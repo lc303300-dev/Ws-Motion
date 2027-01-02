@@ -16,7 +16,7 @@ from typing import Callable, Literal
 
 from motionforge.core.font_registry import FontRegistry
 from motionforge.export.archives import ArchiveWriter, CHUNK_SIZE, SourceFiles
-from motionforge.io import atomic_json, publish_new
+from motionforge.io import atomic_json, publish_new, replace_file
 from motionforge.schema import Project, read_spec
 from motionforge.schema.project import resolve_asset
 from motionforge.studio import source_library
@@ -561,7 +561,7 @@ def pack_bundle(
     }
 
 
-def _rewrite_source_keys(task_dir: Path, mapping: dict[str, str]) -> list[str]:
+def _rewrite_source_keys(task_dir: Path, mapping: dict[str, str], *, verified=None) -> list[str]:
     if not mapping:
         return []
     project_root = task_dir / "project"
@@ -572,19 +572,28 @@ def _rewrite_source_keys(task_dir: Path, mapping: dict[str, str]) -> list[str]:
         if main.is_file():
             candidates.append(main)
         candidates.extend(sorted(project_root.glob("spec.v-*.json")))
-        for spec_file in candidates:
-            doc = read_spec(spec_file)
-            changed = False
-            for asset in doc.get("assets", {}).values():
-                if isinstance(asset, dict) and asset.get("sourceKey") in mapping:
-                    new_key = mapping[asset["sourceKey"]]
-                    if asset["sourceKey"] != new_key:
-                        asset["sourceKey"] = new_key
-                        changed = True
-            if changed:
-                Project.model_validate(doc)
-                atomic_json(spec_file, doc)
-                updated_specs.append(spec_file.name)
+        # Validate all variants before replacing any, keeping only one spec in memory.
+        checked = {}
+        with tempfile.TemporaryDirectory(dir=project_root, prefix=".mf-relink-") as staging:
+            for spec_file in candidates:
+                doc = read_spec(spec_file)
+                if doc.get("cueSources"):
+                    from motionforge.core.cue_media import relink_cues
+                    Project.model_validate(doc)  # Never bless an already stale source identity.
+                    relink_cues(doc, mapping, verified, checked)
+                changed = False
+                for asset in doc.get("assets", {}).values():
+                    if isinstance(asset, dict) and asset.get("sourceKey") in mapping:
+                        new_key = mapping[asset["sourceKey"]]
+                        if asset["sourceKey"] != new_key:
+                            asset["sourceKey"] = new_key
+                            changed = True
+                if changed:
+                    Project.model_validate(doc)
+                    atomic_json(Path(staging) / spec_file.name, doc)
+                    updated_specs.append(spec_file.name)
+            for name in updated_specs:
+                replace_file(Path(staging) / name, project_root / name)
 
     bin_path = task_dir / "02-work" / "source-bin.json"
     if bin_path.is_file():
@@ -717,8 +726,9 @@ def relink_project(
             "strategy": strategy,
         })
 
+    verified = {match["oldKey"]: Path(match["file"]) for match in matched}
+    updated_specs = _rewrite_source_keys(task_dir, key_mapping, verified=verified)
     atomic_json(task_dir / "02-work" / "source-library.json", {"root": str(src_root)})
-    updated_specs = _rewrite_source_keys(task_dir, key_mapping)
     # Persist updated keys in bundle-manifest.json so subsequent relinks remain idempotent
     atomic_json(task_dir / "02-work" / "bundle-manifest.json", manifest)
 
@@ -819,6 +829,7 @@ def _prepare_unpacked(task_dir, destination, manifest, relink_root):
         missing_originals = relink_result["missing"]
     elif originals:
         key_mapping = {}
+        verified = {}
         for entry in originals:
             bundled = entry.get("bundledPath")
             old_key = entry.get("sourceKey")
@@ -835,10 +846,11 @@ def _prepare_unpacked(task_dir, destination, manifest, relink_root):
             new_key = source_key_for(destination / rel)
             if old_key:
                 key_mapping[old_key] = new_key
+                verified[old_key] = source
             entry["sourceKey"] = new_key
         if key_mapping:
             atomic_json(task_dir / "02-work" / "source-library.json", {"root": str(destination / "originals")})
-            _rewrite_source_keys(task_dir, key_mapping)
+            _rewrite_source_keys(task_dir, key_mapping, verified=verified)
             atomic_json(task_dir / "02-work" / "bundle-manifest.json", manifest)
 
     # Validate unpacked specs and check font warnings

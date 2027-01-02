@@ -34,10 +34,15 @@ def capture(project, key, revision, fingerprint, path, inspection, check_cancel=
                           layerStart=layer.start, reverseTrim=layer.reverseTrim,
                           playbackRate=layer.playbackRate, remapped=bool(layer.timeRemap), loop=layer.loop,
                           shot=shot.id if shot else None, takeId=take.id if take else None))
+        if take and take.refs:
+            # Preserve the input identities used at export, even after a card or pick changes.
+            clips[-1]["refIds"] = [ref.assetId for ref in take.refs]
     tracks = [dict(id=t.id, assetId=t.assetId, group=t.group, start=max(start, t.start),
                    end=min(end,t.start+t.dur), mediaStart=t.mediaStart+max(0, start-t.start), gainDb=t.gainDb)
               for t in project.audio.tracks if t.enabled and t.start < end and t.start+t.dur > start]
+    from .frame_comparison import picture_stamp
     return dict(schema=1, project=key, revision=revision, fingerprint=fingerprint,
+                pictureSpec=picture_stamp(project),
                 sha256=file_digest(path,check_cancel), bytes=path.stat().st_size, type=path.suffix.lower(),
                 width=project.meta.renderCanvas.width, height=project.meta.renderCanvas.height,
                 duration=duration, fps=project.meta.fps, frames=inspection.get("fullDecode",{}).get("frames"),
@@ -159,7 +164,25 @@ class PreviewFiles:
 
 
 def catalog_entries(catalog, project):
-    for owner, branch, folder in _folders(catalog, project):
+    yield from _entries(_folders(catalog, project))
+
+
+def version_entries(spec, project, key=None):
+    """Only this version's reports. Hash a movie only when explicitly requested by key."""
+    folder = delivery_for(spec)
+    if folder.resolve() != folder:
+        raise ValueError("交付目录不能使用链接")
+    for row, path, source in _entries([(project, project, folder)]):
+        if key and key not in (row["key"], row["name"]):
+            continue
+        if key:
+            _verify(row, path, source)
+        if source and source["project"] == project:
+            yield row, source
+
+
+def _entries(folders):
+    for owner, branch, folder in folders:
         files, reports = _files(folder, reports=True)
         for filename in sorted(files.keys() | reports.keys()):
             path, stat = files.get(filename, (None, None))
@@ -185,6 +208,17 @@ def catalog_entries(catalog, project):
             yield row, path, source
 
 
+def _verify(row, path, source):
+    if row["state"] == "recorded":
+        try:
+            matches = (file_digest(path) == source["sha256"]
+                       and row["preview"] == _preview_id(row["owner"], path.name, path.stat()))
+        except OSError:
+            row["state"] = "missing"
+        else:
+            row["state"] = "verified" if matches else "changed"
+
+
 def lookup(catalog, project, key="", detail=False, *, previews=None):
     items = []
     for row, path, source in catalog_entries(catalog,project):
@@ -192,16 +226,10 @@ def lookup(catalog, project, key="", detail=False, *, previews=None):
             continue
         if previews is not None and path:
             previews.remember(row, path)
-        if key and detail and row["state"]=="recorded":
-            try:
-                matches = (file_digest(path)==source["sha256"]
-                           and row["preview"]==_preview_id(row["owner"], path.name, path.stat()))
-            except OSError:
-                row["state"]="missing"
-            else:
-                row["state"]="verified" if matches else "changed"
-                if matches:
-                    row["tracks"]=source["tracks"]
-                    row["clips"]=source["clips"]
+        if key and detail:
+            _verify(row, path, source)
+            if row["state"] == "verified":
+                row["tracks"] = source["tracks"]
+                row["clips"] = source["clips"]
         items.append(row)
     return sorted(items,key=lambda row:row["mtime"],reverse=True)

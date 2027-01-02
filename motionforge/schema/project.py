@@ -4,7 +4,7 @@ import re
 from pathlib import Path, PureWindowsPath
 from typing import Annotated, Generic, Literal, TypeVar
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationInfo, model_validator
 
 from motionforge.core.defaults import DEFAULT_FPS
 from motionforge.io import read_spec
@@ -12,6 +12,7 @@ from motionforge.schema.scene3d import Scene3D, SceneID
 from motionforge.schema.finish_mix import Mix
 from motionforge.schema.story import Shot, validate_story
 from motionforge.schema.drama import Episode, validate_drama
+from motionforge.schema.cue_links import DEFER_CUE_PROJECTION, CueBinding, CueRef, CueSource, validate_cue_links
 
 
 def validate_ease(value: str) -> str:
@@ -360,6 +361,23 @@ class Adjustment(Model):
     settings: NeuralSettings | None = None
 
 
+class Shutter(Model):
+    """Degrees relative to the existing nominal frame time, measured at exposure centre."""
+    angle: float = Field(default=180, strict=True, ge=0, le=360)
+    phase: float = Field(default=0, strict=True, ge=-180, le=180)
+    samples: int = Field(default=4, strict=True, ge=1, le=16)
+
+    @property
+    def active(self):
+        return self.angle > 0 and self.samples > 1
+
+
+class TransitionOut(Model):
+    to: str = Field(min_length=1)
+    frames: int = Field(strict=True, ge=3)
+    kind: Literal["dissolve", "wipe-left", "wipe-right", "wipe-up", "wipe-down"] = "dissolve"
+
+
 class Layer(Model):
     grade: ClipGrade | None = None
     finishMix: Mix | None = None
@@ -375,6 +393,10 @@ class Layer(Model):
     blend: Blend = "normal"
     baseMatrix: Matrix | None = None
     transform: Transform = Field(default_factory=Transform)
+    shutter: Shutter | None = Field(default=None, exclude_if=lambda value: value is None)
+    transitionOut: TransitionOut | None = Field(default=None, exclude_if=lambda value: value is None)
+    cueBinding: CueBinding | None = Field(default=None, exclude_if=lambda value: value is None)
+    cueRef: CueRef | None = Field(default=None, exclude_if=lambda value: value is None)
     width: Positive | None = None
     height: Positive | None = None
     assetId: str | None = None
@@ -420,6 +442,11 @@ class Layer(Model):
 
     @model_validator(mode="after")
     def required_fields(self):
+        if self.cueBinding and self.type != "video" or self.cueRef and self.type != "text":
+            raise ValueError("视频层可绑定源字幕，只有文字层可记录字幕条目引用")
+        if self.shutter and self.shutter.active:
+            if self.type in {"null", "precomp"} or self.blend != "normal" or self.effects:
+                raise ValueError(f"{self.id}: 快门需要普通混合且无图层特效的独立二维画面")
         if self.grade is not None and self.type not in ("video", "image"):
             raise ValueError("仅视频和静图片段支持独立调色")
         if self.finishMix is not None and self.type != "video":
@@ -449,6 +476,26 @@ class Composition(Canvas):
     layers: list[Layer]
 
 
+class GainPoint(Model):
+    """dB offset at a clip-local timeline time, independent of source trim."""
+    t: Time
+    db: float = Field(ge=-144, le=48)
+
+
+class BandDuck(Model):
+    lowHz: float = Field(ge=120, le=11700)
+    highHz: float = Field(ge=420, le=12000)
+    envelope: list[GainPoint] = Field(min_length=1, max_length=8192)
+
+    @model_validator(mode="after")
+    def band(self):
+        if self.highHz-self.lowHz < 300:
+            raise ValueError("频段让位至少需覆盖 300 Hz")
+        if any(point.db > 0 for point in self.envelope):
+            raise ValueError("频段让位只能降低该频带的增益")
+        return self
+
+
 class Track(Model):
     id: str
     group: Literal["BGM", "SFX"]
@@ -457,10 +504,29 @@ class Track(Model):
     dur: Positive
     mediaStart: Time = 0
     gainDb: float = 0
+    gainEnvelope: list[GainPoint] = Field(default_factory=list, max_length=8192)
+    duckEnvelope: list[GainPoint] = Field(default_factory=list, max_length=8192)
+    bandDuck: BandDuck | None = Field(default=None, exclude_if=lambda value: value is None)
+    syncLayerId: str | None = Field(default=None, min_length=1)
+    cueBinding: CueBinding | None = Field(default=None, exclude_if=lambda value: value is None)
     fadeIn: Time = 0
     fadeOut: Time = 0
     enabled: bool = True
     comment: str = ""
+
+    @model_validator(mode="after")
+    def audio_controls(self):
+        if self.cueBinding and self.group != "SFX":
+            raise ValueError("对白字幕请绑定 SFX 音轨")
+        for points in (self.gainEnvelope, self.duckEnvelope, self.bandDuck.envelope if self.bandDuck else ()):
+            if points and (points[-1].t > self.dur + 1e-9 or
+                           any(b.t <= a.t for a, b in zip(points, points[1:]))):
+                raise ValueError("包络关键帧需按片段局部秒严格递增，且不能超过片段时长")
+        if any(point.db > 0 for point in self.duckEnvelope):
+            raise ValueError("让位包络只能降低背景增益")
+        if self.syncLayerId and self.group != "SFX":
+            raise ValueError("同期声需明确指定 SFX 音轨")
+        return self
 
 
 class Audio(Model):
@@ -493,13 +559,15 @@ class Project(Model):
     scenes3d: dict[SceneID, Scene3D] = Field(default_factory=dict)
     fonts: dict[str, FontSpec] = Field(default_factory=dict)
     assets: dict[str, Asset] = Field(default_factory=dict)
+    cueSources: dict[Annotated[str, Field(min_length=1, max_length=160, pattern=r"\S")], CueSource] = Field(
+        default_factory=dict, exclude_if=lambda value: not value)
     compositions: dict[str, Composition]
     audio: Audio = Field(default_factory=Audio)
     adjustments: list[Adjustment] = Field(default_factory=list)
     aeOnlyHints: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
-    def references(self):
+    def references(self, info: ValidationInfo):
         validate_story(self.story, self.assets)
         validate_drama(self.drama, self.assets)
         if len({a.id for a in self.adjustments}) != len(self.adjustments):
@@ -519,12 +587,17 @@ class Project(Model):
                 if asset.type != "video" or not source or source.type != "video" or source.neural:
                     raise ValueError(f"assets.{key}: 请保留神经渲染所用的原始视频素材")
         comps = {}
+        linked_cues = bool(self.cueSources)
         for cid, comp in self.compositions.items():
             ids = {layer.id for layer in comp.layers}
             if len(ids) != len(comp.layers):
                 raise ValueError(f"compositions.{cid}.layers contains duplicate IDs")
             for layer in comp.layers:
                 loc = f"compositions.{cid}.layers.{layer.id}"
+                if layer.cueRef or layer.cueBinding:
+                    if cid != "main":
+                        raise ValueError(f"{loc}: 源字幕只支持主合成")
+                    linked_cues = True
                 if layer.parent is not None and layer.parent not in ids:
                     raise ValueError(f"{loc}.parent: unknown layer {layer.parent}")
                 if layer.compId is not None and layer.compId not in self.compositions:
@@ -543,6 +616,8 @@ class Project(Model):
                          f"compositions.{cid}.layers.parent")
             comps[cid] = tuple(layer.compId for layer in comp.layers if layer.compId is not None)
         check_cycles(comps, "compositions")
+        from motionforge.schema.temporal import validate_temporal
+        validate_temporal(self)
         ids = set()
         for track in self.audio.tracks:
             asset = self.assets.get(track.assetId)
@@ -552,7 +627,14 @@ class Project(Model):
                 raise ValueError(f"audio.tracks.{track.id}: duplicate ID")
             if track.fadeIn > track.dur or track.fadeOut > track.dur:
                 raise ValueError(f"audio.tracks.{track.id}: fades cannot exceed duration")
+            if track.syncLayerId:
+                from motionforge.core.audio_timing import sync_segments
+                sync_segments(self, track)
+            if track.cueBinding:
+                linked_cues = True
             ids.add(track.id)
+        if linked_cues and info.context is not DEFER_CUE_PROJECTION:
+            validate_cue_links(self)
         return self
 
 

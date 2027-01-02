@@ -38,7 +38,7 @@ from motionforge.ae.runner import ae_export_supported, ensure_ae_idle, resolve_a
 from motionforge.core.animation import components, NATIVE, tracks
 from motionforge.core.font_registry import FontRegistry
 from motionforge.core import media_video as _media_video
-if not hasattr(_media_video, "video_details"):
+if not hasattr(_media_video, "ProxyBudgetExceeded"):
     importlib.reload(_media_video)
 generate_alpha_web_proxy = _media_video.generate_alpha_web_proxy
 generate_proxy = _media_video.generate_proxy
@@ -104,6 +104,8 @@ def needs_precision_preview(layer):
     """Keep export sampling independent of the browser's live drawing support."""
     if not layer.enabled:
         return False
+    if layer.transitionOut or (layer.shutter and layer.shutter.active):
+        return True
     has_animated_effect = any(e.tracks for e in layer.effects)
     for obj in components(layer):
         for name, _ in tracks(obj):
@@ -200,6 +202,7 @@ class Export(Revision):
     lastFrame: int | None = Field(default=None, ge=0, strict=True)
     mute: bool = Field(default=False, strict=True)
     bgmVariants: list[MusicVariant] | None = Field(default=None, min_length=1)
+    resumeMiB: int = Field(default=0, ge=0, le=65536, strict=True, exclude_if=lambda mib: mib==0)
     hideText: bool = Field(default=False, strict=True)
     hiddenLayers: dict[str, list[str]] | None = None
     engine: Literal["direct", "legacy", "compat"] | None = None
@@ -355,8 +358,16 @@ def changed_time_intervals(old_project, new_project) -> list[tuple[float, float]
     if (old_main.width, old_main.height, old_main.duration) != (new_main.width, new_main.height, new_main.duration):
         return None
     duration = new_main.duration
-    intervals = [(layer.start, layer.out if layer.out is not None else duration)
-                 for layer in affected_layers(old_project, new_project)]
+    changed = tuple(affected_layers(old_project, new_project))
+    intervals = [(layer.start, layer.out if layer.out is not None else duration) for layer in changed]
+    if intervals:
+        # Either source can change pixels on the opposite side of a cut. Include
+        # the old window as well when an edit removes or shortens a transition.
+        from motionforge.schema.temporal import transition_windows
+        keys = {layer.id for layer in changed}
+        fps = new_project.meta.fps
+        intervals.extend((w.start / fps, w.end / fps) for project in (old_project, new_project)
+                         for w in transition_windows(project) if w.left in keys or w.right in keys)
     intervals.sort()
     merged: list[tuple[float, float]] = []
     for start, end in intervals:
@@ -870,6 +881,9 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None, 
                 raise HTTPException(410, "此版本已删除或重新打开，请刷新后再导出。")
             job = {"status": "queued", "format": kind, "revision": revision, "jobId": job_id,
                    "sourceFingerprint": fingerprint, "progress": 0, "projectId": key}
+            resume = options.pop("resume_mib", 0)
+            if resume:
+                job["resumeMiB"] = resume
             if options.get("copy_source"):
                 job["copyMode"] = options["copy_mode"]
                 job["sourceFile"] = options["copy_source"].name
@@ -1290,6 +1304,7 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None, 
                           "nativeReceipts": True, "lightJianying": True}
                 if scope == "timeline":
                     result["spec"] = doc
+                    result["batchGuard"] = True
                     result["previewQualities"] = {mode: {"scale": ratio, "maxEdge": edge}
                                                   for mode, (ratio, edge, _) in RAM_QUALITIES.items()}
                 return result
@@ -1321,7 +1336,10 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None, 
                 if needs_web_proxy(path):
                     with item.proxy_lock:
                         cache = item.root / ".cache/proxy"
-                        path = generate_proxy(path, cache) or generate_alpha_web_proxy(path, cache) or path
+                        try:
+                            path = generate_proxy(path, cache) or generate_alpha_web_proxy(path, cache) or path
+                        except _media_video.ProxyBudgetExceeded:
+                            pass  # Keep the original available if storage is low.
                 return FileResponse(path)
             if kind == "audio":
                 return FileResponse(path)
@@ -1767,7 +1785,7 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None, 
         if body.bgmVariants and (kind != "mp4" or body.mute):
             raise HTTPException(422, "配乐方案仅适用于 MP4，不能同时勾选静音。")
         if kind not in ("mp4", "mov", "webm") and (body.firstFrame is not None or body.lastFrame is not None
-                                                 or body.mute or body.hideText or body.hiddenLayers):
+                                                 or body.mute or body.hideText or body.hiddenLayers or body.resumeMiB):
             raise HTTPException(422, "按帧选段、隐藏图层和静音仅适用于视频导出。")
         try:
             folder = destination(item.store.path, body.outputDirectory, selected_folders, tasks)
@@ -1849,7 +1867,8 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None, 
         return enqueue_export(project, item, kind, sources, revision, source_fingerprint, project=document,
                               engine=engine, bitrate=body.bitrateMbps, folder=folder, name=name,
                               originals_only=body.originalsOnly, include_media=body.includeMedia,
-                              bundle_snapshot=bundle_snapshot, frame_range=frame_range, variants=variants)
+                              bundle_snapshot=bundle_snapshot, frame_range=frame_range, variants=variants,
+                              resume_mib=body.resumeMiB)
 
     @app.get("/api/export/latest")
     def latest_export(project: str | None = None):
@@ -2060,6 +2079,19 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None, 
             raise HTTPException(404, "Unknown audio")
         try:
             data = audio_window.read(item.root, asset.src, v, block)
+            return Response(data, media_type="audio/wav")
+        except (OSError, ValueError, ArithmeticError) as error:
+            raise HTTPException(422, "Audio segment unavailable") from error
+
+    @app.get("/api/synced-audio/{track_id:path}")
+    def synced_audio(track_id: str, block: int, v: str, fingerprint: str, project: str | None = None):
+        item = workspace(project)
+        with item.store.lock:
+            if item.store.digest() != fingerprint:
+                raise HTTPException(409, "Timeline changed")
+            document, _ = item.store.snapshot()
+        try:
+            data = audio_window.synchronized(document, item.root, track_id, v, block)
             return Response(data, media_type="audio/wav")
         except (OSError, ValueError, ArithmeticError) as error:
             raise HTTPException(422, "Audio segment unavailable") from error

@@ -45,6 +45,19 @@ class BlenderTests(unittest.TestCase):
             self.assertEqual(cli.main(["blender", "doctor"]), 1)
             self.assertIn("可选 Blender 模块", self.err.getvalue())
 
+    def test_receive_checks_existing_content_and_rejects_stale_source(self):
+        src = self.work / "source.mov"
+        src.write_bytes(b"original")
+        verified = bridge.signature(src)
+        dest, _ = bridge.copy_media(src, self.spec.parent, False, verified)
+        dest.write_bytes(b"replaced")
+        movie, _ = bridge.copy_media(src, self.spec.parent, False, verified)
+        self.assertEqual(movie.read_bytes(), b"original")
+        src.write_bytes(b"new file")
+        with self.assertRaisesRegex(ValueError, "重新验收"):
+            bridge.copy_media(src, self.spec.parent, False, verified)
+        self.assertEqual(movie.read_bytes(), b"original")
+
     def test_missing_installation_is_local_to_blender(self):
         with patch.object(bridge, "executable", wraps=bridge.executable) as lookup:
             self.assertEqual(cli.main(["validate", str(self.spec)]), 0)
@@ -89,7 +102,8 @@ class BlenderTests(unittest.TestCase):
             self.assertEqual(movie.read_bytes(), source.read_bytes())
             layer["transform"] = {"rotation": 17}
             self.spec.write_text(json.dumps(doc), encoding="utf-8")
-            self.assertEqual(cli.main([*args, "--at", "5.5", "--mute"]), 0)
+            with patch.object(bridge.shutil, "copyfile", side_effect=AssertionError("redundant movie copy")):
+                self.assertEqual(cli.main([*args, "--at", "5.5", "--mute"]), 0)
             again = json.loads(self.spec.read_text(encoding="utf-8"))
             self.assertEqual(again["audio"]["tracks"], [])
             self.assertEqual(len(again["assets"]), 1)

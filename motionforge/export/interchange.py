@@ -93,6 +93,28 @@ def audio_spans(project, root):
 
 def gain_envelope(track, length, fps):
     """Gain in linear units at fade corners and each frame of an overlap."""
+    if track.gainEnvelope or track.duckEnvelope:
+        from .audio_mix import gain_at
+        # Native exchange formats interpolate amplitudes, not decibels. Sample
+        # changing spans at the delivery frame grid, retaining exact corners.
+        edges = {0., length}
+        for point in (*track.gainEnvelope, *track.duckEnvelope):
+            if 0 < point.t < length:
+                edges.add(point.t)
+        for t in (track.fadeIn, track.dur - track.fadeOut):
+            if 0 < t < length:
+                edges.add(t)
+        last = 0.
+        yield 0., gain_at(track, 0.)
+        for stop in sorted(edges - {0.}):
+            a, b = gain_at(track, last), gain_at(track, stop)
+            if a != b or gain_at(track,(last+stop)/2) != a:
+                for i in range(math.floor(last*fps)+1,math.ceil(stop*fps)):
+                    if last < i/fps < stop:
+                        yield i/fps, gain_at(track,i/fps)
+            yield stop,b
+            last = stop
+        return
     gain = 10**(track.gainDb/20)
     edges = {0., length}
     if track.fadeIn:
@@ -279,6 +301,8 @@ def aligned_sources(clips):
 
 def prepare(project, root, directory, cancel, *, premiere=False):
     """Preserve stacking order across cuts and overlapping video/graphics lanes."""
+    from .compatibility import require_editable
+    require_editable(project, "premiere" if premiere else "jianying")
     lanes, lines = [], []
     sources, aligned = {}, {}
     fps = project.meta.fps

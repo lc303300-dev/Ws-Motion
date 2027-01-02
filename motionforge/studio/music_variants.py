@@ -6,7 +6,7 @@ from pathlib import Path
 from pydantic import Field
 
 from motionforge.core.render_plan import audio_tracks
-from motionforge.schema.project import Audio, Model, Positive, Source, Time, Track, resolve_asset
+from motionforge.schema.project import Audio, BandDuck, GainPoint, Model, Positive, Source, Time, Track, resolve_asset
 from .export_destination import export_name
 from .media_import import FORMATS, probe_import
 
@@ -19,15 +19,20 @@ class MusicClip(Model):
     gainDb: float = 0
     fadeIn: Time = 0
     fadeOut: Time = 0
+    gainEnvelope: list[GainPoint] | None = None
+    duckEnvelope: list[GainPoint] | None = None
+    bandDuck: BandDuck | None = None
 
 
 class MusicVariant(Model):
     name: str = Field(min_length=1, max_length=64)
+    mixGainDb: float = Field(default=0, ge=-60, le=0, strict=True, exclude_if=lambda db: db==0)
     # Omit for the current mix. An explicit empty list removes only the music.
     tracks: list[str | MusicClip] | None = None
 
 
 def music_variants(project, root, sources, name, variants, frame_range):
+    from motionforge.export.audio_mix import apply_mix_gain
     music = {t.id: t for t in project.audio.tracks if t.group == "BGM"}
     other = [t for t in project.audio.tracks if t.group != "BGM"]
     start, end = (0, project.meta.duration) if frame_range is None else (
@@ -40,7 +45,7 @@ def music_variants(project, root, sources, name, variants, frame_range):
             raise ValueError("配乐方案名称不能重复。")
         names.add(title.casefold())
         if variant.tracks is None:
-            mixes.append((title, project))
+            mixes.append((title, apply_mix_gain(project,variant.mixGainDb)))
             continue
         assets, tracks = dict(project.assets), list(other)
         used = {t.id for t in other}
@@ -71,11 +76,12 @@ def music_variants(project, root, sources, name, variants, frame_range):
                 while identifier in music or identifier in used:
                     identifier += "_"
                 track = Track(id=identifier, group="BGM", assetId=key, dur=duration,
-                              **clip.model_dump(exclude={"src", "dur"}))
+                              **clip.model_dump(exclude={"src", "dur"},exclude_none=True))
             tracks.append(track)
             used.add(track.id)
         audio = Audio(tracks=tracks)
         if variant.tracks and not any(t.group == "BGM" for t in audio_tracks(audio, start, end)):
             raise ValueError(f"「{label}」的配乐与导出范围没有交集。")
-        mixes.append((title, project.model_copy(update={"assets": assets, "audio": audio})))
+        mix=project.model_copy(update={"assets": assets, "audio": audio})
+        mixes.append((title, apply_mix_gain(mix,variant.mixGainDb)))
     return mixes

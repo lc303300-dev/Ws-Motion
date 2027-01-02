@@ -69,6 +69,77 @@ class AgentSessions(unittest.TestCase):
     def call(self, action, project="cut", **kwargs):
         return cut_agent.execute(project, dict(action=action, **kwargs), self.port)
 
+    def test_selected_message_begin_and_reply_real_port(self):
+        import base64
+        from contextlib import redirect_stdout
+        from datetime import datetime, timezone
+        from io import StringIO
+        from types import SimpleNamespace
+        from motionforge.studio import review, review_rounds, review_thread
+
+        thread = "12345678-1234-1234-1234-123456789abc"
+        state = self.call("inspect", summary=True)
+        body = server.MotionMessage(text="请关闭这里的音乐", fingerprint=state["fingerprint"],
+                                    kind="audio", clipId="bg", seconds=1, destination=review_thread.tag(thread),
+                                    cut=server.CutContext(selected=["audio:bg"]))
+        now = datetime.now(timezone.utc)
+        notes, context = review_rounds.motion_note(server.ProjectStore(self.spec), "cut", body, now)
+        ticket = review.Round(id="req", createdAt=now.isoformat(), fingerprint=body.fingerprint,
+                              notes=notes, motion=context, state="queued", thread=body.destination)
+        tasks = server.TASKS
+        path = review_thread.sheet_path(tasks, "cut")
+        atomic_json(path, review.Sheet(projectId="cut", rounds=[ticket]).model_dump())
+        with patch.object(review_thread, "queue_message") as send:
+            review_thread.queue(thread, "cut", ticket, SimpleNamespace(studio_port=self.port))
+        message = send.call_args.args[1]
+        self.assertIn("--begin", message)
+        self.assertNotIn(body.text, message)
+        self.assertNotIn("audio:bg", message)
+        token = base64.urlsafe_b64encode(b"cut").decode("ascii")
+
+        def run(action, *args, since=None):
+            flags = ["--since", since] if since else []
+            cmd = ["review_thread", "--begin", "--port", str(self.port), *flags, action, token, "req", *args]
+            with patch.object(sys, "argv", cmd), patch.object(review_thread, "TASKS", tasks), \
+                    patch.dict("os.environ", CODEX_THREAD_ID=thread), redirect_stdout(StringIO()) as buf:
+                review_thread.main()
+                return json.loads(buf.getvalue())
+
+        data = run("read")
+        self.assertEqual(data["text"], body.text)
+        self.assertNotIn("experience", data)
+        start = data["begin"]
+        self.assertEqual(start["rows"][0]["key"], "audio:bg")
+        self.assertEqual(start["summary"]["tracks"]["music"], 1)
+        again = run("read", since=start["cursor"])
+        self.assertEqual(again["text"], body.text)
+        self.assertEqual(again["cut"], data["cut"])
+        self.assertTrue(again["begin"]["unchanged"])
+        self.assertNotIn("rows", again["begin"])
+        cold = run("read", since="0" * 24)
+        self.assertTrue(cold["begin"]["reset"])
+        self.assertEqual(cold["begin"]["rows"], start["rows"])
+        self.assertTrue(review.read_sheet(path, "cut").rounds[0].acknowledged)
+        with patch("motionforge.studio.cut_brief.begin", side_effect=review_thread.HTTPException("disconnected")):
+            error = run("read")
+            self.assertIn("disconnected", error["beginError"])
+            self.assertEqual(error["text"], body.text)
+        result = self.call("revise", requestId="bg.1", since=start["cursor"], dryRun=False,
+                           sets={"audio:bg":{"enabled":False}}, check=False)
+        self.assertTrue(result["verified"])
+        self.assertFalse(result["saved"]["audio:bg"]["enabled"])
+        stale = run("read", since=start["cursor"])
+        self.assertEqual(stale["text"], body.text)
+        self.assertNotIn("begin", stale)
+        self.assertIn("已变化", stale["beginError"])
+        self.assertEqual(run("reply", "已关闭音乐"), "已回写")
+        self.assertEqual(review.read_sheet(path, "cut").rounds[0].reply, "已关闭音乐")
+        with patch("motionforge.studio.cut_brief.begin", side_effect=AssertionError("round closed")):
+            closed = run("read")
+            self.assertTrue(closed["closed"])
+            self.assertNotIn("begin", closed)
+            self.assertEqual(closed["text"], body.text)
+
     def tab(self, project="cut"):
         url = f"ws://127.0.0.1:{self.port}/ws/agent?" + urlencode(dict(project=project))
         ws = self.enterContext(connect(url, proxy=None))
@@ -512,3 +583,18 @@ class AgentSessions(unittest.TestCase):
         self.assertNotEqual(first["pid"], second["pid"])
         self.assertEqual(second, rpc()["mcp"])
         self.assertNotEqual(first["loadedSignature"], second["loadedSignature"])
+        start = rpc(dict(action="begin", target="audio:bg"))
+        params = dict(action="revise", since=start["cursor"], requestId="wire",
+                      sets={"audio:bg":{"gainDb":-5}}, check=False)
+        draft = subprocess.run([sys.executable, "-X", "utf8", "-m", "motionforge", "cut", "cut",
+                               "--port", str(self.port), "--request", json.dumps(params)],
+                               cwd=self.root, encoding="utf-8", capture_output=True, check=True, timeout=30)
+        trial = json.loads(draft.stdout)
+        self.assertTrue(trial["dryRun"])
+        result = rpc(dict(params, dryRun=False, previewId=trial["previewId"]))
+        self.assertTrue(result["verified"])
+        self.assertEqual(result["saved"]["audio:bg"], {"gainDb":-5})
+        delta = rpc(dict(action="begin", target="audio:bg", mode="delta", since=start["cursor"]))
+        self.assertTrue(delta["delta"])
+        self.assertEqual(delta["rows"][0]["item"]["gainDb"], -5)
+        self.assertEqual(rpc(dict(action="undo", revision=result["revision"]))["revision"], 2)

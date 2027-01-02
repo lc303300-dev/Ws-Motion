@@ -186,7 +186,7 @@ def material(vi, folder, item, w, asr=False, *, audio=False, reader=None):
         result = dict(**w, version=1, pages=pkt["pages"], step=.5, tracks=tracks,
                       audioErrors=pkt["audioErrors"], sidecars=item["sidecars"])
         origin = saved or pkt
-        for key in ("decoder", "decoderFallback"):
+        for key in ("decoder", "decoderFallback", "timestamps"):
             if key in origin:
                 result[key] = origin[key]
         vi.save(cache, result)
@@ -358,9 +358,10 @@ def split(vi, folder, batch_id, agents):
     plan = base / "team.json"
     if plan.exists():
         team = vi.read(plan)
-        if team["agents"] != agents:
+        if agents is not None and team["agents"] != agents:
             raise ValueError("该批已分组，保持原分组。名额不足可按组分轮执行")
     else:
+        agents = agents or vi.DEFAULT_GROUPS
         team = dict(agents=agents, groups=partition(materials, agents),
                     draftHash=hashlib.sha256((base / "answers.json").read_bytes()).hexdigest())
         vi.save(plan, team)
@@ -370,13 +371,14 @@ def split(vi, folder, batch_id, agents):
         inputs = sub / "materials.json"
         output = sub / "answers.json"
         if not inputs.exists():
-            vi.save(inputs, [{k: by_key[key][k] for k in ("key", "start", "end", "pages", "step", "error")
+            vi.save(inputs, [{k: by_key[key][k] for k in ("key", "start", "end", "pages", "step", "error", "timestamps")
                               if k in by_key[key]} for key in keys])
         if not output.exists():
             vi.save(output, [drafts[key] for key in keys])
         prompt = (
             f"你是画面标注子 Agent {n:02}。只读「{inputs}」和其中的全部 pages，"
             f"只写「{output}」。保留全部 key 和原片起止秒，填写 visual 与 tags。"
+            "只读带时间戳的有效格，末页无时间戳的空格不属于原片。"
             "主体动作写 motion，背景相对画框的位移和尺度变化写 camera，不能确定时写无法判断。"
             "可见模糊、遮挡、泛白写 condition。相邻段同一主体沿用可核实的外观称谓。"
             "小物件和工具看不清时只写形状，疑点单写 uncertain，不把猜测放入正文和标签。正文时间只写本段范围。"
@@ -449,7 +451,12 @@ def accept(vi, folder, data, batch_id, *, check=False):
         except (ValueError, OSError, KeyError, TypeError) as exc:
             errors[i] = dict(file=str(path), reason=str(exc))
     if check:
-        return dict(batch=batch_id, valid=not errors, ready=ready, errors=errors,
+        held = []
+        for i in errors:
+            receipt = base / f"agent-{i:02}" / "cli.json"
+            if receipt.is_file() and vi.read(receipt)["state"] in ("started", "unconfirmed"):
+                held.append(i)
+        return dict(batch=batch_id, valid=not errors, ready=ready, errors=errors, held=held,
                     review=[dict(key=n["key"], start=r["start"], end=r["end"],
                                  timeRange=vi.invalid_times(r), uncertain=r.get("uncertain"))
                             for n in notes for r in n["segments"] if vi.invalid_times(r) or r.get("uncertain")],
