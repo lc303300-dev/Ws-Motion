@@ -144,9 +144,15 @@ Studio 地址为 `http://127.0.0.1:8765`。点击编辑器顶部「返回首页�
 
 在「设置 → 本机应用」用每行右侧的开关授权 Agent。Blender 和 Ableton Live 默认关闭，WsMJ 保留已有状态。开关按本机工作区保存，打开设置只读取授权状态，点「重新检测」只检查已开启的应用。三维任务优先使用内置 Three.js 和 Cinema。关闭后 WsMotion 不再检测或调用对应应用，已经运行的任务和应用会保留。开启 Blender 会执行后台自检，开启 Live 只查询连接。
 
-### Codex CLI · 批量生图
+### CLI
 
-首次使用在「设置 → 本机应用」打开 **Codex CLI · 批量生图**。显示「已就绪」表示已检测到本机程序、ChatGPT 登录和可用的图片输入模型。检测不会生图。此开关默认关闭，单张内置生图和「发送给 Agent」始终可以独立使用。
+「设置 → 本机应用 → CLI」分别管理 Codex CLI 和 Antigravity CLI。关闭后停止新调用。
+
+**Antigravity CLI** 使用本机已登录的 agy。用户开启后，Agent 可用 `python -m motionforge.antigravity --models` 查询模型，再用 `python -m motionforge.antigravity --model "<Gemini 模型名>"` 从标准输入读取 UTF-8 提示词。仅发送获准交给 Gemini 的内容，使用 Google 账号额度。检测只查询模型，实际请求使用计划模式。
+
+#### Codex CLI
+
+首次使用在「设置 → 本机应用 → CLI」打开 **Codex CLI**。显示「已就绪」表示已检测到本机程序、ChatGPT 登录和可用的图片输入模型。检测不会生图。此开关默认关闭，单张内置生图和「发送给 Agent」始终可以独立使用。
 
 分镜和素材卡选中两张起自动显示批量入口，同一镜头的多个版本也计入总数。可从草稿点「去设置开启」，原页保留选择、画幅和文字。确认生成后使用 ChatGPT 额度，最多同时生成 20 张，无需绑定接收对话。「仅建任务」随时可用。关闭开关会停止未启动的任务，已开始的图片继续回填。重新开启不会补发旧任务，也不会自动切到付费 API。详见[生图批次流程](knowledge/guides/story-canvas.md#生图批次流程)。
 

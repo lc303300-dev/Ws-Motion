@@ -25,12 +25,20 @@
         <button id="check-apps" type="button" data-icon="sync">重新检测</button>
       </div>
       <p class="minor">开关按工作区保存。关闭后阻止新调用，已运行的应用和任务会保留。内置三维工作室、Three.js 和 Cinema 可独立使用。</p>
+      <h3>CLI</h3>
       <div class="provider-row" id="codex" role="group" aria-labelledby="codex-label">
-        <div><strong id="codex-label">Codex CLI · 批量生图</strong><span id="codex-detail" class="minor"></span></div>
-        <button class="app-switch" type="button" role="switch" aria-label="允许 Codex CLI 批量生图"
+        <div><strong id="codex-label">Codex CLI</strong><span id="codex-detail" class="minor"></span></div>
+        <button class="app-switch" type="button" role="switch" aria-label="允许 Agent 调用 Codex CLI"
                 aria-describedby="codex-detail" aria-checked="false" disabled></button>
         <b aria-live="polite">等待检测</b>
       </div>
+      <div class="provider-row" id="antigravity" role="group" aria-labelledby="antigravity-label">
+        <div><strong id="antigravity-label">Antigravity CLI</strong><span id="antigravity-detail" class="minor">通过 Google 账号调用 Gemini。</span></div>
+        <button class="app-switch" type="button" role="switch" aria-label="允许 Agent 通过 Antigravity CLI 调用 Gemini"
+                aria-describedby="antigravity-detail" aria-checked="false" disabled></button>
+        <b aria-live="polite">等待检测</b>
+      </div>
+      <h3>创作工具</h3>
       <div class="provider-row" id="blender" role="group">
         <div><strong>Blender</strong><span class="minor"></span></div>
         <button class="app-switch" type="button" role="switch" aria-label="允许 Agent 调用 Blender" aria-checked="false" disabled></button>
