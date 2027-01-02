@@ -150,6 +150,8 @@ Studio 地址为 `http://127.0.0.1:8765`。点击编辑器顶部「返回首页�
 
 「设置 → AI 服务 → CLI」分别管理 Codex CLI 和 Antigravity CLI。关闭后停止新调用。
 
+开启后可在各自的下拉框中指定工作区模型，保存后从下一次调用生效。Codex 的「自动」按任务选择 Agent 模型，手动选择不会改变内置生图工具的模型。仅文本模型无法接收图片。Antigravity 可指定 Gemini 模型，选择「由 Agent 指定」时使用命令行传入的模型。已在设置中指定时，可直接向 `python -m motionforge.antigravity` 的标准输入提供提示词。
+
 **Antigravity CLI** 使用本机已登录的 agy。用户开启后，Agent 可用 `python -m motionforge.antigravity --models` 查询模型，再用 `python -m motionforge.antigravity --model "<Gemini 模型名>"` 从标准输入读取 UTF-8 提示词。仅发送获准交给 Gemini 的内容，使用 Google 账号额度。检测只查询模型，实际请求使用计划模式。
 
 #### Codex CLI

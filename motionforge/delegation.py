@@ -38,12 +38,16 @@ def discover(*, vision=False):
         raise ValueError("当前 CLI 缺少只读执行所需参数，未投递")
     client = codex_queue.CodexQueue(model_probe=(exe, env))
     try:
-        worker = codex_images.select_worker(exe, client.models(), modalities=("text", "image") if vision else ("text",))
+        preferred = codex_images.local_apps.cli_model("codex")
+        worker = codex_images.select_worker(exe, client.models(), preferred=preferred,
+                                            modalities=("text", "image") if vision else ("text",))
+    except codex_images.ImageError as exc:
+        raise ValueError(str(exc)) from None
     finally:
         client.close()
     command = [exe, "exec", *FLAGS, *[v for feature in DISABLE for v in ("--disable",feature)],
                "--model", worker.model, "--effort", worker.effort, "--", "-"]
-    return command, env, dict(model=worker.model, effort=worker.effort, basis="catalog description")
+    return command, env, dict(model=worker.model, effort=worker.effort, basis="Studio" if preferred else "catalog description")
 
 
 def _safe(value):

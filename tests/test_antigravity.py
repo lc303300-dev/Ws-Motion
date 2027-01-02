@@ -8,6 +8,37 @@ from motionforge import antigravity as cli
 
 
 class GeminiTests(unittest.TestCase):
+    def test_cli_model_selection(self):
+        from motionforge.studio import codex_images as images
+        apps = cli.local_apps
+        rows = [dict(model=name, inputModalities=inputs,
+                     supportedReasoningEfforts=[dict(reasoningEffort="low")])
+                for name, inputs in [("mini", ["text", "image"]), ("chosen", ["text", "image"]),
+                                     ("text", ["text"])]]
+        with tempfile.TemporaryDirectory() as folder, patch.object(apps, "APP_DIR", Path(folder)), \
+                patch.object(images, "model_catalog", return_value=("codex", rows, "test")) as catalog, \
+                patch.object(cli.shutil, "which", return_value="agy.exe"), patch.object(subprocess, "run") as run:
+            with self.assertRaises(ValueError):
+                apps.cli_models("codex")
+            catalog.assert_not_called()
+            for name in ("codex", "antigravity"):
+                (apps.APP_DIR / name).touch()
+            apps.cli_models("codex", "chosen")
+            self.assertEqual(apps.cli_models("codex")["model"], "chosen")
+            self.assertEqual(images.preflight().model, "chosen")
+            apps.cli_models("codex", "text")
+            with self.assertRaises(images.ImageError):
+                images.preflight()
+            apps.cli_models("codex", "")
+            self.assertEqual(images.preflight().model, "mini")
+            run.return_value = subprocess.CompletedProcess([], 0, "gemini-light\tGemini Light\nother\tOther")
+            with self.assertRaises(ValueError):
+                apps.cli_models("antigravity", "other")
+            apps.cli_models("antigravity", "gemini-light")
+            cli.invoke(prompt="问题")
+            self.assertIn("gemini-light", run.call_args.args[0])
+            self.assertEqual(apps.cli_model("codex"), "")
+
     @unittest.skipUnless(cli.os.name == "nt", "Windows login console")
     def test_login_only_on_explicit_enable_and_once(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(cli.local_apps, "APP_DIR", Path(folder)), \

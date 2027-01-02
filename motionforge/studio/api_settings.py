@@ -334,10 +334,10 @@ def _public(doc, cli, *, studio=False):
     if studio:
         # Keep the existing permission markers authoritative. Listing providers
         # must never discover a disabled executable or start a model probe.
-        from .local_apps import NATIVE, permission
+        from .local_apps import NATIVE, permission, cli_model
         for app, categories in (("codex", ["text", "image"]), ("antigravity", ["text"])):
             pool.append({"id": app + "-cli", "name": NATIVE[app], "group": "cli",
-                         "kind": app, "localApp": app, "managed": True,
+                         "kind": app, "localApp": app, "managed": True, "model": cli_model(app),
                          "categories": categories, "enabled": bool(permission(app))})
     return {"pool": pool}
 

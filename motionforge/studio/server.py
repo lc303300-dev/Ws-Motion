@@ -1045,6 +1045,29 @@ def create_app(path: Path, *, tasks: Path = TASKS, shutdown=None, restart=None, 
     def read_api_settings():
         return api_settings.read(studio=True)
 
+    @app.get("/api/settings/cli/{name}/models")
+    @app.put("/api/settings/cli/{name}/models")
+    async def cli_model_settings(name: str, request: Request):
+        import subprocess
+        from .local_apps import cli_models
+        model = None
+        if request.method == "PUT":
+            if request.headers.get("X-Studio-Action") != "select-" + name:
+                raise HTTPException(403, "请从本机设置页操作")
+            try:
+                data = await request.json()
+            except ValueError:
+                raise HTTPException(400, "无效的模型选择。") from None
+            if not isinstance(data, dict) or not isinstance(data.get("model"), str):
+                raise HTTPException(400, "无效的模型选择。")
+            model = data["model"]
+        try:
+            return await run_in_threadpool(cli_models, name, model)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+        except (OSError, subprocess.SubprocessError):
+            raise HTTPException(503, "无法读取或保存模型，请重试。") from None
+
     @app.get("/api/settings/apps")
     def app_switches():
         from motionforge.studio.local_apps import app_permissions

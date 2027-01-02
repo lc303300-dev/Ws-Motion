@@ -55,6 +55,63 @@ const openAccounts = dreaminaDialog(request, button, (updated, message) => {
   status(message);
 });
 
+const cliCatalogs = new Map();
+function cliPicker(row) {
+  const name = row.localApp;
+  const url = "/api/settings/cli/" + name + "/models";
+  const select = document.createElement("select");
+  select.className = "cli-model";
+  select.setAttribute("aria-label", row.name + " 模型");
+  const automatic = name === "codex" ? "自动" : "由 Agent 指定";
+  select.add(new Option(row.model || automatic, row.model));
+  select.disabled = true;
+  if (!row.enabled) return select;
+  select.title = "正在读取模型…";
+  if (!cliCatalogs.has(name)) {
+    cliCatalogs.set(name, fetch(url, {cache:"no-store"}).then(async response => {
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail);
+      return data;
+    }));
+  }
+  const pending = cliCatalogs.get(name);
+  pending.then(data => {
+    if (pending !== cliCatalogs.get(name)) return;
+    row.model = data.model;
+    select.replaceChildren(new Option(automatic, ""));
+    for (const [id, label] of Object.entries(data.options)) select.add(new Option(label, id));
+    if (row.model && !Object.hasOwn(data.options, row.model)) {
+      select.add(new Option(row.model + "（不可用）", row.model));
+    }
+    select.value = row.model;
+    select.disabled = false;
+    select.title = "选择后自动保存，下一次调用生效";
+  }).catch(error => {
+    if (pending !== cliCatalogs.get(name)) return;
+    cliCatalogs.delete(name);
+    select.title = error.message;
+    select.options[0].text = row.model || "模型读取失败，请刷新";
+    if (row.model) {
+      select.add(new Option(automatic, ""));
+      select.disabled = false;
+    }
+  });
+  select.addEventListener("change", () => withControls("正在保存模型…", async () => {
+    const response = await fetch(url, {
+      method:"PUT", headers:{"Content-Type":"application/json", "X-Studio-Action":"select-" + name},
+      body:JSON.stringify({model:select.value}),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.detail);
+    row.model = data.model;
+    if (row.model) cliCatalogs.set(name, Promise.resolve(data));
+    else cliCatalogs.delete(name);
+    results.delete(row.id);
+    return row.name + " 模型已保存。";
+  }));
+  return select;
+}
+
 function buildProviderRow(row) {
   const entry = document.createElement("article");
   entry.className = "provider-row";
@@ -86,6 +143,7 @@ function buildProviderRow(row) {
   const probe = button("测试连接", () => row.localApp ? checkLocalProvider(row) : test(row));
   if (row.localApp) {
     entry.id = row.localApp;
+    actions.append(cliPicker(row));
     probe.disabled = !row.enabled;
   }
   if (row.kind === "dreamina") {
@@ -335,6 +393,7 @@ async function withControls(message, operation) {
 }
 
 function load() {
+  cliCatalogs.clear();
   return withControls("正在读取 AI 服务…", async () => {
     state = await request();
     results.clear();
@@ -357,6 +416,7 @@ async function watchLogin(id, ticket) {
       if (ticket !== loginWatch || !state.pool.includes(row) || !row.enabled) return;
       if (result.status === "未登录") continue;
       row.enabled = result.enabled ?? row.enabled;
+      cliCatalogs.delete("antigravity");
       results.set(id, {ok: result.status === "已就绪", message: result.status + " · " + result.detail});
       render();
       status(row.name + " · " + result.status);
@@ -379,6 +439,7 @@ function checkLocalProvider(row, action = "") {
     if (!response.ok) throw new Error("无法读取 CLI 状态，请刷新重试。");
     const result = await response.json();
     if (typeof result.enabled === "boolean") row.enabled = result.enabled;
+    cliCatalogs.delete(name);
     if (action) {
       try {
         localStorage.setItem("motion.app-switch", String(Date.now()));
@@ -640,6 +701,7 @@ async function refreshSwitches() {
     for (const row of state.pool) {
       if (!row.localApp || typeof flags[row.localApp] !== "boolean" || row.enabled === flags[row.localApp]) continue;
       row.enabled = flags[row.localApp];
+      cliCatalogs.delete(row.localApp);
       if (row.localApp === "antigravity") loginWatch++;
       results.delete(row.id);
       changed = true;

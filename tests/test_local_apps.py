@@ -95,8 +95,7 @@ class LocalAppsTest(unittest.TestCase):
                      supportedReasoningEfforts=[dict(reasoningEffort="low")])]
             ready = check_app("codex")
             self.assertEqual(ready["status"],"已就绪")
-            self.assertIn("test-light", ready["detail"])
-            self.assertIn(str(cli.PARALLEL), ready["detail"])
+            self.assertEqual(ready["detail"], "已检测到 Codex 模型，使用 ChatGPT 账号额度。")
             env = login.call_args.kwargs["env"]
             self.assertNotIn("OPENAI_API_KEY",env)
             self.assertNotIn("CODEX_THREAD_ID",env)

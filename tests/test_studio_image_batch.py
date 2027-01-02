@@ -76,6 +76,7 @@ class BatchTests(unittest.TestCase):
         (self.apps / "codex").touch()
         config = cli.Worker("codex.exe", "light", "low", cli.authorization())
         self.check = self.enterContext(patch.object(cli, "preflight", return_value=config))
+        self.enterContext(patch.object(cli.local_apps, "codex_status", return_value=("已就绪", "测试账号")))
         self.generate = self.enterContext(patch.object(cli, "run", return_value=self.sample))
         self.real_run = original_run
         self.gate = threading.Event()
@@ -315,7 +316,7 @@ class BatchTests(unittest.TestCase):
         with self.assertRaises(HTTPException) as error:
             self.send(draw=dict(cards=ids,permission=cli.PERMISSION))
         self.assertEqual(error.exception.status_code, 403)
-        self.assertIn("本机应用", error.exception.detail)
+        self.assertIn("AI 服务 → CLI", error.exception.detail)
         intent = dict(episode=desk.NAME,cards=ids,**self.stamp())
         preview = self.agent_request(**intent)
         self.assertEqual(preview["parallel"],0)
@@ -363,7 +364,7 @@ class BatchTests(unittest.TestCase):
         target = self.tasks.parent / "cancelled"
         self.switch("disable")
         with patch.object(cli.subprocess, "Popen") as start:
-            with self.assertRaisesRegex(cli.ImageError,"本机应用"):
+            with self.assertRaisesRegex(cli.ImageError,"AI 服务 → CLI"):
                 self.real_run(config,"晨光","16:9",[],target)
             self.switch("enable")
             with self.assertRaisesRegex(cli.ImageError,"授权已变化"):

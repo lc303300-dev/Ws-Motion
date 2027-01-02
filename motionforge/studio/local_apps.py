@@ -159,11 +159,56 @@ _probes = {}
 def codex_status():
     from . import codex_images
     try:
-        worker = codex_images.preflight()
+        exe, rows, _ = codex_images.model_catalog()
+        codex_images.select_worker(exe, rows, modalities=("text",), preferred=cli_model("codex"))
     except codex_images.ImageError as exc:
         return exc.status, str(exc)
-    return "已就绪", (f"已登录 ChatGPT · 任务分派和图像生成（最多并行 {codex_images.PARALLEL} 张） · "
-                   f"{worker.model} · 使用 ChatGPT 额度")
+    return "已就绪", "已检测到 Codex 模型，使用 ChatGPT 账号额度。"
+
+
+def cli_model(name):
+    if name not in ("codex", "antigravity"):
+        raise ValueError("不支持的 CLI。")
+    try:
+        return json.loads((APP_DIR / (name + "-model.json")).read_text(encoding="utf-8"))["model"]
+    except FileNotFoundError:
+        return ""
+
+
+def cli_models(name, selected=None):
+    from motionforge.io import atomic_json
+    from . import codex_images
+    current = cli_model(name)
+    require_enabled(name)
+    token = permission(name)
+    options = {}
+    if selected != "":
+        if name == "codex":
+            try:
+                exe, rows, _ = codex_images.model_catalog()
+            except codex_images.ImageError as exc:
+                raise ValueError(str(exc)) from None
+            for row in rows:
+                try:
+                    worker = codex_images.select_worker(exe, [row], modalities=("text",))
+                except codex_images.ImageError:
+                    continue
+                suffix = "" if "image" in row["inputModalities"] else "（仅文本）"
+                options[worker.model] = worker.model + suffix
+        else:
+            from motionforge.antigravity import gemini_models, invoke
+            options = gemini_models(invoke())
+        if not options:
+            raise ValueError("没有可用模型，请测试连接。")
+    with _locks[name]:
+        if not token or permission(name) != token:
+            raise ValueError("授权已变化，请刷新。")
+        if selected is not None:
+            if selected and selected not in options:
+                raise ValueError("模型不可用，请刷新列表。")
+            atomic_json(APP_DIR / (name + "-model.json"), {"model": selected})
+            current = selected
+    return {"model": current, "options": options}
 
 
 def permission(name):

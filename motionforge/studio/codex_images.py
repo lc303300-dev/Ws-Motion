@@ -65,7 +65,7 @@ class Worker:
     authorization: str | None = None
 
 
-def select_worker(exe, rows, *, modalities=("text", "image")):
+def select_worker(exe, rows, *, modalities=("text", "image"), preferred=""):
     """Rank visible multimodal workers by advertised economy, never a version number.
 
     model/list currently exposes descriptions, not credit prices. Prefer a declared
@@ -82,6 +82,8 @@ def select_worker(exe, rows, *, modalities=("text", "image")):
     matches = []
     for pos, row in enumerate(rows):
         model = row.get("model") or row.get("id")
+        if preferred and model != preferred:
+            continue
         if (row.get("hidden") or not isinstance(model, str) or not re.fullmatch(r"[\w][\w.:/-]*", model)
                 or not set(modalities).issubset(row.get("inputModalities") or [])):
             continue
@@ -95,6 +97,8 @@ def select_worker(exe, rows, *, modalities=("text", "image")):
         rank = (tier, legacy, efforts.index(effort), pos)
         matches.append((rank, Worker(str(exe), model, effort)))
     if not matches:
+        if preferred:
+            raise ImageError("指定的 Codex 模型不可用或不支持本次输入，请在 AI 服务中重新选择。")
         if "image" not in modalities:
             raise ImageError("没有可用的文本推理模型，未提交。")
         raise ImageError("没有找到可接收图片且支持推理档位选择的 Codex 模型，未提交。")
@@ -106,15 +110,11 @@ def environment():
     return {k: v for k, v in os.environ.items()
             if not k.upper().endswith(("_API_KEY", "_TOKEN"))
             and not k.upper().startswith("OPENAI_")
-            and k.upper() not in {"CODEX_THREAD_ID", "CODEX_TURN_ID", "CODEX_API_BASE_URL"}}
+            and k.upper() not in {"CODEX", "CODEX_THREAD_ID", "CODEX_TURN_ID", "CODEX_API_BASE_URL"}}
 
 
-def preflight():
-    from .api_settings import APISettings
+def model_catalog():
     access = require_access()
-    policy = APISettings().catalog().get("policy", {})
-    if not policy.get("image", "").startswith("default_agent_builtin"):
-        raise ImageError("当前工作区没有启用 Agent 内置生图。")
     exe = codex_queue.executable()
     if not exe or not Path(exe).is_absolute() or not Path(exe).is_file():
         raise ImageError("请安装 Codex 或检查本机可执行程序路径。", "未安装")
@@ -131,12 +131,23 @@ def preflight():
     require_access(access)
     client = codex_queue.CodexQueue(model_probe=(exe, env))
     try:
-        worker = select_worker(exe, client.models())
-        return replace(worker, authorization=require_access(access))
+        rows = client.models()
+        return exe, rows, require_access(access)
     except (OSError, ValueError, TypeError, AttributeError):
         raise ImageError("读取 Codex 可用模型失败，未提交。") from None
     finally:
         client.close()
+
+
+def preflight():
+    from .api_settings import APISettings
+    require_access()
+    policy = APISettings().catalog().get("policy", {})
+    if not policy.get("image", "").startswith("default_agent_builtin"):
+        raise ImageError("当前工作区没有启用 Agent 内置生图。")
+    exe, rows, access = model_catalog()
+    worker = select_worker(exe, rows, preferred=local_apps.cli_model("codex"))
+    return replace(worker, authorization=access)
 
 
 def command(worker, inputs):

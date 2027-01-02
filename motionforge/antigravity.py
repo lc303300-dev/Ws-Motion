@@ -1,6 +1,7 @@
 """Permission-gated Gemini text requests via the user's Antigravity CLI."""
 import argparse
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -35,8 +36,21 @@ def open_login():
     return "等待登录", "请在 Antigravity 终端完成 Google 登录，返回设置页后将自动检测。"
 
 
+def gemini_models(output):
+    options = {}
+    for line in output.splitlines():
+        fields = line.split(maxsplit=1)
+        if fields and re.fullmatch(r"gemini-[\w.-]+", fields[0]):
+            options[fields[0]] = fields[-1]
+    return options
+
+
 def invoke(model=None, prompt=None):
     local_apps.require_enabled("antigravity")
+    if prompt is not None:
+        model = local_apps.cli_model("antigravity") or model
+        if not model:
+            raise ValueError("请在 AI 服务中选择 Gemini 模型，或使用 --model 指定。")
     exe = shutil.which("agy.exe" if os.name == "nt" else "agy")
     if not exe:
         raise FileNotFoundError("请安装 Antigravity CLI 并将 agy 加入 PATH。")
@@ -72,20 +86,24 @@ def status():
         return "检测超时", "请在终端检查 agy models。"
     except (OSError, ValueError) as exc:
         return "未就绪", str(exc)
-    if "gemini" not in models.lower():
+    options = gemini_models(models)
+    if not options:
         return "未就绪", "agy models 未列出 Gemini，请检查登录和模型权限。"
+    selected = local_apps.cli_model("antigravity")
+    if selected and selected not in options:
+        return "未就绪", "指定的 Gemini 模型已不可用，请重新选择。"
     return "已就绪", "已检测到 Gemini 模型，使用 Google 账号额度。"
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    options = parser.add_mutually_exclusive_group(required=True)
+    options = parser.add_mutually_exclusive_group()
     options.add_argument("--models", action="store_true")
     options.add_argument("--model", help="Gemini model from agy models. Read prompt from stdin.")
     args = parser.parse_args()
     try:
         local_apps.require_enabled("antigravity")
-        print(invoke(args.model, sys.stdin.buffer.read().decode("utf-8") if args.model else None))
+        print(invoke() if args.models else invoke(args.model, sys.stdin.buffer.read().decode("utf-8")))
     except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
         parser.error("Gemini 调用超时。" if isinstance(exc, subprocess.TimeoutExpired) else str(exc))
 
