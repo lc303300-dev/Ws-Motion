@@ -362,6 +362,9 @@ print(sorted({"numpy","cv2","skia","av","motionforge.studio.server"}.intersectio
             self.assertEqual(status_default["projectCount"], 30)
             self.assertEqual(len(status_default["projects"]), 20)
             self.assertEqual(status_default["omittedProjects"], 10)
+            status_five = mcp_server._call_tool("wsmotion_studio_status", {"limit": 5})
+            self.assertEqual(status_five["projects"], sorted(fake_projects, reverse=True)[:5])
+            self.assertEqual(status_five["omittedProjects"], 25)
             status_all = mcp_server._call_tool("wsmotion_studio_status", {"limit": 0})
             self.assertEqual(len(status_all["projects"]), 30)
             self.assertEqual(status_all["omittedProjects"], 0)
@@ -378,7 +381,10 @@ print(sorted({"numpy","cv2","skia","av","motionforge.studio.server"}.intersectio
         resp = json.loads(proc.stdout.strip())
         text = resp["result"]["content"][0]["text"]
         self.assertNotIn("\n  ", text)
-        self.assertEqual(len(json.loads(text)["projects"]), 5)
+        # A newly updated workstation can have zero production projects.
+        status = json.loads(text)
+        self.assertEqual(len(status["projects"]), min(status["projectCount"], 5))
+        self.assertEqual(status["omittedProjects"], max(0, status["projectCount"] - 5))
 
     def test_one_call_start_preserves_existing_history(self):
         health = dict(service="motionforge-studio", tasksRoot=str(server.TASKS),
