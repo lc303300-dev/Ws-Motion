@@ -1,0 +1,61 @@
+"""Permission-gated Gemini text requests via the user's Antigravity CLI."""
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+from .studio import local_apps
+
+
+def invoke(model=None, prompt=None):
+    local_apps.require_enabled("antigravity")
+    exe = shutil.which("agy.exe" if os.name == "nt" else "agy")
+    if not exe:
+        raise FileNotFoundError("请安装 Antigravity CLI 并将 agy 加入 PATH。")
+    args = ["models"]
+    if model is not None:
+        if not model.lower().startswith("gemini") or not prompt or not prompt.strip():
+            raise ValueError("请指定 agy models 中的 Gemini 模型并提供非空提示词。")
+        args = ["--mode", "plan", "--model", model, "-p", prompt]
+    with TemporaryDirectory(dir=local_apps.APP_DIR) as folder:
+        local_apps.require_enabled("antigravity")
+        result = subprocess.run(
+            [os.path.abspath(exe), *args], cwd=folder, stdin=subprocess.DEVNULL,
+            capture_output=True, encoding="utf-8", errors="replace",
+            timeout=180 if model else 15, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if result.returncode or not result.stdout.strip():
+        raise ValueError("请在终端运行 agy 完成登录，并用 agy models 核对模型及账号权限。")
+    return result.stdout.strip()
+
+
+def status():
+    try:
+        models = invoke()
+    except FileNotFoundError as exc:
+        return "未安装", str(exc)
+    except subprocess.TimeoutExpired:
+        return "检测超时", "请在终端检查 agy models。"
+    except (OSError, ValueError) as exc:
+        return "未就绪", str(exc)
+    if "gemini" not in models.lower():
+        return "未就绪", "agy models 未列出 Gemini，请检查登录和模型权限。"
+    return "已就绪", "已检测到 Gemini 模型，使用 Google 账号额度。"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    options = parser.add_mutually_exclusive_group(required=True)
+    options.add_argument("--models", action="store_true")
+    options.add_argument("--model", help="Gemini model from agy models. Read prompt from stdin.")
+    args = parser.parse_args()
+    try:
+        local_apps.require_enabled("antigravity")
+        print(invoke(args.model, sys.stdin.buffer.read().decode("utf-8") if args.model else None))
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        parser.error("Gemini 调用超时。" if isinstance(exc, subprocess.TimeoutExpired) else str(exc))
+
+
+if __name__ == "__main__":
+    main()

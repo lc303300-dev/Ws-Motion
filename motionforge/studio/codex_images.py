@@ -23,7 +23,7 @@ from . import codex_queue, local_apps
 
 PARALLEL = 20
 PERMISSION = "codex-cli-builtin-images"
-DISABLED = "请在设置 → 本机应用中开启 Codex CLI，解锁批量生图。"
+DISABLED = "请在设置 → 本机应用 → CLI 中开启 Codex CLI。"
 ROOT = Path(__file__).resolve().parents[2]
 HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 INSTRUCTIONS = (

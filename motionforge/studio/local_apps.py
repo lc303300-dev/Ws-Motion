@@ -16,9 +16,10 @@ APP_DIR = Path(__file__).resolve().parents[2] / ".motionforge/apps"
 FINISHING = {"ae": "After Effects", "pr": "Premiere Pro", "jianying": "剪映专业版"}
 FINISHING_FORMATS = {"ae": "分层 AEP 与资源", "pr": "Premiere XML 与资源", "jianying": "剪映草稿 ZIP"}
 NATIVE = {"blender": "Blender", "ableton": "Ableton Live 12 Suite", "codex": "Codex CLI", **FINISHING}
+NATIVE["antigravity"] = "Antigravity CLI"
 SWITCH = ("enable", "disable")
 APP_ACTIONS = {"blender": SWITCH, "codex": SWITCH, "ableton": (*SWITCH, "start"),
-               "wsmj": (*SWITCH, "start"), "wsmj-fast": SWITCH, **dict.fromkeys(FINISHING, SWITCH)}
+               "antigravity": SWITCH, "wsmj": (*SWITCH, "start"), "wsmj-fast": SWITCH, **dict.fromkeys(FINISHING, SWITCH)}
 
 
 def require_enabled(name):
@@ -160,7 +161,7 @@ def codex_status():
         worker = codex_images.preflight()
     except codex_images.ImageError as exc:
         return exc.status, str(exc)
-    return "已就绪", (f"已登录 ChatGPT · 最多同时生成 {codex_images.PARALLEL} 张 · "
+    return "已就绪", (f"已登录 ChatGPT · 任务分派和图像生成（最多并行 {codex_images.PARALLEL} 张） · "
                    f"{worker.model} · 使用 ChatGPT 额度")
 
 
@@ -192,8 +193,9 @@ def finishing_apps(permissions=None):
 def _off(name):
     if name in FINISHING:
         return dict(enabled=False, status="未启用", detail="仍可关联工程、查历史及使用文件交付。")
-    detail = ("开启后可批量生图，使用 ChatGPT 额度。单张生图和发送给 Agent 不受影响。"
-              if name == "codex" else "开启后允许 Agent 调用。")
+    detail = {"codex": "允许 Agent 分派任务和生成图像，使用 ChatGPT 额度。",
+              "antigravity": "允许 Agent 通过 agy 调用 Gemini，使用 Google 账号额度。"
+              }.get(name, "开启后允许 Agent 调用。")
     return {"enabled": False, "status": "未启用", "detail": detail}
 
 
@@ -228,6 +230,9 @@ def _native(name, action, start):
             status, detail = blender_status()
         elif name == "codex":
             status, detail = codex_status()
+        elif name == "antigravity":
+            from motionforge.antigravity import status as agy_status
+            status, detail = agy_status()
         else:
             status, detail = ensure_live() if start else live_status()
         with lock:
