@@ -87,7 +87,7 @@
 
 整理分组、提意见或保存文字不授权生成。用户明确要生图时，依[资料卡生图](drama.md#资料卡生图)核对本轮 `draw`、`drawing` 和 `storyDraw` 的卡号、参考角色、顺序及画幅。只处理本轮 pending 任务。
 
-- 单张默认当前对话内置生图。两张及以上默认用 `storyGenerate` 试算，用户在「设置 → 本机应用」开启 Codex CLI 后，核对预览和 `imageBatchEnabled` 再由 Studio 调度。沿用轻量思考模型与最低可用推理档，图片用最佳内置模型和最高可用画质。已由 Studio 接管的批次只跟进原回执，不再投递。
+- 单张默认当前对话内置生图。两张及以上默认用 `storyGenerate` 试算，用户在「设置 → AI 服务 → CLI」开启 Codex CLI 后，核对预览和 `imageBatchEnabled` 再由 Studio 调度。沿用轻量思考模型与最低可用推理档，图片用最佳内置模型和最高可用画质。已由 Studio 接管的批次只跟进原回执，不再投递。
 - `{"action":"storyDraw","key":"本轮回执号","limit":10}` 查询状态。需要手动交图时用 `storyFiles` 带本轮 `key` 和 `taskId` 试算、回填，再查 `candidates` 和 `earlierImages`。不改当前选图。仅用户明确选择付费线路才可按该线路的回执执行。
 
 ## 提示词、选组与回执

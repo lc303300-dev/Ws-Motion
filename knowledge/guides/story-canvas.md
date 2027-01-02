@@ -105,7 +105,7 @@
 
 ### 对话中的独立图片批次
 
-先读 `wsmotion_workspace` 的 `settings` 区域、`apps` 路径，确认 `codex` 已由用户开启。开关位于「设置 → 本机应用 → CLI → Codex CLI」。关闭时仍可整理清单和试算 `storyGenerate`，返回 `imageBatchEnabled: false` 时不得提交。开启或检测不会消耗生图额度。停用时保留已经开始的任务，旧队列不会自动恢复。
+先读 `wsmotion_workspace` 的 `settings` 区域、`apps` 路径，确认 `codex` 已由用户开启。开关位于「设置 → AI 服务 → CLI → Codex CLI」。关闭时仍可整理清单和试算 `storyGenerate`，返回 `imageBatchEnabled: false` 时不得提交。开启或检测不会消耗生图额度。停用时保留已经开始的任务，旧队列不会自动恢复。
 
 用户明确要生成多张、且 Studio 没有代为发起时，Agent 将本次已授权的工作区图片和要求整理进任务的 `02-work`，用 UTF-8 保存 JSON。每项提供唯一短编号、画幅、提示词和可选的有序图片路径。相对路径从清单所在目录起算。
 

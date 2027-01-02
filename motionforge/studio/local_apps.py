@@ -24,7 +24,8 @@ APP_ACTIONS = {"blender": SWITCH, "codex": SWITCH, "ableton": (*SWITCH, "start")
 
 def require_enabled(name):
     if not permission(name):
-        raise ValueError(f"请先在设置 → 本机应用中开启 {NATIVE[name]}，允许 Agent 调用。")
+        group = "AI 服务 → CLI" if name in ("codex", "antigravity") else "本机应用"
+        raise ValueError(f"请先在设置 → {group}中开启 {NATIVE[name]}，允许 Agent 调用。")
 
 
 def blender_status():

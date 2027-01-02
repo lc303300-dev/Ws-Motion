@@ -518,18 +518,21 @@ async function checkApp(name, action = "") {
 }
 
 const appPanel = $("apps-heading").closest("section");
-const appRows = [...appPanel.querySelectorAll(".provider-row")];
-async function checkApps() {
-  $("check-apps").disabled = true;
+const nativeRows = [...appPanel.querySelectorAll(".provider-row")];
+const cliRows = [...$("cli-list").querySelectorAll(".provider-row")];
+const appRows = [...nativeRows, ...cliRows];
+async function checkApps(button, rows) {
+  button.disabled = true;
   try {
-    await Promise.all(appRows.map(row => checkApp(row.id)));
+    await Promise.all(rows.map(row => checkApp(row.id)));
     await refreshSwitches();
   } finally {
-    $("check-apps").disabled = false;
+    button.disabled = false;
   }
 }
 
-$("check-apps").addEventListener("click", () => checkApps());
+$("check-apps").addEventListener("click", () => checkApps($("check-apps"), nativeRows));
+$("check-cli").addEventListener("click", () => checkApps($("check-cli"), cliRows));
 for (const row of appRows) {
   const toggle = row.querySelector(".app-switch");
   toggle.addEventListener("click", () => checkApp(row.id, toggle.getAttribute("aria-checked") === "true" ? "disable" : "enable"));

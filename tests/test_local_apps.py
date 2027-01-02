@@ -74,7 +74,7 @@ class LocalAppsTest(unittest.TestCase):
                 patch.object(cli.subprocess, "run") as login, patch.object(cli.subprocess, "Popen") as launch, \
                 patch.dict(os.environ, OPENAI_API_KEY="never-forward", CODEX_THREAD_ID="private"):
             self.assertFalse(check_app("codex")["enabled"])
-            with self.assertRaisesRegex(cli.ImageError,"本机应用"):
+            with self.assertRaisesRegex(cli.ImageError,"AI 服务 → CLI"):
                 cli.preflight()
             find.assert_not_called()
             find.return_value = None
