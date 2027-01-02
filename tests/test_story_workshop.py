@@ -269,6 +269,11 @@ class WorkshopTests(unittest.TestCase):
     def test_partial_return_closed_receipt_and_stale_candidate(self):
         self.save(card("a","character","小叶"),card("b","scene","小站"))
         key = self.send(draw=dict(cards=["a","b"],permission=BUILTIN))
+        with patch("motionforge.studio.story_draw.prompt", side_effect=AssertionError), \
+                patch("motionforge.studio.story_draw._manifest", side_effect=AssertionError):
+            status = self.batch(key,mode="status")
+        self.assertEqual(status["pending"], 2)
+        self.assertNotIn("jobs", status)
         jobs = self.batch(key)["jobs"]
         before = self.stamp()
         self.land(key,jobs[:1],dry=True)
@@ -284,6 +289,7 @@ class WorkshopTests(unittest.TestCase):
         self.save(dict(op="storyCard",card=dict(id="a",description="改为长发")))
         self.assertEqual(self.data()["earlierImages"], {"a":[first["assetId"]]})
         review_thread.receipt(self.tasks, "demo", key, "只回填了第一张")
+        self.assertTrue(self.batch(key,mode="status")["closed"])
         after = self.batch(key)
         self.assertEqual([r["state"] for r in after["jobs"]],["returned","closed"])
         self.assertNotIn("prompt", after["jobs"][1])

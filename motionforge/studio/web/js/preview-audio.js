@@ -99,6 +99,19 @@ function cues(project, from, to) {
     if (track.enabled === false || end <= from || start >= to) continue;
     const {url, audioWindow: pcm} = project.assets[track.assetId] || {};
     if (!url) continue;
+    if (track.syncLayerId || track.bandDuck) {
+      // Fetch only imminent timeline windows. The server applies the source
+      // time map, fades and gain, so the client must not apply them twice.
+      const query = new URL(url, location.href).searchParams;
+      query.set("fingerprint", project.fingerprint);
+      for (let block = Math.floor(Math.max(0, from-start)/8); start+block*8 < end; block++) {
+        query.set("block", block);
+        const at = start+block*8, base = block ? -.02 : 0;
+        rows.push({track:{start, dur:track.dur}, at, end:Math.min(end, at+8), base:block*8+base,
+                   url:"/api/synced-audio/"+encodeURIComponent(track.id)+"?"+query});
+      }
+      continue;
+    }
     if (!pcm || !url.startsWith("/media/")) {
       rows.push({track, url, at:start, end, base:0});
       continue;
@@ -137,6 +150,30 @@ function fade(param, start, end, up, at, length, when) {
   for (const t of [start, end, at + length]) {
     if (t > at && t <= at + length) param.linearRampToValueAtTime(value(t), when + (t - at));
   }
+}
+
+// Linear decibels map to exponential amplitude. Handle late starts and seeks
+// inside a ramp, not just playback from the first frame.
+function gainCurve(param, track, from, duration, when) {
+  const curves = [track.gainEnvelope, track.duckEnvelope].filter(points => points?.length);
+  const dbAt = (points, time) => {
+    let lo = 0, hi = points.length;
+    while (lo < hi) {
+      const i = (lo + hi) >>> 1;
+      if (points[i].t <= time) lo = i + 1; else hi = i;
+    }
+    if (!lo || lo === points.length) return points[Math.max(0, lo-1)].db;
+    const a = points[lo-1], b = points[lo];
+    return a.db + (b.db-a.db) * (time-a.t) / (b.t-a.t);
+  };
+  const value = t => 10 ** (curves.reduce((db,c) => db + dbAt(c,t), track.gainDb || 0) / 20);
+  param.setValueAtTime(value(from), when);
+  const times = new Set([from+duration]);
+  for (const points of curves) for (const p of points) {
+    if (p.t > from && p.t < from+duration) times.add(p.t);
+  }
+  for (const t of [...times].sort((a,b) => a-b))
+    param.exponentialRampToValueAtTime(value(t), when+(t-from));
 }
 
 export class PreviewAudio {
@@ -212,7 +249,9 @@ export class PreviewAudio {
     const audio = context.createBufferSource();
     audio.buffer = buffer;
     const gain = context.createGain(), fadeIn = context.createGain(), fadeOut = context.createGain();
-    gain.gain.value = 10 ** ((track.gainDb || 0) / 20);
+    if (track.gainEnvelope?.length || track.duckEnvelope?.length)
+      gainCurve(gain.gain, track, at-start, length, when);
+    else gain.gain.value = 10 ** ((track.gainDb || 0) / 20);
     fade(fadeIn.gain, start, start + (track.fadeIn ?? 0), true, at, length, when);
     fade(fadeOut.gain, end - (track.fadeOut ?? 0), end, false, at, length, when);
     audio.connect(gain).connect(fadeIn).connect(fadeOut).connect(context.destination);

@@ -4,6 +4,10 @@
 
 ## 选模块
 
+制片先读核心硬约束。创作时用 `wsmotion_workspace(area="guides",path="core",query="当前要解决的问题")`，一次带回规则和一条[经验](#创作经验)。已收到相应经验或只执行明确指令时省略 query。专项用 `文档名/标题`，例如 `agent-cut-workspace/小改`。重名时用序号。同一查询完整读过后传 since，新增内容按 nextOffset 续读。
+
+需同时查应用开关与 API 池时用 `settings --path access`，一次返回与 settings/apps 相同的 apps 和精简服务列表 pool。可用 `--query dreamina-cli` 按 ID 精确筛选。缺项不能推断有权限。按返回的 nextOffset 续页，核对 enabled 和 available 后再查所需模型与报价。
+
 ```powershell
 python -m motionforge workspace areas
 python -m motionforge workspace projects --query 片名 --fields id,title
@@ -14,7 +18,7 @@ python -m motionforge workspace overview --project ID
 
 | 范围 | area | 可查内容 |
 | --- | --- | --- |
-| 全局 | commands、guides、search | CLI 参数、指南章节、灵感库检索 |
+| 全局 | commands、guides、search、experience | CLI 参数、指南章节、灵感库检索、创作经验与工具入口 |
 | 全局 | capabilities | 原生能力、应用开关、精修入口、额度与可选的 CLI 分工。无宿主探测 |
 | 全局 | projects、settings、neural、report | 项目库、本机应用与 API 池开关、神经增强状态、报告 |
 | 工程 | overview、versions、references、review | 工程概要、版本、项目参考、审片记录 |
@@ -55,7 +59,9 @@ MCP 示例为 `{"area":"motion","project":"ID","path":"main/layers/title/transfo
 
 ## 换窗口接着改
 
-续作先用 `python -m motionforge handoff "项目名"`。同一原片重复使用时，项目、版本、素材和实际使用位置分别核对。取完整版本 ID，查看 `versionFocus` 中有明确依据的位置。多个版本或目标仍有歧义时只问能区分它们的那一点。示例均为虚构项目。
+剪辑已知完整版本 ID 时优先用 `wsmotion_cut begin`，复用返回的 handoff、决定、大纲和目标。需要定位项目时先用 `python -m motionforge handoff "项目名"`。同一原片重复使用时，项目、版本、素材和实际使用位置分别核对。取完整版本 ID，查看 `versionFocus` 中有明确依据的位置。多个版本或目标仍有歧义时只问能区分它们的那一点。示例均为虚构项目。
+
+同一窗口仍有上次结果时，begin 的同一查询可带 `mode=delta`、`since=上次 begin 的 cursor`。新窗口先取完整摘要。按目标查 `facts`，确认改法后用 `revise` 合并试算、提交、回读、校验和验帧。操作与续页见[连续修改](agent-cut-workspace.md#连续修改)和[批量修改](agent-cut-workspace.md#批量修改)。
 
 ```powershell
 python -m motionforge workspace continuity --project coast --fields key,shotIds,neighbors,sourceIn,sourceOut,handles
@@ -84,7 +90,11 @@ python -m motionforge workspace settings --path credits
 
 本地 `.motionforge/agent-runs` 保存输入指纹、用量、耗时与核对结果。`reviewRequired` 时主 Agent 对照原版、证据和最新指示验收 observations、evidence 与 unknowns，再由唯一执行方写入。当前入口以目录描述选择经济模型和最低可用档位。用量和墙钟时间分别比较，不能直接推算账单。
 
-## 清理旧预览
+## 查看磁盘占用与清理旧预览
+
+执行 `python -m motionforge workspace storage` 或调用 `wsmotion_workspace(area="storage")`。只在请求时扫描 `tasks/` 与 `.motionforge/` 的文件元数据。用 `--path groups --limit 50` 展开分类。容量以字节计，freeBytes 是当前盘剩余空间，uniqueBytes 将硬链接去重后计算文件长度，不能直接当作可释放空间。多链接文件单计在 sharedFiles，最大目录和其他分类不再重复计算。skipped 表示跳过的链接或无法访问的条目。interruptedDeletion 是旧版删除中断、仍可恢复的工程。_cache 可能含模型、资源库和工具。
+
+Studio 自动预览直接使用长边不超过 960 像素的兼容 H.264 或 VP8/VP9 WebM 原片。后台转码按项目共用 1 GiB 的代理预算，达到预算时保留已有文件，停止为该素材生成后台副本。播放必须转码的素材时可以按需超出项目预算。两种转码都按剩余空间预留 2 GiB，空间不足时回退到原片，浏览器可能无法直接播放部分编码。原片与导出画质不变。
 
 需要节省磁盘时，在仓库根目录执行 `python -m scripts.clean_preview_cache`，默认只统计当前任务里超过 7 天的本地视频代理。先结束相关预览和转码，核对 count、bytes，确认要清理后传 `--clear 本次返回的token`。清单有变化时不会沿用旧确认。可用 `--days` 指定保留天数，两次使用相同参数。
 
@@ -104,3 +114,37 @@ MCP 用 `{"area":"report","resultId":"RESULT_ID","path":"shots/98"}`。报告存
 依赖完整通用报告的脚本用 `python -m motionforge --raw <命令>` 或环境变量 `MOTIONFORGE_RAW=1`。支持 `--json 文件` 的报告命令仍写入完整文件。专用分页、指令文本、交互协议保留各自约定，`--raw` 不取消它们自己的分页和字段选择。
 
 同一会话首次阅读即梦指南可用 `python -m motionforge dreamina-guides ad --receipt`。完整读过后复查用 `python -m motionforge dreamina-guides ad --if-read GUIDE_ID`，内容变化时重新返回全文。新会话不可复用未阅读的 ID。
+## 创作经验
+
+策划、分镜、生图与视频提示词、动效、三维、运镜、剪辑、调色、声音或创作复核出现新取舍时，主动取一条。用短问题、已知 ID 或中英文线索，不传私有路径、整篇简报或素材。明确改字、固定数值、纯导出、启动和用户拒绝参考时跳过。不要按题材给整条片归类。
+
+| 已有上下文 | Agent 的下一步 |
+| --- | --- |
+| Studio 创作消息 | 读本轮回执，已有合用的 `experience` 就复用。仍须遵守核心规则。 |
+| 首次开工 | `area=guides path=core query=跟拍`，首屏 `experience` 附一条建议和可选工具。 |
+| 已读 core，有新取舍 | `area=experience path=auto query=跟拍`。同一问题不按镜头、素材或尝试次数重复查。 |
+| 误匹配或无命中 | 从 `other` 或 `paths` 按语义选 ID，例如 `av-camera/follow`。需要释义时查 `experience path=map`，可用 `fields=av-sound` 缩小目录。 |
+
+结合素材、任务和已确认的决定，采用、调整或拒绝建议。选一项有意义的检查验证结果。工具名供发现，是否测镜头、试排或试混由 Agent 决定。建议不写入用户决定，不改变只读、确认、授权或费用边界。仅在确有必要时测相关片段。不要自动整批扫描。
+
+`auto` 每次只给一个结果。例行操作可返回 `skipped`。过长的分册条目按 `fallback` 直达。若返回 `unavailable`，按已有规则和用户要求继续，安装排障时再用 `verify`。工具失效不能代替原有的授权和核价检查。按需从 `packs` 的分册查 `guides 分册名/index`。
+
+```powershell
+python -m motionforge workspace guides --path core --query "相机跟拍"
+python -m motionforge workspace experience --path auto --query "声音先入"
+python -m motionforge workspace experience --path map
+python -m motionforge workspace experience --query "先听见脚步，再看见人"
+python -m motionforge workspace experience --path av-visual/crop --fields when,try,check
+python -m motionforge workspace experience --path map --fields av-camera
+python -m motionforge workspace experience --path av-camera/R003 --fields moves
+python -m motionforge workspace experience --path av-camera/R003/1 --fields axes,phase,curve
+python -m motionforge workspace experience --path verify
+```
+
+中英文问题按本地线索检索，默认只返回一条完整选择和少量其他 ID。`data=null` 表示没有足够线索。明确的 `path` 可直接读，分册路径可配 `query` 限定范围。按 `nextOffset` 换一条，同条件复查用 `since`。`fields=obs,check` 可取案例依据和复核方法。`guides av/quick` 或 `guides av/index` 适合先看可用范围。单条经验不改变创作要求，不自动给工程分类或触发制作。实际工具按 [工作台按需检查](workbench-quality.md) 查询。
+
+`fields=try,check,tools` 可以一起取可选工具名。`tools.workspace` 为本机可查的 area，`tools.cut` 为查询或试算入口，用 `describe` 查用法。`tools.guide` 指向完整工作台中的按需指南。独立经验包只提供检索，不启动这些工具。缺少专用入口可返回 `tools=null`。
+
+`av-camera/R003` 按同一公开号读取运镜片段。`/1` 是动作序号，`/flow/1` 是按原镜头序号起算的第一页观察，每页 40 镜。单位和证据边界见 `guides av-camera/units` 与 `av-camera/coverage`。按需在本机用 [cameraMotion](camera-motion.md) 核对素材、主合成或已收录轨迹。画面运动不直接指认拍摄设备或机位。
+
+`verify` 用于发布和迁移验收，正常制作跳过。返回逻辑版本、记录数、决策数、独立案例数、运镜覆盖、可选图和扩展分册数量。批次流程见 [视频参考研究](../../docs/engineering/reference-study.md)。

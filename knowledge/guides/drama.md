@@ -99,7 +99,7 @@
 
 跟随 `nextOffset`。只处理 `pending`。不重做 `returned`、`closed` 或 `blocked`。检查现有文件和任务记录，防止尚未回填的结果被重复提交。使用返回的 `prompt` 和 `inputs`，第一个参考就是第一张，不能依文件名重新排序或添加其他图片。角色卡第一张为三联或七视图模板，角色照片只放第二张。省略 recipe.template 为横版三联，指定 `seven` 为竖版七视图。场景卡按项目效果图、全局风格图的顺序，做 16∶9 无人物空镜。镜头卡的构图图在前，后接实际所选卡。道具为方图。
 
-- **多张并行**　当 `drawing.permission` 为 `codex-cli-builtin-images`，Studio 已经接管。用 `storyDraw` 核对 `handledByStudio`、`running`、`waiting`、`returned` 和 `blocked`，不再手动提交或回填。运行记录和输出保存在 `02-work/codex-images/<回执号>/<任务号>/`。若出现 `interrupted` 或其他异常，先核对原记录、输出和审核状态，避免重复消耗。
+- **多张并行**　当 `drawing.permission` 为 `codex-cli-builtin-images`，Studio 已经接管。用 `{"action":"storyDraw","mode":"status","key":"本次回执ID","waitSeconds":30}` 只查进度，可等待 0 至 30 秒。核对 `handledByStudio`、`running`、`waiting`、`returned` 和 `blocked`，不再手动提交或回填。运行记录和输出保存在 `02-work/codex-images/<回执号>/<任务号>/`。若出现 `interrupted` 或其他异常，先核对原记录、输出和审核状态，避免重复消耗。
 - **单张或原对话授权**　当 `drawing.permission` 为 `builtin-images-only` 时，只在当前对话使用内置生图能力。按工具实际能力排队，不另开对话、不切付费线路。先回填已完成的部分。额度不足时保留已完成的任务和剩余任务号。
 - **即梦并发**　只有 `drawing.permission` 为 `wsmedia-dreamina-explicit-paid-max-100` 时才能走这条路。检查即梦账号、启用状态、实际整批报价、参考限制。超 100 积分或报价不清就暂停。禁止拆单、切换线路和自动重试。按实际报价传 `{"action":"storyDraw","mode":"manifest","key":"本次回执ID","quotedCredits":80}`，示例金额不能代替实际报价。返回本机清单路径和预期 `job`，此时没有提交。用 WsMedia 的 `batch_image` 查询原 `job_key`，已创建的批次只查进度。仅在明确未创建且授权仍有效时，用返回的 `manifest_path`、工程仓库绝对路径 `workspace_root` 和本次付费确认执行一次 `start`。固定即梦线路、至多 10 路并发。核对返回的批次号，跟进 `status` 到终态。遇到 `needs_review` 保留原提交号，缺图、超时或失败不自动补发。
 

@@ -51,6 +51,7 @@ output = Path(os.environ["MOTIONFORGE_RUN"]) / job["output"]
 ```
 
 - 每阶段记录状态、运行日志路径和主产物摘要。检查脚本、显式 inputs、阶段配置、上游版本与摘要、当前主产物 SHA-256 后复用。附属帧和外链不会自动遍历，请将外部依赖列入 inputs，或更新 revision。序列内部用 native.resume_frames 单独核验帧。修改依赖、Blender 或驱动版本时主动更新 revision。
+- 同一 revision 内每阶段另记最近四个已完成方案的路径和摘要。切回之前的参数时先按上述条件核对，命中即可复用。切换 revision 重置复用记录，历史文件仍保留。
 - 工作目录使用进程锁。中断后先确认旧 Blender 子进程已退出，再用原命令重新运行。状态文件记录最近写入的进度，不能证明进程仍在运行。异常退出不会自行唤醒 Agent。每次重跑的失败阶段使用新运行目录。
 - timeout 为单次启动允许的秒数，默认不限。reserveMiB 只在执行前检查可用磁盘。retries 默认 0，最多 3，仅适合可安全重跑的脚本。未通过质量检查会停下，避免盲目重复。review 仅对 .blend 生效，默认阻止 empty，传空 block 数组只记录。可选 empty、dark、bright、flat、edge、outside、above、below，后两项须给出 subject、groundZ。
 - 接手时先读 workflow.json 和失败阶段的报告、原图与脚本。核实后修改脚本，用同一命令接续。确认有意效果时可调整该阶段的 block。任务决定、依赖版本与待查镜头写入 brief，不能只靠进程日志恢复创作判断。

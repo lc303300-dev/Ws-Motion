@@ -80,8 +80,18 @@ def folder(path):
     return cache
 
 
-def save(path, data):
+def _cache(path, brief):
     base = folder(path)
+    if brief:
+        base /= "brief"
+        if base.resolve() != base:
+            raise ValueError("选区缓存不能为链接")
+    return base
+
+
+def save(path, data, *, brief=False):
+    # Selection queries must never evict the before/after snapshots for a render.
+    base = _cache(path, brief)
     token = fingerprint(data)[:24]
     file = base / (token + ".json")
     if file.is_symlink():
@@ -99,24 +109,40 @@ def save(path, data):
     return token
 
 
-def previous(path, token):
+def previous(path, token, *, brief=False):
     if not isinstance(token, str) or not re.fullmatch("[0-9a-f]{24}", token):
         raise ValueError("无效的接力 cursor")
-    base = folder(path)
-    file = (base / (token + ".json")).resolve()
-    if file.parent != base or not file.is_file():
+    base = _cache(path, brief)
+    file = base / (token + ".json")
+    if file.resolve() != file or not file.is_file():
         raise ValueError("接力记录不存在、已过期或属于其他版本，请重新获取 context")
     data = json.loads(file.read_text(encoding="utf-8"))
-    if fingerprint(data)[:24] != token or data["version"] != path.name:
+    if (not isinstance(data, dict) or fingerprint(data)[:24] != token or data.get("version") != path.name
+            or data.get("project") != fingerprint(str(path.parent))):
         raise ValueError("接力记录损坏，请重新获取 context")
     return data
 
 
 def differences(old, new):
+    from .timeline_delta import reordered
+
     result = {}
-    for name in ("sections", "notes", "rows"):
+    for name in ("sections", "notes"):
         a, b = old[name], new[name]
         result[name] = sorted(k for k in a.keys() | b.keys() if a.get(k) != b.get(k))
+    # Indices are local to layer, audio and adjustment lists. Compare surviving
+    # IDs in timeline order, including when a cache writer sorted its JSON keys.
+    def in_order(items):
+        return dict.fromkeys(sorted(items, key=lambda k: (k.partition(":")[0], items[k][3])))
+
+    a, b = old["rows"], new["rows"]
+    common = a.keys() & b.keys()
+    moved = reordered(in_order(a), in_order(b))
+    changed = moved | (a.keys() ^ b.keys()) | {k for k in common if a[k][:3] != b[k][:3]}
+    result["rows"] = sorted(changed)
+    shifted = sum(a[k][3] != b[k][3] for k in common - changed)
+    if shifted:
+        result["reindexed"] = shifted
     return result
 
 
@@ -172,25 +198,78 @@ def checkpoint(path, project_id, since=None, *, offset=0, limit=12):
 
 
 def affected_times(path, doc, since, count):
+    return preview_page(path, doc, since, count)[0]
+
+
+def _window_samples(windows):
+    """Pick a frame from each overlapping group before adding extra boundaries."""
+    groups = []
+    for start, end in sorted(windows):
+        if groups and start <= groups[-1][1]:
+            groups[-1] = (start, min(end, groups[-1][1]))
+        else:
+            groups.append((start, end))
+    return [(a + b) // 2 for a, b in groups]
+
+
+def preview_page(path, doc, since, count, offset=0):
+    """A deterministic order gives short changes priority and allows safe paging."""
+    if type(offset) is not int or offset < 0:
+        raise ValueError("验帧 offset 需要非负整数")
     old = previous(path, since)
     new = snapshot(path, doc)
     diff = differences(old, new)
-    if diff["sections"] or (not diff["rows"] and old["fingerprint"] != new["fingerprint"]):
-        return None  # Cannot localize changes in global settings, assets or precomps.
+    global_change = bool(diff["sections"] or (not diff["rows"] and old["fingerprint"] != new["fingerprint"]))
+    if global_change and not diff["rows"]:
+        if offset:
+            raise ValueError("全局设置或素材已变，请从头检查")
+        return None, {}  # Global settings, assets or precomps cannot be localized.
     fps, duration = doc["meta"]["fps"], doc["meta"]["duration"]
     last = frame_count(duration, fps) - 1
-    frames = set()
+    windows, cuts = set(), set()
     for key in diff["rows"]:
         if key.startswith("audio:"):
             continue
+        spans = []
         for data in (old, new):
             if key in data["rows"]:
                 _, start, end, _ = data["rows"][key]
                 a, b = max(0, frame_count(start, fps)), min(last, frame_count(end, fps)-1)
                 if a <= b:
-                    frames.update((a, (a+b)//2, b))
-    selected = sorted(frames)
+                    windows.add((a, b))
+                    spans.append((a, b))
+        if len(spans) == 2:
+            for i, delta in ((0, -1), (1, 1)):
+                if spans[0][i] != spans[1][i]:
+                    for span in spans:
+                        cuts.update((span[i], span[i] + delta))
+        elif spans:
+            a, b = spans[0]
+            cuts.update((a-1, a, b, b+1))
+    extras = {f for a, b in windows for f in (a, (a+b)//2, b)}
+    edges = sorted(f for f in cuts if 0 <= f <= last)
+    if global_change and not windows:
+        if offset:
+            raise ValueError("全局设置或素材已变，请从头检查")
+        return None, {}
+    # New titles or inserts can be much shorter than a whole-project sample
+    # interval. Keep them when a global setting changed in the same transaction.
+    wide = [round(last*i/7) for i in range(8)] if global_change else []
+    samples = list(dict.fromkeys(_window_samples(windows) + wide + edges + sorted(extras)))
+    if offset and offset >= len(samples):
+        raise ValueError("验帧 offset 超出改动窗口")
     n = max(1, min(24, int(count)))
-    if len(selected) > n:
-        selected = [selected[round(i*(len(selected)-1)/max(1, n-1))] for i in range(n)]
-    return [f/fps for f in selected]
+    selected = sorted(samples[offset:offset+n])
+    coverage = {}
+    if offset or len(samples) > n:
+        from bisect import bisect_left
+        covered = sum(any(a <= f <= b for f in selected) for a, b in windows)
+        prefix = sorted(samples[:offset+n])
+        missing = sum(1 for a, b in windows if (i := bisect_left(prefix, a)) == len(prefix) or prefix[i] > b)
+        coverage = dict(windows=len(windows), onPage=covered, remainingWindows=missing,
+                        frames=len(samples), offset=offset)
+        if offset + n < len(samples):
+            coverage["nextOffset"] = offset + n
+    if global_change:
+        coverage["global"] = True
+    return [f/fps for f in selected], coverage

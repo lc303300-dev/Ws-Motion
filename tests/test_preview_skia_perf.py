@@ -611,6 +611,26 @@ class PreviewSkiaPerfTests(unittest.TestCase):
             renderer.render(2.0, scale=0.25)
             self.assertEqual(len(renderer.playback_plates), 1)
 
+    def test_sparse_opaque_blends_preserve_pixels_and_strided_clips(self):
+        import numpy as np
+        from motionforge.renderer.blend import _FAST_OPAQUE, _composite
+
+        rng = np.random.default_rng(42)
+        base = rng.integers(0, 256, (272, 320, 4), dtype=np.uint8)
+        base[:, :, 3] = 255
+        src = np.zeros_like(base)
+        # An off-centre highlight with a faint tail touching the clip edge.
+        src[11:35, 25:64] = (20, 33, 84, 90)
+        src[7, 20] = (1, 0, 0, 1)
+        for mode in _FAST_OPAQUE:
+            actual, expected = base.copy(), base.copy()
+            _composite(actual[7:268, 20:312], src[7:268, 20:312], mode)
+            _composite(expected[7:40, 20:80], src[7:40, 20:80], mode)
+            np.testing.assert_array_equal(actual, expected, err_msg=mode)
+        blank = np.zeros_like(src)
+        _composite(actual, blank, "add")
+        np.testing.assert_array_equal(actual, expected)
+
     def test_add_blend_matches_skia_sksl_within_1lsb(self):
         import numpy as np
         from motionforge.renderer.blend import _shader, blend_canvas

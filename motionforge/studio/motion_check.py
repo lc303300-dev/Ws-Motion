@@ -12,9 +12,15 @@ from .cut_retime import number
 
 def isolated(project, first, last):
     # Keep omitted parents in the composition for world transforms.
+    from motionforge.schema.cue_links import playback_snapshot
+    project = playback_snapshot(project)
     comp = project.compositions["main"]
     layers = [layer if first <= i < last else layer.model_copy(update={"enabled": False})
               for i, layer in enumerate(comp.layers)]
+    # Splitting the two sources is only permitted outside the active transition.
+    enabled = {layer.id for layer in layers if layer.enabled}
+    layers = [l.model_copy(update={"transitionOut":None}) if l.transitionOut and
+              (l.id not in enabled or l.transitionOut.to not in enabled) else l for l in layers]
     comps = {**project.compositions, "main": comp.model_copy(update={"layers": layers})}
     return project.model_copy(update={"compositions": comps})
 
@@ -60,6 +66,9 @@ def analyze(doc, root, request):
         first += 1
     if not 1 <= last-first <= 120:
         raise ValueError("请用 start/end 选取 1–120 个连续帧")
+    from motionforge.schema.temporal import transition_windows
+    if any(layer.id in (w.left,w.right) and first < w.end and last > w.start for w in transition_windows(project)):
+        raise ValueError("双源转场的有效画面来自两层，请检查完整合成或选转场以外的区间")
     canvas = project.meta.renderCanvas
     scale = min(1., 640/max(canvas.width, canvas.height))
     above = [x for x in comp.layers[idx+1:] if x.enabled and x.type != "null"

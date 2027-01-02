@@ -126,7 +126,8 @@ def render_command(args):
         output = deliver / f"{title}.{args.format or 'mp4'}"
     if args.format and output.suffix.lower() != f".{args.format}":
         raise ValueError("output extension does not match --format")
-    result = render_checked(path, project, output, args.bitrate, frame_range=frame_range)
+    result = render_checked(path, project, output, args.bitrate, frame_range=frame_range,
+                            resume_mib=getattr(args, "resume_mib", 0))
     video = Path(result["render"]["output"])
     report({**result["render"], "pass": result["pass"], "warnings": result["warnings"],
             "report": str(video.with_suffix(".verify.json")), "video": result["verification"]["video"]})
@@ -183,14 +184,19 @@ def render_contact_sheet(
     region=None,
     since=None,
     auto_crop=False,
+    offset=0,
 ):
     from PIL import Image, ImageDraw
     from motionforge.renderer.skia_engine import Renderer
     from motionforge.schema import load_project
 
     path = spec_path(location)
+    if type(offset) is not int or offset < 0 or (offset and not since):
+        raise ValueError("验帧 offset 仅用于 since 的后续窗口")
     if _schema_changed():
         args = ["contact-sheet", str(path), "--count", str(count), "--columns", str(columns), "--scale", str(scale)]
+        if offset:
+            args.extend(["--offset", str(offset)])
         if start is not None:
             args.extend(["--start", str(start)])
         if end is not None:
@@ -213,18 +219,18 @@ def render_contact_sheet(
                 or any(type(x) not in (int, float) for x in region)
                 or not (0 <= region[0] < region[2] <= 1 and 0 <= region[1] < region[3] <= 1)):
             raise ValueError("region requires normalized left top right bottom")
-    scope = "timeline"
+    scope, coverage = "timeline", {}
     if since is not None:
         if times is not None or start is not None or end is not None:
             raise ValueError("since cannot be combined with times/start/end")
         from motionforge.schema import Project, read_spec
-        from motionforge.studio.agent_context import affected_times
+        from motionforge.studio.agent_context import preview_page
         doc = read_spec(path)
         project = Project.model_validate(doc)
-        times = affected_times(path, doc, since, count)
+        times, coverage = preview_page(path, doc, since, count, offset)
         if times == []:
             return {"output": None, "times": [], "scope": "noVisualSpecChanges"}
-        scope = "global" if times is None else "changed"
+        scope = "global" if times is None or coverage.pop("global", False) else "changed"
     else:
         project = load_project(path)
     duration = project.meta.duration
@@ -258,7 +264,9 @@ def render_contact_sheet(
 
     cols = max(1, min(len(sampled), int(columns)))
     rows = (len(sampled) + cols - 1) // cols
-    out_path = (output if output is not None else path.parent / ".cache" / "agent-contact-sheet.jpg").resolve()
+    # A follow-up page must not overwrite the samples the Agent still needs to compare.
+    name = f"agent-contact-sheet-{offset}.jpg" if offset else "agent-contact-sheet.jpg"
+    out_path = (output if output is not None else path.parent / ".cache" / name).resolve()
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     with Renderer(project, path.parent) as renderer:
@@ -304,7 +312,8 @@ def render_contact_sheet(
         sheet, sampled, (tw, th), scope, crop = compare(
             path, sheet, sampled, fps, cols, (tw, th), pad, label_h, region)
         if sheet is None:
-            return {"output": None, "times": [], "scope": scope}
+            return {"output": None, "times": [], "scope": scope,
+                    **({"coverage": coverage} if coverage else {})}
     if out_path.suffix.lower() == ".png":
         sheet.save(out_path)
     else:
@@ -318,24 +327,42 @@ def render_contact_sheet(
         "tileSize": {"width": tw, "height": th},
         "sheetSize": {"width": sheet.width, "height": sheet.height},
         "times": sampled, "scope": scope, "region": region, "cropPixels": crop,
+        **({"coverage": coverage} if coverage else {}),
     }
 
 
+def review_sheet(location, *, validate=False, expected=None, **options):
+    """Optionally run the usual project validation and localized frame check together."""
+    if not validate and expected is None:
+        return render_contact_sheet(location, **options)
+    from motionforge.io import file_version, read_spec
+    from motionforge.studio.agent_context import dependency_stamp
+    from motionforge.studio.review import fingerprint
+    path = spec_path(location)
+    stamp = file_version(path.stat())
+    doc = read_spec(path)
+    if expected is not None and fingerprint(doc) != expected:
+        raise ValueError("工程已变化，不能将当前画面作为本次改动的验收")
+    media = dependency_stamp(path.parent, doc)
+    validation = validate_project(path) if validate else None
+    if not validate or validation["valid"]:
+        result = render_contact_sheet(path, **options)
+    else:
+        result = {"output": None, "times": [], "scope": "validationFailed"}
+    if file_version(path.stat()) != stamp or dependency_stamp(path.parent, doc) != media:
+        raise ValueError("校验或验帧期间工程已变化，请重新核对")
+    return dict(result, validation=validation) if validate else result
+
+
 def contact_sheet_command(args):
-    report(
-        render_contact_sheet(
-            args.project,
-            times=args.times,
-            count=args.count,
-            columns=args.columns,
-            scale=args.scale,
-            start=args.start,
-            end=args.end,
-            max_edge=args.max_edge,
-            output=args.output, region=args.region, since=args.since, auto_crop=args.auto_crop,
-        )
+    result = review_sheet(
+        args.project, validate=args.validate, times=args.times, count=args.count,
+        columns=args.columns, scale=args.scale, start=args.start, end=args.end,
+        max_edge=args.max_edge, output=args.output, region=args.region,
+        since=args.since, auto_crop=args.auto_crop, offset=args.offset, expected=args.fingerprint,
     )
-    return 0
+    report(result)
+    return int(not result.get("validation", {}).get("valid", True))
 
 
 def spec_command(args):
@@ -1363,7 +1390,7 @@ def dreamina_prompt_command(args):
 def shot_plan_command(args):
     from motionforge.shot_plan import review_plan
 
-    result = review_plan(args.plan)
+    result = review_plan(args.plan, summary=args.summary, selected=args.shot, since=args.since)
     report(result)
     return 1 if result["needsReview"] else 0
 
@@ -1617,6 +1644,8 @@ def parser():
     render.add_argument("-o", "--output", type=Path, help="Requested path. Existing deliveries are preserved with numbered names.")
     render.add_argument("--format", choices=("mp4", "mov", "webm"))
     render.add_argument("--bitrate", type=float, default=25)
+    render.add_argument("--resume-mib", type=int, default=0,
+                        help="Local lossless interruption cache in MiB, 0 off, maximum 65536")
     render.add_argument("--frames", nargs=2, type=int, metavar=("FIRST", "LAST"),
                         help="Inclusive project frame numbers, starting at zero")
     render.add_argument("--mute", action="store_true", help="Omit audio from this movie only")
@@ -1694,6 +1723,9 @@ def parser():
     snapshot.add_argument("--boxes", action="store_true")
     snapshot.set_defaults(handler=snapshot_command)
     sheet = commands.add_parser("contact-sheet", help="Render a labeled multi-frame contact sheet for Agent review")
+    sheet.add_argument("--validate", action="store_true", help="Validate before rendering and report issues together")
+    sheet.add_argument("--fingerprint", help="Require this exact saved document for review")
+    sheet.add_argument("--offset", type=int, default=0, help="Next sample offset from a --since review")
     sheet.add_argument("project", type=Path)
     sheet.add_argument("-o", "--output", type=Path)
     sheet.add_argument("--times", type=float, nargs="+")
@@ -1882,6 +1914,9 @@ def parser():
 
     plan = commands.add_parser("shot-plan", help="离线复核逐镜制作方案，见 knowledge/guides/shot-plan.md")
     plan.add_argument("plan", type=Path, help="02-work/shot-plan.json")
+    plan.add_argument("--summary", action="store_true", help="合并相同建议，保留全部待复核及改案镜号")
+    plan.add_argument("--since", help="同一计划同一选镜复核，内容未变只回整批复核状态")
+    plan.add_argument("--shot", action="append", default=[], help="在整批摘要中展开指定镜号，可重复")
     plan.set_defaults(handler=shot_plan_command)
 
     backgrounds = commands.add_parser("backgrounds", help="Apply confirmed local or Dreamina artboard backgrounds")

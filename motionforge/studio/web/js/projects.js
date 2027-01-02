@@ -50,15 +50,19 @@ function recycled(item) {
       await load();
     }, load, {title:"恢复项目", label:"确认恢复", busy:"正在恢复…", icon:"undo", style:"primary"});
   tools.append(restore);
-  if (!item.interrupted) {
-    const purge = element("button", "永久删除", "quiet purge");
-    purge.onclick = () => confirmDelete(
-      "永久删除回收站里的「" + item.title + "」？\n" + dirs.join("\n") +
-      "\n\n所有版本、素材和交付文件都会被删除，无法撤销。",
-      async () => { await api("projects/purge", body); await load(); },
-      load, {title:"永久删除项目", label:"永久删除", icon:"trash", style:"danger-btn"});
-    tools.append(purge);
+  const purge = element("button", "永久删除", "quiet purge");
+  purge.setAttribute("aria-label", "永久删除 " + item.title);
+  if (item.interrupted && !item.canPurge) {
+    purge.disabled = true;
+    tile.append(element("span", "重启 Studio 后可永久删除这条旧版记录。", "warning"));
   }
+  purge.onclick = () => confirmDelete(
+    "永久删除回收站里的「" + item.title + "」？\n" +
+    (item.interrupted ? "旧版删除曾中断，以下目录中的剩余文件将被清除。\n" : "") +
+    "所有版本、素材和交付文件都会被删除，无法撤销。\n\n" + dirs.join("\n"),
+    async () => { await api("projects/purge", body); await load(); },
+    load, {title:"永久删除项目", label:"永久删除", icon:"trash", style:"danger-btn"});
+  tools.append(purge);
   tile.append(tools);
   return tile;
 }

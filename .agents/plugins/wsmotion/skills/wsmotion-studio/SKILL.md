@@ -1,14 +1,14 @@
 ---
 name: wsmotion-studio
-description: WsMotion 启动状态、三维、剧情、制片、剪辑、索引、即梦逐镜提示词及验收。
+description: WsMotion 启动状态、策划、剧情分镜、运镜、三维动效、制片剪辑、调色声音、索引、即梦逐镜提示词及验收。
 ---
 
-仅启动调一次 wsmotion_studio_start，apiReady 真即回 URL，禁预查、读工程或开浏览器。
+仅启动调一次 wsmotion_studio_start，apiReady真即回URL，禁预查、读工程或开浏览器。
 
-遵守 AGENTS.md 和 AGENT-WORKFLOWS.md。主 Agent 自选直做、批处理或授权 CLI 并行，单方写入，主 Agent 验收。三维首选内置 Three.js 或 Cinema。先查 settings/apps，关闭禁探测调用自授。
+制片先读 wsmotion_workspace area=guides path=core，创作带query=问题主动查experience。未变复用，采纳自选。单方写入。三维首选Three.js/Cinema。先查settings/access，关闭禁探测调用自授。
 
-指南在 knowledge/guides/。新片获答，续作 handoff，选镜先 video_index.py intake。增改动作跑 shot-plan，效果优先，禁省分硬凑，超额先问。即梦审稿改稿提交前跑 python -m motionforge dreamina-guides ad（人物 drama，补拍 pickup），核授权额度提示词，禁泄密。独立音频默认 Sound。
+新片获答，续作handoff，选镜先video_index.py intake。增改动作跑shot-plan --summary，效果优先禁省分硬凑。即梦审改提交前跑python -m motionforge dreamina-guides ad --receipt（人物drama，补拍pickup），复查--if-read，核授权报价。独立音频默认Sound。
 
-跨模块用 wsmotion_workspace，continuity 查续改，sequence 查整片，复查传 since，大报告用 report 和 resultId。wsmotion_cut 用 remember 记决定，receipt 查回执，finishing 查精修。
+wsmotion_cut begin含handoff、inspect summary:true、选区，复查mode=delta。明确小改用revise，传since=begin游标、requestId、sets和dryRun:false。返回dryRun真先审再带previewId提交。查verified和check。断线查receipt。
 
-剪辑先 inspect summary:true，稳定 ID 试算再提交。拼图限改动窗。现有页用 sessions、state、control。剧情查 story-canvas.md，storyResult 归位，选片与同步分开，意见不授权生成。
+缺项查continuity，整片用sequence，复查传since。现有页用sessions、state、control。剧情见story-canvas.md，选片与同步分开，意见不授权生成。

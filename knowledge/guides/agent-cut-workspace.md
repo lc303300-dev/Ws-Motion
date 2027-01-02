@@ -2,12 +2,58 @@
 
 操作已打开的页面或处理用户当前选区时，先查[实时会话、定向控制与版本诊断](studio-agent-control.md)。
 
+只读改稿、风险帧、剪点联动、同帧对照及交付路线见 [工作台按需检查](workbench-quality.md)。按问题查 `describe topic=impact|riskFrames|cutPlan|referenceMotion|cues|mixTrial|preflight|reuse` 中的一项。多个模块共用同一完整版本 ID。
+
 ## 精简输出
 
+- 小改可直接按下节做。普通 Motion 和剪辑消息若已带 `begin`，复用其中的接力和选区。`closed:true` 仅供查阅，不重复执行。其余 `beginError` 先核对版本和稳定 ID。微信改稿、试验和只读意见照常遵守各自的确认要求。
+- 同一对话还保留上次选区信息时，Studio 消息的读取命令可在 `read` 前加 `--since <上次 begin 的 cursor>`。只缩短工程上下文，每轮消息和选区仍完整读取，照常回写。首次、换选区或缺少前文用完整 begin。
 - `wsmotion_cut` 的 `request` 与 CLI cut 的 JSON 相同。仅生成直达链接用 view。平时不附 URL、样例 key 或画质列表，`details:true` 恢复元数据。完整读工程仍须遵守大型工程限制。
 - summary 按分组分页。bin、sources、evidence、versions、review、exports 和 luts 的列表默认各取 12 项，`page.totals` 提示截断的集合及总数，用 `limit/offset` 续读，evidence 的 page 在 evidence 内。警告完整保留。列表传 `details:true` 可取全量。reviewChange 默认只回本次意见和新版本信息。
 - edit 试算保留 changed、deleted 和改动路径。仅 set 时预览所改字段，超过 12 项时标记 omittedProposed。需要检查省略内容时在提交前用 `full:true` 重新试算。离线 edit 用 `--full`。
-- 续作先用 handoff 看当前状态。若 briefTruncated 或上下文不足，再加 `--compact` 或 `--full`。离线 spec 过滤结果默认 12 行，按 `--limit/--offset` 续读。
+- 续作先用 handoff 看当前状态。若 briefTruncated、needsReview 或上下文不足，按缺项查 `handoff --compact`、`--full` 或 workspace continuity。离线 spec 过滤结果默认 12 行，按 `--limit/--offset` 续读。
+- `review` 返回当前意见和历史轮次摘要，摘要从新到旧。`uncertainDeliveries` 统计所有轮次中投递结果不明的数量，先核对原轮次，避免重投。传 `key` 取指定轮次和对应意见，`details:true` 保留完整记录。相同查询用 `since` 传上次 cursor。原始聊天不能代用户授权。
+- 已在运行的导出用 `{"action":"exportStatus","job":"原任务号","waitSeconds":30}`。资料卡用 `{"action":"storyDraw","key":"原回执","mode":"status","waitSeconds":30}`，只跟进 Studio 正在执行的批次。可等 0–30 秒，默认立即返回。超时看当前状态，保留原号，勿重新提交。
+
+## 小改
+
+同一完整版本 ID 调用 `wsmotion_cut` 或 `python -m motionforge cut "<ID>" --request '<JSON>'`。以下示例关闭已确认的音乐轨。
+
+1. `{"action":"begin","target":"audio:bg","fields":["enabled","gainDb"]}` 先 handoff，再读同一工程快照的大纲和目标。也可用 `target:{"track":"music"}` 找稳定 ID。缺省最多 6 行，最多 12 行，`nextOffset` 续页。出现 omittedFields 用 inspect 查相关字段，needsReview 先查未展开记录。重复相同查询时用上次 begin 的 cursor 作 since，仅复用已读结果。媒体文件和审阅状态另查。
+2. 用户明确授权且改法确定时，替换下例的游标、稳定 ID 和唯一请求号。同一轮多条字幕、音量调整可合在一个 sets 中。微信与混合审阅仍需先确认，消息或快照本身不授权。
+
+```json
+{"action":"revise","since":"本次 begin 的 cursor","requestId":"music-off-04","dryRun":false,"sets":{"audio:bg":{"enabled":false}}}
+```
+
+3. revise 默认只试算。`dryRun:false` 在明确的小改中先试算后一次提交。若返回 `dryRun:true`，本次未写入。先审 reasons、试算行、告警和保留项。核实后给原请求加返回的 previewId，保持 `dryRun:false`，不可用旧凭据提交新方案。
+4. 核对 verified、saved 或 rows 和 check。verified 只表示回执与磁盘一致。检查 check.valid、字体、图和声音，listen 为真时按需试听。coverage 还有后续窗口时见「只看改动的画面」。验收失败只补验，断线先查原号 receipt，勿重复投递。
+
+## 批量修改
+
+每个版本一次提交，一次撤销。以下示例假定已有明确的用户决定、稳定 ID 和本版 begin 游标。第一种写法按 ID 为不同对象设置不同值。第二种写法按顺序执行多个操作。二者只选其一。
+
+```json
+{"action":"revise","since":"本版游标","requestId":"mix-09","dryRun":false,"sets":{"layer:caption1":{"text":"潮声渐近"},"audio:fx":{"gainDb":-3}}}
+```
+
+```json
+{"action":"revise","since":"本版游标","requestId":"trim-09","edits":[{"op":"trim","target":"layer:b","end":11.5},{"op":"set","target":"audio:fx","values":{"enabled":false}}]}
+```
+
+- 最多 128 项。简单路径仅限本页可见的稳定 ID 和已查询字段，包含单行短文字、音轨启用、音量和淡入淡出。涉及原稿逐字定位、换行、决定对应的对象已有变化、未展开信息、样式、范围、剪点、重复目标、字体告警时先审试算。额外保护对象传 protect。有效用户决定的 keep 在提交时自动检查，建议不产生授权。决定或依赖变化、未核实回执、版本过期时先核对，勿绕过。
+- edits 支持 set、trim、move、shift、roll、speed、delete、left、right、copyGrade、clone、split。创作支持 addLayer、addAudio、setMeta 以及本版已入库素材的 append、insert。新增和拆分要给新对象明确 ID。新增、删除、切换时段或工程参数一律先试算。制作问答、动作选型、服务、费用和导出授权独立核对。
+- 试算只列前几项，`details:true` 展开。sets 的 saved 逐字段来自落盘文件，过长时返回 omittedSets、matchedSets。edits 的 omittedRows 表示未展开的行数。看完整变动用 receipt 和指定 ID 的 inspect。
+- 告警过多时 diagnosticCounts 给出分类总数，列表展示样例，按该层的 resultId 用 `wsmotion_workspace` 的 `area=report` 和 `path=fontWarnings` 等字段续查。试算可用 `details:true` 取全。拿到回执后不要为了展开报告重复写入。
+- 旧版 Studio 或其他操作沿用 edit 单独试算或 apply 内置试算，显式传 revision、fingerprint、唯一 requestId、verify:true，按需加 check:true。revise 默认合并校验与验帧，需分开验收时传 check:false。没有活动 begin 游标就重新读，不要借用其他版本。
+
+## 连续修改
+
+仅在能看到上一份同查询结果时用 `{"action":"begin","target":"audio:bg","mode":"delta","since":"上次 begin 的 cursor"}`。首次读取、换对话或上下文已压缩且缺少上一页时直接 begin。收到 reset:true 用本次完整结果替换。unchanged 时沿用上次结果和游标。
+
+- delta 为真时，只更新返回的 summary、handoff 字段和 rows 中同 key 的行，删除 clearedHandoff 中的字段。若有 pageKeys，按它重建本页顺序和成员。离开筛选结果不等于被删除。page 替换分页状态。otherChanges 表示还有可见行以外的工程变化。sourceChanges、historyChanged 需按涉及的素材、审阅或记录复核。
+- 长项目优先展示本次目标、全局和冲突记录。otherFacts 标明其他范围的记录数。同一版本、同一目标反复确认时，versionFocus 列出次数与最近依据。用 `{"action":"facts","target":"audio:bg"}` 查相关决定、观察和建议，按 nextOffset 续读。key 传 requestId 取有效原文和具体字段。已知要通读审阅历史时直接 review details:true。
+- begin 的 cursor 绑定当前版本、选区和资料状态，不能拿 context 或提交结果的 cursor 替代。这里只减少 Motion 回传的重复内容，原对话和用户选择的绑定均保留。
 
 ## 增量接力和一步剪辑
 
@@ -53,7 +99,10 @@
 
 ## 只看改动的画面
 
-- `wsmotion_project_contact_sheet` 可传 `since`（修改前 cursor 或 apply 结果的 before），从新旧片段范围选代表帧。等效 CLI 为 `contact-sheet <工程路径> --since <cursor>`。不可与 times、start、end 混用。全局改动回退全片采样，纯音频片段改动或画面文档未变返回 output=null。抽样不能证明片段内每一帧都一致。
+- `wsmotion_project_contact_sheet` 可传 `since`（修改前 cursor 或 apply 结果的 before），从新旧片段范围选代表帧。等效 CLI 为 `contact-sheet <工程路径> --since <cursor>`。不可与 times、start、end 混用。全局改动采样全片，混合改动兼顾短片段，纯音频片段改动或画面文档未变返回 output=null。抽样不能证明片段内每一帧都一致。
+- 合并校验和验帧可传 `validate:true` 或 `--validate`。用提交后的 fingerprint 指定期望版本。check.valid 仅表示工程校验结果。听音、检查断点和核对文字布局需结合需求。
+- `coverage.nextOffset` 表示还有采样帧。续页传原提交的 `before` 作 since，原 `fingerprint`、`coverage.count`、`coverage.columns` 和 `offset=coverage.nextOffset`，或用 `contact-sheet <工程路径> --since <before> --fingerprint <fingerprint> --offset <nextOffset> --count <count> --columns <columns>`。保持参数与工程、素材不变。后续页另存，逐页检查。remainingWindows 表示前面各页至今尚未命中的时段数，降到 0 后还可能有剪点和边缘帧。
+- 插入或删除对象后，context 的 reindexed 仅统计随之平移序号的对象。它们内容、时间和相对顺序没变，不会重复列为改动或增加采样帧。实际换序仍按稳定 ID 核对。
 - `region:[0,0.7,1,1]` 或 `--region 0 0.7 1 1` 只输出底部 30%，四项是归一化左、上、右、下坐标。渲染仍按原构图进行。
 - 修改前后用相同时间、尺寸和区域传 `autoCrop:true` 或 `--auto-crop`。首次写入本版本的本地无损样本，返回 baseline。下一次仅返回出现像素差异的采样帧并裁到变化范围，完全相同返回 identicalSamples 和 output=null。样本布局改变会建立新基线，每版保留一张参考拼图。对素材或渲染器有疑问时直接指定 times 复查，不能把已跳过的帧算作已验收。
 
@@ -71,7 +120,7 @@ Studio Lite 在工程工具栏切换「Agent 剪辑」与「返回 Motion」。�
 
 AI 增强只在剪辑面板调整与预览。返回 Motion 后不加载剪辑增强模块，不发起增强请求。已保存的效果条与旧版本引用的派生素材继续保留。
 
-时间轴拖动时每个屏幕刷新周期只处理最后一个位置，松手按指针落点逐帧定位。暂停时 Skia 向后预缓存最多 4 秒、上限 128 帧，后台标签页不再追加预缓存，播放时持续按需读取。
+时间轴拖动时每个屏幕刷新周期只处理最后一个位置，优先复用当前版本和画质的 RAM 帧，松手按指针落点精确定位。暂停时，Motion 内不超过 20 秒且不超过 600 帧的短片会先从播放头缓存到片尾，再补前段，受缓存容量限制。长片及剪辑台仍向后预缓存最多 4 秒、上限 128 帧。后台标签页不再追加预缓存，播放时持续按需读取。
 
 ## Agent 原生入口
 
@@ -144,6 +193,12 @@ $id = '20261220-2211-zhonghuan-talk/versions/原片剪辑台'
 - 主画面、调色与 DLSS 共用上方「预览画质」。按渲染画布乘档位倍率，再受该档长边上限约束。2560×1440 工程的极速、流畅、均衡和清晰分别为 240×135、480×270、960×540、1440×810。沿用上次选择，新页面没有偏好时默认均衡。快速定位先看主画面，松手后自动增强并向后缓存。绿色为普通缓存，紫色只显示当前画质已完成的 AI 合成帧，各档合计最多 300 帧。停帧复用最近 8 组调色对比。播放提前解码，缓存中断时等连续帧就绪后再切回增强，切镜不沿用上一镜的帧。
 - 「AI · 自动」在本机单遍模式下复用 D3D12 预览组件。跨镜、跳帧、分辨率或配方改变时重置历史。单镜精修和多遍使用停帧预览。自动模式与正式导出的光流、工作精度和编解码路径有差异。选「AI · 精校停帧」按 Visual Enhancer 路线检查，导出始终读取原片，不使用预览缓存。未烘焙的效果不能直接交给 AE 或剪映。
 - 已安装本地 DLSS 兼容组件的机器在 x64 VS 开发者终端运行 `python scripts/dlss5/build.py --preview-only --dll .motionforge/dlss5/nvngx_dlssnr.dll`，只构建 .motionforge/dlss5/preview.exe。缺少该组件时使用已有停帧流程。
+
+## 工具调用与返回量复测
+
+仓库根目录运行 `python -m scripts.benchmark_agent_io`。用临时工程对比关闭音轨、改字幕和修剪片段的 4 条路径，逐项核对落盘结果和一次撤销。另查局部验帧、审阅摘要和逐镜计划摘要。entry 对照同一条音效轨的直接操作和 Studio 意见读取、回写。脚本不调用模型。calls 为对 Agent 可见的调用次数，requests 和 responses 为请求与返回的字符数，steps 列出每步长度，entry 只统计返回。计数不包含用户消息、历史、媒体或思考，不能直接换算成账户扣额。
+
+运行 `python -m scripts.benchmark_agent_batch` 复测连续 5 次修改、32 条有效记录的定向读取，以及 4 处字幕和 2 处声音的批改。脚本核对完整工程、撤销、采样时间，并逐帧比较逐项修改与 revise 在压缩前的 RGBA 像素。次数和字符数按工具调用统计，未折算账户额度。
 
 ## 五分钟精剪回归
 

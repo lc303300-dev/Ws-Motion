@@ -63,6 +63,23 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(state["status"],"stopped")
         self.assertEqual(state["steps"]["a"]["report"],"review.json")
 
+    def test_variant_reuses_original_only_after_content_check(self):
+        def run(light):
+            self.steps[0]["params"] = {"light": light}
+            self.save()
+            return workflow.execute(self.args)
+
+        with patch.object(workflow.bridge, "launch", self.fake):
+            first = run("day")
+            second = run("night")
+            again = run("day")
+            self.assertEqual(again["reused"], ["a", "b"])
+            self.assertEqual(again["artifacts"], first["artifacts"])
+            self.assertEqual(len(self.calls), 4)
+            Path(second["artifacts"]["b"]).write_bytes(b"changed")
+            self.assertEqual(run("night")["reused"], ["a"])
+            self.assertEqual(len(self.calls), 5)
+
     def test_retry(self):
         self.steps[0]["retries"] = 1
         self.save()

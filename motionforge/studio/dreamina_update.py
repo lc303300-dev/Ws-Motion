@@ -104,6 +104,21 @@ def latest(cli):
         return fallback
 
 
+def verify_creative_install():
+    """Check the installed data and entry points once after a pull, without opening a project."""
+    from motionforge.workspace import inspect
+    from .camera_analysis import report as camera_report
+    from .cut_agent import ACTIONS
+
+    audit = inspect("experience", path="verify")
+    entry = inspect("guides", path="core", query="av-camera/follow").get("experience") or {}
+    tools = (entry.get("data") or {}).get("tools") or {}
+    if (entry.get("id") != "av-camera/follow" or "cameraMotion" not in tools.get("cut", ())
+            or "cameraMotion" not in ACTIONS or not callable(camera_report)):
+        raise ValueError("创作检索或运镜分析入口不完整")
+    return audit
+
+
 if __name__ == "__main__":
     from .api_settings import APISettings, DREAMINA_ID, dreamina_executable
     from .neural_setup import status
@@ -114,3 +129,10 @@ if __name__ == "__main__":
             print("即梦 CLI", latest(cli))
         else:
             print("尚未安装即梦 CLI，请先完成首次安装。")
+    # Even the previous version of update.cmd runs this module from the new checkout.
+    try:
+        audit = verify_creative_install()
+    except (OSError, ImportError, ValueError, TypeError, KeyError, RuntimeError) as exc:
+        print(f"创作经验检查失败。请核对仓库文件和 .venv 依赖，见 WINDOWS-DEPLOYMENT.md。{exc}", file=sys.stderr)
+        raise SystemExit(1)
+    print(f"创作经验就绪 · {audit['decisions']} 项 · 运镜 {audit['camera']['cases']} 条参考片 · {audit['version']}")

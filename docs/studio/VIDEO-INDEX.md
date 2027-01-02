@@ -41,14 +41,14 @@
 ```text
 在 [Ws-Motion 工作区绝对路径] 打开《docs/studio/VIDEO-INDEX.md》，按“索引执行规范”实际执行。你是索引主 Agent，可组织一层并行看图子 Agent。
 只记录能按原片时间和证据来源核实的事实。禁止评价、推荐、选段、打分、推测意图或提出剪辑方案。标签和报告也遵守此规则。
-库名「示例项目」，素材根目录「D:\素材\示例项目」。按“索引执行规范”用现有工具 scan、dedupe，执行 prepare <库名> --agents 12，按 dispatch.json 并行派发。主 Agent 用 check 验收，只重做失败组，独自 accept 后继续。默认只查画面，原声主导时 prepare 加 --audio 并分开核对原声。遇 no_fresh_windows 就停止并运行 status。不要另写脚本或装模型。
+库名「示例项目」，素材根目录「D:\素材\示例项目」。按“索引执行规范”用现有工具 scan、dedupe，先核对在途任务，再执行 prepare <库名> --agents 24 --dispatch。只按 dispatch.json 补 fallback 组，held 先查回执。主 Agent 用 check 验收，只重做失败组，独自 accept 后继续。默认只查画面，原声主导时 prepare 加 --audio 并分开核对原声。遇 no_fresh_windows 就停止并运行 status。不要另写脚本或装模型。
 只读原始素材，只写本库。不要建剪辑工程、剪片、导出或另购服务。完成后回报索引路径、覆盖情况、未解决项和 3 条可以复查的真实检索结果。
 ```
 
 ### 以后换一批素材
 
 ```text
-按工作区《docs/studio/VIDEO-INDEX.md》的索引执行规范，为「[素材根目录]」建立或更新「[库名]」全量视频内容索引。参考片子目录为「[相对路径]」。你是索引主 Agent，可组织一层并行看图子 Agent。主 Agent 执行 prepare <库名> --agents 12，按 dispatch.json 派发，只让子 Agent 写本组答案。主 Agent 统一 check、accept，直到 no_fresh_windows。按项目模式决定是否核对原声。不要另写脚本或装模型。只按原片时间记录可复核的事实和来源，禁止评价、推荐、选段和创意推断。交付覆盖报告和可复查的检索示例。
+按工作区《docs/studio/VIDEO-INDEX.md》的索引执行规范，为「[素材根目录]」建立或更新「[库名]」全量视频内容索引。参考片子目录为「[相对路径]」。你是索引主 Agent，先核对在途任务，再执行 prepare <库名> --agents 24 --dispatch。按 dispatch.json 分派 fallback 组，只让子 Agent 写本组答案，held 先查回执。主 Agent 统一 check、accept，直到 no_fresh_windows。按项目模式决定是否核对原声。不要另写脚本或装模型。只按原片时间记录可复核的事实和来源，禁止评价、推荐、选段和创意推断。交付覆盖报告和可复查的检索示例。
 ```
 
 同一库名绑定同一根目录。使用已获授权的 DSH 时，按 [OAR 部署说明](../operations/OAR-DEPLOYMENT.md) 选择运行时 `dsh` 和工作区绝对路径。用户指定执行端时不自行切换。
@@ -81,25 +81,27 @@ $root = 'D:\素材\示例项目'
 
 `dedupe` 对同角色、同名同大小的候选读取完整文件计算 SHA-256，结果按文件版本缓存。哈希相同且时间范围和音轨数一致才能复用。每条原路径仍可检索，原片、参考片、代理分开。读取失败按独立文件处理。网络盘掉线时先恢复连接。DJI 的 SRT 可能是飞行遥测，不可当对白。
 
-### DSH 并行标注
+### CLI 与宿主并行标注
 
-默认由 **1 个索引主 Agent 调度 12 个看图子 Agent**，每轮约 60 个工作段。仅主 Agent 运行库命令和提交。工具负责分组与校验，实际启动子 Agent 由 DSH 完成。主剪窗口无需参与分配。
+默认由 **1 个索引主 Agent 调度最多 24 组**，每批最多 120 个工作段。新批次和断点续跑默认最多同时运行 24 个 Codex CLI 进程，待办不足 24 组时按实际组数启动。仅主 Agent 运行库命令、复核和提交。用户指定执行端时遵照指定方式。只用宿主或 DSH 时去掉 `--dispatch`，由索引主 Agent 按 `dispatch.json` 派发全部待办组。
 
 ```powershell
 # 主 Agent 准备新批次。已在执行的批次先完成，避免重复处理。
-& $py -X utf8 $tool prepare $lib --agents 12
-# 读取上一步返回的 dispatch 文件，分派并收齐结果后检查
+& $py -X utf8 $tool prepare $lib --agents 24 --dispatch
+# 核对 held，补齐 fallback 后检查
 $batch = '替换为本批次ID'
 & $py -X utf8 $tool check $lib $batch
 # 仅在 valid 为 true 且复核通过后执行
 & $py -X utf8 $tool accept $lib $batch
 ```
 
-1. **分配。** 主 Agent 读取返回的 `dispatch.json`，把每个 `prompt` 原样交给一名能看图的子 Agent。按拼图页数均衡分组，每个 key 只分给一组。只传本组指令，不复制整库、主对话或其他组图片。优先复用空闲子 Agent，完成一组就领下一组。不要让两个 Agent 同时写同一组。
-2. **并发。** 名额充足时可用 `--agents 24`，默认每组约 5 段。`--limit` 控制每轮总段数。拼图预处理按 CPU 和素材分辨率自动分配 1–4 路并发，可用 `--workers 1` 降低磁盘并发，或用 `--workers 2` 等显式指定。分组数不是实际并发保证。平台名额不足时分轮执行原分组。不能启动子 Agent 时主 Agent 自行逐组填写。最后一批按剩余数量缩小。
+自动分派使用本机应用中已开启且已登录 ChatGPT 的原生 Codex CLI，消耗该账号额度。按目录描述选择经济型视觉模型和最低可用推理档，只附本组拼图和时间信息。执行端禁用命令、联网搜索和继续分派，调度器核对返回内容后写本组草稿。关闭或不可用时不转付费 API。普通 `prepare` 保留单人模式，`prepare --agents 24` 只分组，两者均不调用模型。
+
+1. **分配。** 查看 `ready`、`fallback`、`held`。保留 ready，只有 fallback 组需要宿主接手。按 `dispatch.json` 把对应 `prompt` 原样交给一名能看图的子 Agent。按拼图页数均衡分组，每个 key 只分给一组。只传本组指令，不复制整库、主对话或其他组图片。复用空闲子 Agent，无法分派时主 Agent 补齐。
+2. **并发。** `--agents` 控制分组上限，默认每组约 5 段。`--limit` 控制每轮总段数，尾批自动缩小。`--parallel 1–24` 控制 CLI 并发上限，按本机资源和账号限额调整。拼图预处理独立使用 `--workers 1–4`，默认按 CPU 和素材分辨率分配。
 3. **子 Agent 的边界。** 每组只读自己的 `agent-NN/materials.json` 和其中列出的全部拼图，只写同目录的 `answers.json`，按下方画面记录格式填写。不执行库命令、不处理声音、不再派子任务。交回组号、完成段数和异常即可。不能看图立刻报告，主 Agent 换人接手该组。
 4. **验收。** 主 Agent 运行 `check`，只把 `errors` 中的组发回修正，保留 `ready` 组。检查 `missing` 中的缺图原因，抽查各组首段和异常段。校验只检查格式、覆盖、来源文件状态与分工范围，画面真实性需对照拼图。通过后只执行一次 `accept`，工具直接读取分组答案。不要手工合并、修改批次根目录答案或并发提交。
-5. **中断恢复。** 已分组时先用原批次 ID 运行 `check`，照原派单表补齐未完成组。已准备但尚未分派的单人批次可用 `split 库名 批次ID --agents 12` 分组，复制现有草稿。分组后不要换组数。遇 `no_fresh_windows` 时运行 `status`，分别报告画面与声音待办后停止。
+5. **中断恢复。** `intake` 返回 `activeBatch` 时先用原批次 ID 运行 `check`，确认无宿主在途任务后用 `dispatch 库名 批次ID` 续跑。自动分派优先复用未提交且素材仍匹配的原批次。检查各组 `cli.json` 的模型、档位、状态和可用的用量记录。held 表示已启动或回执不明，核实进程已结束及本地答案后由主 Agent 接手，禁止重复投递。已手工填写的草稿和已有回执的组不会自动重投。已准备但尚未分派的单人批次可用 `split 库名 批次ID --agents 24` 分组，复制现有草稿。分组后不要换组数。遇 `no_fresh_windows` 时运行 `status`，分别报告画面与声音待办后停止。
 
 ### 批量拼图与缓存
 
@@ -113,13 +115,13 @@ $batch = '替换为本批次ID'
 
 同一文件版本的拼图保存在 `cache/<key>/0.5/`。重复准备优先复用完整的拼图，后加 `--audio` 时只补原声。缺页时重做该工作段。中断后保持原批量和分组数重试，可调整 `--workers`。精查短动作用 `packet 库名 key --step 0.1`，原尺寸核实用 `frame`。
 
-大批量任务中，主 Agent 可在派出本轮标注后、等待答案期间运行一次 `precache`，提前缓存后续画面。已完成 `scan` 和必要的 `dedupe` 后也可单独使用。
+大批量任务中，主 Agent 可在 CLI 已返回、等待宿主补齐标注期间运行一次 `precache`，提前缓存后续画面。已完成 `scan` 和必要的 `dedupe` 后也可单独使用。
 
 ```powershell
-& $py -X utf8 $tool precache $lib --limit 60
+& $py -X utf8 $tool precache $lib --limit 120
 ```
 
-默认最多新做 60 个工作段，跳过已标注段、已有拼图和可复用的重复段。只写本库缓存，不建批次、不改标注、不提取音频。与本库其他写库命令串行执行。查看 `cached`、`pages`、`errors`，失败项按原片路径核查。缓存完成后仍按正常流程 `prepare`、分派、`check`、`accept`，不能把拼图数当作标注完成数。
+默认最多新做 120 个工作段，跳过已标注段、已有拼图和可复用的重复段。只写本库缓存，不建批次、不改标注、不提取音频。与本库其他写库命令串行执行。查看 `cached`、`pages`、`errors`，失败项按原片路径核查。缓存完成后仍按正常流程 `prepare`、分派、`check`、`accept`，不能把拼图数当作标注完成数。
 
 ### 单人模式与画面记录格式
 

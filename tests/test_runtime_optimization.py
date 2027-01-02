@@ -19,6 +19,7 @@ import skia
 
 from motionforge.core.animation import source_time
 from motionforge.core.encoding import seek_interval
+from motionforge.core import media_video
 from motionforge.core.media_video import VideoClip, proxy_target
 from motionforge.core.raster_cache import RasterCache
 from motionforge.core.render_plan import needs_sequential_decode, timeline_assets
@@ -366,6 +367,85 @@ class SourceTests(Workdir):
         media.finished("v.mp4", False)
         self.assertEqual(media.candidates(self.project, 1), [])
         self.assertEqual(media.proxies.generation, 1)
+
+    def test_small_native_clip_skips_background_until_replaced(self):
+        movie(self.source, 20)
+        media = ProjectMedia(self.root)
+        src = self.source.name
+        build = Mock(side_effect=AssertionError("unnecessary transcode"))
+        self.assertEqual(len(media.candidates(self.project, 1)), 1)
+        self.assertIsNone(media.get_proxy(src, self.source, build, build))
+        media.finished(src, False)
+        media.failed_until.clear()
+        self.assertEqual(media.candidates(self.project, 1), [])
+        self.assertFalse((self.root / ".cache/proxy").exists())
+        self.source.write_bytes(b"replacement")
+        media.refresh(self.project, force=True)
+        self.assertEqual(len(media.candidates(self.project, 1)), 1)
+
+    def test_background_limit_does_not_block_required_playback_or_reuse(self):
+        movie(self.source, 20)
+        media = ProjectMedia(self.root)
+        src = self.source.name
+        args = (src, self.source, media_video.generate_proxy, media_video.generate_alpha_web_proxy)
+        cache = self.root / ".cache/proxy"
+        cache.mkdir(parents=True)
+        other = cache / "another.alpha.webm"
+        other.write_bytes(b"keep")
+        with (patch.object(media_video, "BACKGROUND_PROXY_BYTES", 4),
+              patch("motionforge.studio.media_cache.native_preview", return_value=False)):
+            media.refresh(self.project)
+            with patch.object(media_video.subprocess, "run") as ff:
+                self.assertIsNone(media.get_proxy(*args))
+                ff.assert_not_called()
+            self.assertEqual(media.candidates(self.project, 1), [])
+            result = media.get_proxy(*args, on_demand=lambda _: True)
+            self.assertTrue(result.is_file())
+            with patch.object(media_video, "PROXY_RESERVE_BYTES", 2**60):
+                self.assertEqual(media_video.generate_proxy(self.source, cache, background=True), result)
+        self.assertEqual(other.read_bytes(), b"keep")
+
+    def test_budget_cutoff_concurrent_growth_and_low_space_leave_no_partial_file(self):
+        movie(self.source, 20)
+        cache = self.root / ".cache/proxy"
+        target = proxy_target(self.source, cache)
+        with patch.object(media_video, "PROXY_RESERVE_BYTES", 2**60), patch.object(media_video.subprocess, "run") as ff:
+            with self.assertRaises(media_video.ProxyBudgetExceeded):
+                media_video.generate_proxy(self.source, cache)
+            ff.assert_not_called()
+        with patch.object(media_video, "BACKGROUND_PROXY_BYTES", 1024):
+            with self.assertRaises(media_video.ProxyBudgetExceeded):
+                media_video.generate_proxy(self.source, cache, background=True)
+            self.assertFalse(target.exists())
+            self.assertFalse(list(cache.glob("*.tmp.mp4")))
+
+            def concurrent(args, **kwargs):
+                Path(args[-1]).write_bytes(b"a" * 512)
+                (cache / "other.mp4").write_bytes(b"b" * 768)
+
+            with patch.object(media_video.subprocess, "run", side_effect=concurrent):
+                with self.assertRaises(media_video.ProxyBudgetExceeded):
+                    media_video.generate_proxy(self.source, cache, background=True)
+            self.assertFalse(target.exists())
+            self.assertFalse(list(cache.glob("*.tmp.mp4")))
+            self.assertEqual((cache / "other.mp4").stat().st_size, 768)
+
+    def test_interrupted_proxy_encoding_discards_only_its_own_temporary(self):
+        movie(self.source, 20)
+        cache = self.root / ".cache/proxy"
+        cache.mkdir(parents=True)
+        other = cache / "active.tmp.mp4"
+        other.write_bytes(b"another job")
+
+        def interrupted(args, **kwargs):
+            Path(args[-1]).write_bytes(b"partial")
+            raise subprocess.CalledProcessError(1, args)
+
+        with patch.object(media_video.subprocess, "run", side_effect=interrupted):
+            with self.assertRaises(subprocess.CalledProcessError):
+                media_video.generate_proxy(self.source, cache, background=True)
+        self.assertEqual(list(cache.iterdir()), [other])
+        self.assertEqual(other.read_bytes(), b"another job")
 
     def test_seek_close_preserves_pinned_pixels(self):
         movie(self.source, 20)

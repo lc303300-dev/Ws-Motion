@@ -77,6 +77,157 @@ class Workbench(TestCase):
     def set_title(self, **params):
         return dict(self.state(), edits=[dict(op="set", target="layer:title", values=dict(text="潮起"))], **params)
 
+    def test_begin_handoff_summary_target_and_delta(self):
+        self.remember()
+        query = dict(target="layer:title", fields=["text"])
+        start = self.cut("begin", **query)
+        self.assertEqual(start["handoff"]["focus"], ["layer:b"])
+        self.assertEqual(start["handoff"]["facts"][0]["keep"][-1], "duration")
+        self.assertEqual(start["summary"]["tracks"]["video"], 2)
+        self.assertEqual(start["rows"][0]["item"], {"text": "岸"})
+        self.assertEqual(start["fingerprint"], fingerprint(self.doc))
+        replay = self.cut("begin", since=start["cursor"], **query)
+        self.assertTrue(replay["unchanged"])
+        self.assertEqual(replay["revision"], 0)
+        self.assertNotIn("rows", replay)
+        alt = cut_agent.execute("coast/versions/副版", dict(action="begin", since=start["cursor"], **query))
+        self.assertNotIn("unchanged", alt)
+        self.assertNotIn("facts", alt["handoff"])
+        self.assertIn("rows", self.cut("begin", since=start["cursor"], target="layer:b"))
+        (self.spec.parent.parent/"00-brief.md").write_text("只改片头", encoding="utf-8")
+        updated = self.cut("begin", since=start["cursor"], **query)
+        self.assertEqual(updated["handoff"]["brief"], "只改片头")
+        self.assertNotIn("rows", self.cut("begin"))
+        with self.assertRaises(ValueError):
+            cut_agent.execute("coa", dict(action="begin"))
+        with self.assertRaises(ValueError):
+            self.cut("begin", target="layer:missing")
+        with self.assertRaises(ValueError):
+            self.cut("begin", fields=["text"])
+
+    def test_begin_fails_closed_on_stale_or_disconnected_selection(self):
+        from motionforge.studio.cut_brief import begin
+        with patch("motionforge.__main__._port_open", return_value=False), \
+                patch("motionforge.__main__.ensure_studio") as launch:
+            with self.assertRaisesRegex(ValueError, "已变化"):
+                begin("coast", {}, 8765, expected="stale")
+            with self.assertRaisesRegex(ValueError, "disconnected"):
+                begin("coast", {}, 8765, expected=fingerprint(self.doc))
+            launch.assert_not_called()
+        with patch("motionforge.studio.cut_brief.quick_handoff",
+                   return_value=dict(projectId="coast", fingerprint="stale")):
+            with self.assertRaisesRegex(ValueError, "不一致"):
+                self.cut("begin")
+        self.assertEqual(self.state()["revision"], 0)
+
+    def test_large_journal_requires_review_and_invalidate_cursor(self):
+        from motionforge.handoff import handoff
+        from motionforge.agent_output import compact
+        for i in range(7):
+            self.remember(rid="D"+str(i),text="保留对白"*120)
+        quick = quick_handoff("coast", tasks=self.tasks)
+        self.assertLess(len(compact(quick)), 2400)
+        self.assertIn("warning", quick)
+        self.assertEqual(quick["needsReview"]["facts"],7)
+        start = self.cut("begin", target="layer:b")
+        self.assertEqual(start["handoff"]["needsReview"]["facts"],7)
+        self.assertLess(len(compact(start)), 2400)
+        self.remember(rid="D7",text="继续保留")
+        changed = self.cut("begin", target="layer:b", since=start["cursor"])
+        self.assertEqual(changed["handoff"]["needsReview"]["facts"],8)
+        full = handoff("coast", self.tasks, compact=True)
+        self.assertEqual(len(full["continuity"]["facts"]),8)
+
+    def test_long_values_bounded_and_flagged(self):
+        text = "长字幕"*200
+        edit = dict(op="set", target="layer:caption1", values=dict(text=text))
+        result = self.cut("apply", edits=[edit], verify=True, requestId="long", **self.state())
+        self.assertTrue(result["verified"])
+        self.assertIn("text", result["rows"][0]["omittedFields"])
+        page = self.cut("begin",target={"track":"caption"})
+        self.assertIn("text", page["rows"][0]["omittedFields"])
+        self.assertEqual(self.cut("inspect",target="layer:caption1")["rows"][0]["item"]["text"],text)
+        self.assertEqual(self.cut("begin",target={"track":"sound"}, limit=1)["nextOffset"], 1)
+
+    def test_verified_apply_and_replay(self):
+        start = self.cut("begin", target="layer:title")
+        edit = self.set_title(requestId="title-1", verify=True, protect=["audio:sfx", "duration"])
+        commit = self.cut("apply", **edit)
+        self.assertTrue(commit["verified"])
+        self.assertEqual(commit["rows"][0]["item"], dict(text="潮起"))
+        self.assertEqual(commit["revision"], start["revision"] + 1)
+        self.assertEqual(commit["fingerprint"], fingerprint(read_spec(self.spec)))
+        with patch.object(cut_agent.Studio, "call", side_effect=AssertionError("no replay")):
+            replay = self.cut("apply", **edit)
+            self.assertTrue(replay["replayed"] and replay["verified"])
+            self.assertTrue(self.cut("apply", **dict(edit, verify=False))["replayed"])
+            with self.assertRaisesRegex(ValueError, "其他内容"):
+                self.cut("apply", **dict(edit, edits=[]))
+        self.cut("undo", revision=1)
+        reverted = self.cut("apply", **edit)
+        self.assertFalse(reverted["verified"])
+        self.assertIn("勿重复提交", reverted["warning"])
+        self.assertEqual(self.state()["revision"], 2)
+        self.assertEqual(read_spec(self.spec), self.doc)
+
+    def test_small_edit_budget_and_redundant_request(self):
+        from motionforge.agent_output import compact
+        start = self.cut("begin", target="audio:sfx", fields=["enabled"])
+        edit = dict(op="set", target="audio:sfx", values=dict(enabled=False))
+        result = self.cut("apply", verify=True, requestId="mute", edits=[edit],
+                          revision=start["revision"], fingerprint=start["fingerprint"])
+        self.assertTrue(result["verified"])
+        self.assertLess(len(compact(start)) + len(compact(result)), 1100)
+        self.assertFalse(result["rows"][0]["item"]["enabled"])
+        self.assertIn("before", result)
+        same = self.cut("apply", verify=True, requestId="mute-again", edits=[edit], **self.state())
+        self.assertTrue(same["verified"])
+        self.assertEqual(same["revision"], result["revision"])
+        self.assertEqual(same["rows"], [])
+        self.assertNotIn("before", same)
+        self.cut("undo", revision=1)
+        self.assertEqual(read_spec(self.spec), self.doc)
+
+    def test_verified_batch_lists_omissions_and_full_receipt(self):
+        layers = self.doc["compositions"]["main"]["layers"]
+        keys = [f"layer:fill{i}" for i in range(32)]
+        layers.extend(dict(id=k.split(":")[1], type="solid", fill="#112233", width=20,
+                           height=20, group="背景", **{"in":0, "out":4}) for k in keys)
+        atomic_json(self.spec, self.doc)
+        self.reopen()
+        page = self.cut("begin", target={"group":"背景"}, limit=100)
+        self.assertEqual(page["nextOffset"], 12)
+        edit = dict(op="set", target=keys, values={"fill":"#123456"})
+        args = dict(revision=page["revision"], fingerprint=page["fingerprint"], edits=[edit], requestId="fills")
+        trial = self.cut("edit", dryRun=True, **args)
+        result = self.cut("edit", verify=True, **args)
+        self.assertTrue(result["verified"])
+        self.assertIn("before", result)
+        self.assertIn("cursor", result)
+        self.assertEqual(result["totalRows"], 32)
+        self.assertEqual(len(result["rows"]) + result["omittedRows"], 32)
+        self.assertNotIn("nextOffset", result)
+        expected = [{k:v for k,v in row.items() if k != "index"} for row in trial["proposed"]]
+        self.assertEqual(result["rows"], expected[:len(result["rows"])])
+        self.assertEqual(set(self.cut("receipt", requestId="fills")["changes"]), set(keys))
+
+    def test_verify_guard_and_pending_receipt(self):
+        edit = self.set_title(requestId="title-2")
+        for bad in (dict(dryRun=True, verify=True), dict(verify=1), dict(verify=True, requestId=None),
+                    dict(verify=True, fingerprint=None)):
+            with self.assertRaises(ValueError):
+                self.cut("edit", **dict(edit, **bad))
+        trial = self.cut("edit", dryRun=True, **edit)
+        self.assertEqual(self.state()["revision"], 0)
+        with patch.object(native_log, "finish", side_effect=OSError("simulated interruption")):
+            result = self.cut("edit", verify=True, guard=trial["guard"], **edit)
+        self.assertEqual(result["state"], "pending")
+        self.assertFalse(result["verified"])
+        self.assertIn("勿重复提交", result["warning"])
+        self.assertTrue(self.cut("edit", verify=True, guard=trial["guard"], **edit)["replayed"])
+        self.assertEqual(self.cut("recover", requestId="title-2")["state"], "verified")
+        self.assertEqual(self.state()["revision"], 1)
+
     def test_cold_handoff_and_pending_verification(self):
         self.remember()
         self.assertTrue(self.remember()["replayed"])

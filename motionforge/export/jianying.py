@@ -337,7 +337,7 @@ def create_draft(path: Path, *, neural_percent=None, snapshot=None, delivery=Non
         seg = jy.AudioSegment(media, target, source_timerange=trim, volume=10**(tr.gainDb/20))
         # A native fade is relative to the segment's *new* end. A trimmed
         # fade must retain the level at the cut, not fade prematurely to zero.
-        if (tr.fadeIn or tr.fadeOut) and end < tr.start + tr.dur - 1e-7:
+        if tr.gainEnvelope or tr.duckEnvelope or ((tr.fadeIn or tr.fadeOut) and end < tr.start + tr.dur - 1e-7):
             levels = {min(us(t), target.duration): v for t, v in gain_envelope(tr, end - tr.start, fps)}
             for t, value in levels.items():
                 seg.add_keyframe(t, value)

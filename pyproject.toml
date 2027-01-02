@@ -38,8 +38,16 @@ lidar = ["laspy==2.7.0", "lazrs==0.9.0", "defusedxml==0.7.1"]
 geo = ["pyproj==3.7.2", "rasterio==1.4.4", "shapely==2.2.0"]
 
 [tool.setuptools.packages.find]
-include = ["motionforge*"]
+include = ["motionforge*", "knowledge.guides", "knowledge.av"]
 
 [tool.setuptools.package-data]
+"knowledge.guides" = [
+    "av.guide.json", "av-edit.guide.json", "av-visual.guide.json", "av-sound.guide.json",
+    "av-cases.guide.json", "av-camera.guide.json", "av-pack-*.guide.json",
+    "workspace-agent.md", "camera-motion.md", "camera-geometry.md",
+    "workbench-quality.md", "mix-delivery.md", "story-impact.md", "reuse.md", "reference-motion.md",
+    "review-intervals.md", "source-cues.md", "temporal-visuals.md",
+]
+"knowledge.av" = ["axis.svg", "crop.svg", "queries.json"]
 "motionforge.ae" = ["jsx/*.jsx"]
 "motionforge.studio" = ["looks.zip", "web/*.html", "web/*.css", "web/character-template*.png", "web/js/*.js", "web/js/*.json", "web/vendor/three/LICENSE", "web/vendor/three/build/*.js", "web/vendor/three/examples/jsm/*/*.js"]

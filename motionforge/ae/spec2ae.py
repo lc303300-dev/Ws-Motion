@@ -208,6 +208,8 @@ def _encode_fast_png(surface: skia.Surface) -> bytes:
 
 class Compiler:
     def __init__(self, project: Project, root: Path, output: Path, *, editable=False):
+        from motionforge.export.compatibility import require_editable
+        require_editable(project, "ae")
         self.source_project = project
         self.editable = editable
         if editable:

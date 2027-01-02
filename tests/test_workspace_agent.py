@@ -2,6 +2,7 @@
 from contextlib import redirect_stdout
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -83,6 +84,24 @@ class WorkspaceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             workspace.inspect("shutdown")
 
+    def test_storage_counts_shared_bytes_once_and_keeps_recovery_separate(self):
+        work = self.tasks / "demo/02-work/blender"
+        work.mkdir(parents=True)
+        (work / "scene.blend").write_bytes(b"scene")
+        proxy = self.spec.parent / ".cache/proxy"
+        proxy.mkdir(parents=True)
+        (proxy / "demo.mp4").write_bytes(b"proxy")
+        recovery = self.tasks / ("_deleting-" + "1" * 32)
+        recovery.mkdir()
+        (recovery / "movie.mov").write_bytes(b"movie")
+        os.link(work / "scene.blend", recovery / "linked.blend")
+        report = mcp_server._call_tool("wsmotion_workspace", {"area": "storage"})["data"]
+        self.assertEqual(report["logicalBytes"] - report["uniqueBytes"], 5)
+        self.assertEqual(report["uniqueBytes"], self.spec.stat().st_size + 15)
+        for group in ("interruptedDeletion", "sharedFiles", "previewProxies"):
+            self.assertEqual(report["groups"][group], 5)
+        self.assertEqual((recovery / "movie.mov").read_bytes(), b"movie")
+
     def test_settings_without_launch(self):
         from motionforge.studio.api_settings import APISettings
         with patch.object(APISettings,"read",return_value={"pool":[dict(id="abc",apiKey="not-public",enabled=False,available=True)]}) as read, \
@@ -134,6 +153,39 @@ class WorkspaceTests(unittest.TestCase):
             (self.temp/"apps").mkdir(exist_ok=True)
             (self.temp/"apps/blender").touch()
             self.assertIn("blender",workspace.inspect("commands",limit=50)["data"])
+
+    def test_core_and_named_sections(self):
+        core = self.command("workspace", "guides", "--path", "core")
+        self.assertEqual(core["data"], workspace.guide("AGENT-WORKFLOWS/核心硬约束"))
+        self.assertIn("verify:true", core["data"])
+        self.assertIn("100 积分", core["data"])
+        self.assertIn("微信", core["data"])
+        self.assertNotIn("nextOffset", core)
+        self.assertEqual(workspace.inspect("guides", path="core", since=core["cursor"]), {"unchanged":True})
+        self.assertIn("确认按以上内容修改吗", workspace.guide("AGENT-WORKFLOWS/微信改稿"))
+        self.assertEqual(workspace.guide("agent-cut-workspace/精简输出"), workspace.guide("agent-cut-workspace/1"))
+        for path in ("agent-cut-workspace/缺少章节", "AGENT-WORKFLOWS/../AGENTS.md"):
+            with self.assertRaises(ValueError):
+                workspace.guide(path)
+
+    def test_access_combines_actual_switches_and_settings_without_catalog(self):
+        service = dict(id="demo", enabled=True, available=False, account="test", apiKey="secret",
+                       models=["not-needed"]*800, baseUrl="private")
+        pool = [service, dict(id="off", enabled=False, available=True)]
+        with patch("motionforge.studio.local_apps.app_permissions", return_value={"blender":False}) as apps, \
+                patch("motionforge.studio.api_settings.APISettings.read",return_value=dict(pool=pool)), \
+                patch("motionforge.studio.api_settings.APISettings.catalog",side_effect=AssertionError):
+            result = self.command("workspace", "settings", "--path", "access", "--limit", "1")
+            self.assertEqual(result["nextOffset"], 1)
+            self.assertEqual(result["data"], {"apps": {"blender":False},
+                "pool":[dict(id="demo", enabled=True, available=False, account="test")]})
+            self.assertEqual(workspace.inspect("settings",path="access",limit=1,since=result["cursor"]),
+                             {"unchanged": True})
+            apps.return_value = {"blender":True}
+            self.assertIn("data",workspace.inspect("settings",path="access",limit=1,since=result["cursor"]))
+            selected = mcp_server._call_tool("wsmotion_workspace",dict(area="settings",path="access",query="off"))
+            self.assertFalse(selected["data"]["pool"][0]["enabled"])
+            self.assertEqual(selected["total"], 1)
 
     def test_discovery_guides_and_receipts(self):
         self.assertIn("data", workspace.inspect("guides",path="production-workflow/0"))

@@ -91,10 +91,14 @@ def execute(args):
             state = json.loads(journal.read_text(encoding="utf-8"))
             if state.get("plan") != str(plan):
                 raise ValueError("该目录已关联其他计划")
+        if state.get("revision") != doc["revision"]:
+            state.pop("previous", None)
+            state["steps"] = {}
         state.update(revision=doc["revision"], order=[s["id"] for s in doc["steps"]])
         state.pop("error", None)
         state.pop("reused", None)
         state["steps"] = {k:v for k,v in state["steps"].items() if k in state["order"]}
+        state["previous"] = {k:v for k,v in state.get("previous", {}).items() if k in state["order"]}
         artifacts, keys, reused = {}, [], []
         for step in doc["steps"]:
             name = step["id"]
@@ -108,10 +112,19 @@ def execute(args):
                     return {str(p): bridge.digest(p) for p in [script,*inputs]}
                 initial = hashes()
                 key = fingerprint([doc["revision"], step, initial, keys])
-                path = Path(record.get("path","")).resolve()
-                if (record.get("status") == "done" and record.get("key") == key and path.is_relative_to(root)
-                        and path.is_file() and bridge.digest(path) == record["sha256"]
-                        and ("review" not in step or Path(record.get("report","")).is_file())):
+                # Allow A/B comparisons without rendering A twice. Keep only
+                # references to immutable runs, never copies of the scenes.
+                previous = state["previous"].setdefault(name, [])
+                if record.get("status") == "done" and record.get("key") != key:
+                    previous.insert(0, record)
+                candidate = next((r for r in [record, *previous]
+                                  if r.get("status") == "done" and r.get("key") == key), {})
+                previous[:] = [r for r in previous if r.get("key") != key][:4]
+                path = Path(candidate.get("path","")).resolve()
+                if (candidate and path.is_relative_to(root)
+                        and path.is_file() and bridge.digest(path) == candidate["sha256"]
+                        and ("review" not in step or Path(candidate.get("report","")).is_file())):
+                    record = state["steps"][name] = candidate
                     reused.append(name)
                 else:
                     record = state["steps"][name] = dict(key=key, status="running", attempts=[])

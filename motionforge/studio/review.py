@@ -33,14 +33,27 @@ class Change(BaseModel):
     messageCount: int = Field(default=1, ge=1, le=10000)
     id: str = Field(pattern=r"^[a-zA-Z0-9_-]{8,64}$")
     frame: int | None = Field(default=None, ge=0)
+    endFrame: int | None = Field(default=None, gt=0, exclude_if=lambda v: v is None)
+    target: str | None = Field(default=None, min_length=1, max_length=520, exclude_if=lambda v: v is None)
     text: str | None = Field(default=None, max_length=10000)
     shot: str | None = Field(default=None, max_length=65536)
+
+
+class IntervalAnchor(BaseModel):
+    start: float = Field(ge=0)
+    length: float = Field(gt=0)
+    source: str = Field(pattern=r"^[0-9a-f]{64}$")
+    timing: str = Field(pattern=r"^[0-9a-f]{64}$")
+    content: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
 class Note(BaseModel):
     id: str
     shot: str | None = None
     frame: int | None = Field(ge=0)
+    endFrame: int | None = Field(default=None, gt=0, exclude_if=lambda v: v is None)
+    target: str | None = Field(default=None, min_length=1, max_length=520, exclude_if=lambda v: v is None)
+    anchor: IntervalAnchor | None = Field(default=None, exclude_if=lambda v: v is None)
     images: list[str] = Field(default_factory=list)
     videos: list[str] = Field(default_factory=list)
     documents: list[str] = Field(default_factory=list)
@@ -126,7 +139,7 @@ def read_sheet(path, key):
     return sheet
 
 
-def apply_change(sheet, change, meta, digest):
+def apply_change(sheet, change, meta, digest, *, doc=None, spec=None):
     if sheet.revision != change.revision or digest != change.fingerprint:
         raise HTTPException(409, "意见或工程已更新，请核对后重试。")
     note = next((n for n in sheet.notes if n.id == change.id), None)
@@ -136,6 +149,8 @@ def apply_change(sheet, change, meta, digest):
         raise HTTPException(422, "仅导入意见可附图。")
     if imported and change.frame is not None:
         raise HTTPException(422, "聊天意见不绑定帧。")
+    if change.action != "add" and (change.target is not None or change.endFrame is not None):
+        raise HTTPException(422, "仅新增时间线意见可指定目标和结束帧。")
     if imported and not text and change.images:
         text = "请查看所附截图。"
     if change.action in ("add", "import", "edit") and not text:
@@ -146,7 +161,14 @@ def apply_change(sheet, change, meta, digest):
             raise HTTPException(409, "该意见已存在，请核对列表。")
         if not imported and (change.frame is None or change.frame >= frame_count(meta.duration, meta.fps)):
             raise HTTPException(422, "帧号超出当前片长。")
+        anchor = None
+        if change.endFrame is not None and not change.frame < change.endFrame <= frame_count(meta.duration, meta.fps):
+            raise HTTPException(422, "结束帧须晚于起点且不超过当前片长。")
+        if change.target is not None:
+            from .review_intervals import bind
+            anchor = bind(spec, doc, change)
         sheet.notes.append(Note(id=change.id, frame=change.frame, shot=None if imported else change.shot,
+                                target=change.target, endFrame=change.endFrame, anchor=anchor,
                                 fps=meta.fps, duration=meta.duration,
                                 seconds=None if imported else change.frame / meta.fps, fingerprint=digest, text=text,
                                 status="pending", messageCount=change.messageCount, createdAt=now, updatedAt=now))
@@ -162,6 +184,20 @@ def apply_change(sheet, change, meta, digest):
             note.status = "resolved" if change.action == "resolve" else "pending"
         note.updatedAt = now
     sheet.revision += 1
+
+
+def sheet_view(sheet, doc, spec, *, digest=None):
+    """A proposed interval is a read-time annotation, never a rewrite of the user's note."""
+    data = sheet.model_dump()
+    notes = [n for group in (data, *data["rounds"]) for n in group["notes"]
+             if n.get("target") is not None or n.get("endFrame") is not None]
+    if notes:
+        from motionforge.io import read_spec
+        from .review_intervals import suggest
+        if doc is None:
+            doc = read_spec(spec)
+        suggest(notes, spec, doc, digest or fingerprint(doc))
+    return data
 
 
 def review(store, tasks, key, change=None):
@@ -183,7 +219,7 @@ def review(store, tasks, key, change=None):
                                 and change.action == "delete" for name in n.documents + n.videos]
                     if any(n.id == change.id for r in sheet.rounds for n in r.notes):
                         removed = []
-                    apply_change(sheet, change, store.project.meta, digest)
+                    apply_change(sheet, change, store.project.meta, digest, doc=store.document, spec=store.path)
                     created = []
                     try:
                         if change.action == "import":
@@ -200,7 +236,8 @@ def review(store, tasks, key, change=None):
                     for image in removed:
                         image.unlink(missing_ok=True)
             from motionforge.studio.review_thread import bound_thread, tag
-            return {**sheet.model_dump(), "fingerprint": digest, "destination": tag(bound_thread(tasks, key)),
+            return {**sheet_view(sheet, store.document, store.path, digest=digest),
+                    "fingerprint": digest, "destination": tag(bound_thread(tasks, key)),
                     "shotTracking": True,
                     "path": path.relative_to(tasks.parent).as_posix()}
     except ValidationError as error:

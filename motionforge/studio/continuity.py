@@ -137,6 +137,11 @@ def handoff_state(spec, doc):
 
 
 def guard_digest(spec, doc, scope, rows=None):
+    if scope == ["@begin"]:
+        # Only the full-version batch route uses this marker. Its revision and
+        # document fingerprint are checked separately, without scoped rebasing.
+        from .cut_memory import environment
+        return fingerprint(environment(spec, doc))
     rows = rows if rows is not None else log.by_key(doc)
     decisions = [e["requestId"] for e in _active(log.events(spec)) if e["kind"] == "decision" and
                  (not e.get("targets") or set(scope).intersection(e["targets"] + e["keep"]))]

@@ -4,6 +4,7 @@ from collections import Counter
 import json
 import struct
 import subprocess
+import time
 from http.client import HTTPConnection
 from pathlib import Path
 from urllib.parse import urlencode, quote
@@ -28,27 +29,39 @@ ACTIONS = {
     "drama": "episode stage full limit offset ifFingerprint",
     "ad": "episode stage full limit offset ifFingerprint",
     "storyInbox": "key mode full limit offset",
+    "impact": "options full limit offset",
+    "riskFrames": "target options edits since fingerprint limit offset",
+    "cutPlan": "target options edits protect fingerprint limit offset",
+    "referenceMotion": "options",
+    "cameraMotion": "options fingerprint",
+    "mixTrial": "options fingerprint",
+    "cues": "options limit offset",
+    "preflight": "options edits fingerprint limit offset",
+    "reuse": "options full limit offset since",
     "storyFiles": "files revision fingerprint dryRun key job",
     "storyGenerate": "episode cards note revision fingerprint dryRun requestId previewId permission",
-    "storyDraw": "key mode limit offset quotedCredits",
+    "storyDraw": "key mode limit offset quotedCredits waitSeconds",
     "motion": "target paths times start end limit offset",
     "motionCheck": "target start end edits audio",
     "rhythm": "target start end",
     "context": "since limit offset", "extend": "frames sessionId requestId",
     "remember": "requestId fingerprint options", "receipt": "requestId", "recover": "requestId",
     "finishing": "options", "restoreEdit": "key revision fingerprint dryRun requestId",
-    "apply": "edits revision fingerprint requestId protect",
+    "begin": "target fields limit offset since mode",
+    "facts": "target key limit offset since",
+    "revise": "since edits sets revision fingerprint requestId protect dryRun previewId check",
+    "apply": "edits revision fingerprint requestId protect verify check",
     "inspect": "target full summary fields limit offset ifFingerprint", "document": "", "sources": "", "source": "source at", "evidence": "", "luts": "file",
     "import": "revision fingerprint file start",
     "bin": "", "binImport": "file folder", "binEdit": "op folder name key",
-    "edit": "edits dryRun revision fingerprint full requestId guard protect",
+    "edit": "edits dryRun revision fingerprint full requestId guard protect verify check",
     "undo": "revision fingerprint requestId", "redo": "revision fingerprint requestId",
     "preview": "at quality mode layer count", "listen": "at seconds solo", "view": "view",
-    "export": "revision fingerprint options", "exports": "", "exportStatus": "job", "cancelExport": "job",
+    "export": "revision fingerprint options", "exports": "", "exportStatus": "job waitSeconds", "cancelExport": "job",
     "sessions": "", "state": "sessionId", "control": "sessionId seq commandId op value",
     "extendSelected": "sessionId seq key frames revision fingerprint dryRun previewId requestId",
     "versions": "", "compareVersion": "versionId offset limit fingerprint referenceFingerprint",
-    "saveVersion": "revision fingerprint name", "review": "", "reviewChange": "change",
+    "saveVersion": "revision fingerprint name", "review": "key since", "reviewChange": "change",
     "diagnostics": "", "describe": "topic",
 }
 for _action in LIST_ACTIONS:
@@ -139,21 +152,43 @@ def describe():
             "story": "Read shots in plot order. Optional key = shot ID, full:true includes prompts and refs. URL opens the board.",
             "storyInbox": "Production desk. mode jobs (default), selections, dreamina (local receipts), audio, images, videos, deliveries. Optional key for taskId, submitId, assetId or exact export filename (hash-checked). Prompts and detailed tracks only with full:true.",
             "storyGenerate": "Studio CLI batch for 2–128 existing card IDs. Only on explicit user request. Pass episode, cards, revision, fingerprint and optional note. Preview first. If imageBatchEnabled is false, ask the user to enable Codex CLI in Settings. For dryRun:false echo requestId and previewId, permission=codex-cli-builtin-images. Check receipt with storyDraw, never resubmit.",
-            "storyDraw": "Read one authorized card queue by key=receipt ID. queue gives ordered inputs, prompts and task IDs. mode manifest writes the WsMedia input only for explicit paid receipts with verified quotedCredits. No submission.",
+            "storyDraw": "key=receipt ID. mode status for counts only, waitSeconds 0-30 for active Studio jobs. queue for prompts and task IDs. manifest writes WsMedia input only with explicit paid receipts and verified quotedCredits. No submission.",
             "storyFiles": "Attach files:[{taskId,file}] for registered jobs in one transaction. For drama cards pass key=receipt id. A paid card receipt can use job=WsMedia job_key instead of files to collect completed slots. Requires revision and fingerprint. Defaults to dryRun:true.",
             **motion_edits.HELP,
+            "impact": "Offline, read only. options:{episode,cards:[ID],kind?,delivery?} traces references, selections and timeline. options:{mode:recovery,key} checks original receipts. mode:drafts with groups for interrupted edits. No generation. See guides/story-impact.",
+            "riskFrames": "Offline half-open windows via target, options:{episode,cards}, edits or since. options:{scan:true,budget:24} isolates layers. Separately, options:{compare:{frames:[11],scale:0.5,proxies:true,delivery:'name.mp4'}} compares Skia stages. Only frames required.",
+            "cutPlan": "Offline, read only. Trial edits or target:[stable IDs] options:{shiftFrames}. Suggest a roll with left layer target and options:{minLeft,minRight,window?,events?,audio?} in project frames. protect IDs and duration. Inspect before committing with revise.",
+            "referenceMotion": "options.reference and optional target: assetId,start,end,roi:[x,y,w,h] normalized. target may use layer:layer:id. Local movement comparison only. See guides/reference-motion.",
+            "cameraMotion": "Read a shot locally. options.reference:{assetId or timeline:true,start,end} seconds. Optional subject/exclude:[x,y,w,h] in display fractions or calibrated focalWidth. target accepts a shot, {case:'R001',move:1} or {match:2} to find examples. See guides/camera-motion.",
+            "mixTrial": "Opt in to local audio-only trial encoding. options:{firstFrame,lastFrame,targetDbtp,maxReductionDb,bgmVariants}. Review measured levels and attenuation before a separate edit or export. No timeline change.",
+            "cues": "Local source cues. options.mode list, entries, plan or map. See guides/source-cues.",
+            "cueSource": "Register a versioned transcript in source seconds. entries:[{id,start,end,text,status?}]. See guides/source-cues.",
+            "cueFix": "Correct one source entry for all bound instances without a local override.",
+            "cueBind": "Bind a source ID to a layer or standalone audio track. Pass source:null to remove the binding.",
+            "cueOverride": "Customize text, style or visibility of an entry in only this instance. clear:true restores the source.",
+            "preflight": "Offline delivery plan. options:{route:mp4|mov|webm|ae|premiere|jianying|preview,media:true}. Missing inputs, route limits and resources. Movie options include resumeMiB and colorTrial:true for a synthetic chart only. No export.",
+            "reuse": "Version-bound results and scoped lessons. options.mode list, plan, record, learn, lessons or withdraw. No generation or export. See guides/reuse.",
+            "shutter": "2D transform blur on one layer. angle:180, phase:0, samples:4 or clear:true. See guides/temporal-visuals.",
+            "duckAudio": "Local dialogue-driven gain envelope. target=audio:id or list, voices=[audio:id]. depthDb is a positive reduction. See guides/mix-delivery.",
+            "syncAudio": "Bind an SFX audio:id to layer:id, or layer:null to unlink. Speed and pitch follow source time. Optional mediaStart is the source in-point.",
+            "transition": "Fixed-length overlap using handles. target and to are adjacent layer IDs. frames >= 3, kind dissolve or wipe-left/right/up/down. clear:true removes it.",
             "context": "Offline checkpoint. Pass previous cursor as since to get changes or unchanged.",
             "remember": "Persist one scoped fact with requestId, fingerprint and options:{kind:decision|observation|suggestion|withdraw,text,evidence?,targets?,focus?,keep?,shot?,supersedes?}. Grants no permissions.",
             "receipt": "Read a durable native requestId without replay, even offline.",
             "recover": "Verify a pending native requestId against disk. Never replays the edit.",
             "restoreEdit": "key=verified requestId. Trial by default. Commit with new requestId, dryRun:false, current revision and fingerprint. Preserves unrelated edits.",
             "finishing": "options.action list, bind, unlink, observe, prepare, result, recover, history, shot, candidate, returns or package. Local evidence only. See guides/finishing.",
-            "edit": "Trial dryRun:true. For replay protection pass fingerprint and requestId. protect:[stable keys or duration]. Echo guard to accept unrelated edits after preview.",
+            "begin": "Exact ID. Handoff + inspect summary + optional target/fields. Same query: since=cursor, mode=delta to merge changes into a known page. Resolve needsReview and omittedFields before editing.",
+            "facts": "Active decisions, observations and suggestions. target includes global and protected constraints. key retrieves one record by requestId. Page with offset, reuse since=cursor.",
+            "revise": "Authorized edits only. since=begin cursor pins revision/fingerprint. Pass requestId and sets:{stableID:{field:value}} or edits. Trial by default. dryRun:false can commit simple text/audio or return dryRun:true. Review before echoing previewId. Protects decision keep. Validates and samples after commit.",
+            "edit": "Trial dryRun:true. For replay protection pass fingerprint and requestId. protect:[stable keys or duration]. Echo guard to accept unrelated edits after preview. verify:true on commit returns saved rows. Add check:true for validation and frames.",
             "extend": "Commit once. Read one paused selection, dry-run positive frames, verify, extend and refresh. Supply a unique requestId to recover even after the page disconnects.",
-            "apply": "Commit edits once after validation and internal dry-run. Requires current revision and fingerprint.",
+            "apply": "Explicit edits only. Internal dry-run then commit with revision and fingerprint. Add requestId and verify:true for compact disk readback, check:true for validation and frames. If unverified check receipt, never resubmit.",
             "control": "Use state.sessionId and seq, unique commandId. op: seek (frame), select (keys[]), panel (tab), zoom (1-64), play, pause, refresh. Check ok and state.",
             "extendSelected": "One selected video key, positive frames, state sessionId/seq, revision/fingerprint. dryRun:true first, then dryRun:false with previewId.",
-            "reviewChange": "change: review revision, fingerprint, action add/edit/resolve/reopen/delete, id, optional text/frame",
+            "review": "Current notes and recent round summaries. key=round ID for one original or details:true for full history. Repeat with since=cursor.",
+            "reviewChange": "change: review revision, fingerprint, action add/edit/resolve/reopen/delete, id, text/frame. On add, optional exclusive endFrame and stable target. See guides/review-intervals.",
+            "exportStatus": "Read a job by ID. Optional waitSeconds 0-30 returns on completion, failure, cancellation or timeout. Never submits.",
             "target": "layer:id, audio:id, fx:id, list of keys, or {track,at,before,after,search,group,type,range:[start,end]}. Times in seconds.",
             "inspect": "Use summary:true for group/track outline, fields:[...] for selective keys, limit/offset for paging; bare inspect returns counts. Use limit/offset for rows, details:true for expanded metadata.",
             "preview": "mode main, grade, auto, exact, live or render. live/render accept count up to 120.",
@@ -167,6 +202,7 @@ def describe():
                       "bgmVariants:[{name:'A'},{name:'B',tracks:[{src:'assets/b.wav',gainDb:-6,fadeOut:1}]}]. "
                       "Omit tracks for the current mix, [] for no BGM. Tracks are BGM track IDs or project audio "
                       "files with optional start, mediaStart, dur, gainDb, fadeIn, fadeOut. SFX are retained. "
+                      "Each variant accepts mixGainDb from -60 to 0 for every enabled track. Optional resumeMiB sets a local interruption cache budget, off by default. "
                       "Read render.variants on completion. For premiere/jianying use originalsOnly:true for original media. "
                       "For jianying use includeMedia:false only when the recipient has the originals.",
             "set": "Recursive values object. Arrays replace wholesale. Use keyframe for local k changes.",
@@ -185,8 +221,9 @@ def help_for(topic=None):
         return TOOLS[0]["inputSchema"]["properties"]["request"]
     if topic in COMMANDS:
         result = {"op": topic, "fields": COMMANDS[topic]}
-        if topic in motion_edits.HELP or topic == "set" or topic.startswith("story"):
-            result["usage"] = describe()[topic]
+        detail = describe().get(topic)
+        if detail:
+            result["usage"] = detail
         return result
     if topic not in ACTIONS:
         raise ValueError("未知 topic，请先 describe")
@@ -215,7 +252,7 @@ def paged(data, request):
     if limit is None and not (request.get("details") or request.get("full")):
         limit = DEFAULT_INSPECT_CAP
     totals = {}
-    for name in ("groups", "items", "removed", "folders", "sources", "exports", "versions", "deleted", "notes", "luts", "clips", "cues"):
+    for name in ("groups", "items", "removed", "folders", "sources", "exports", "versions", "deleted", "notes", "rounds", "luts", "clips", "cues"):
         values = data.get(name)
         if isinstance(values, dict) and name == "sources":
             keys = list(values)[offset:offset + limit] if limit else list(values)[offset:]
@@ -242,7 +279,7 @@ def outline(doc, selected, *, details=False):
 
 
 class Studio:
-    def __init__(self, project, port, *, page=False, known=None, scope=None):
+    def __init__(self, project, port, *, page=False, known=None, scope=None, autostart=True):
         from motionforge.__main__ import resolve_studio_target, _port_open, ensure_studio
         if not project or not 1 <= port <= 65535:
             raise ValueError("请指定工程版本及有效端口")
@@ -253,6 +290,8 @@ class Studio:
                 raise ValueError("Studio disconnected")
             return
         if not _port_open(port):
+            if not autostart:
+                raise ValueError("Studio disconnected")
             ensure_studio(project, port=port, open_terminal=True)
         query = {"ifFingerprint": known} if known else {}
         if scope:
@@ -393,7 +432,7 @@ class Studio:
             p.audio.tracks = [t for t in p.audio.tracks if "audio:"+t.id in keys]
         path = self.folder()/"monitor.wav"
         with prepared_audio(p.audio, p.assets, self.path.parent, start + length, ".mov", path.parent,
-                            start=start) as (inputs, filters):
+                            start=start, project=p) as (inputs, filters):
             if not inputs:
                 raise ValueError("所选区间没有可试听的音轨")
             cmd = ["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "color=s=16x16:d=0.1",
@@ -402,7 +441,7 @@ class Studio:
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         return {"audio": str(path), "at": start, "seconds": length}
 
-    def run(self, request, *, extend_intent=None):
+    def run(self, request, *, extend_intent=None, batch=None):
         s = self.state
         if request.get("ifFingerprint") == s.get("fingerprint") and s.get("fingerprint"):
             return {"unchanged": True, "revision": s["revision"]}
@@ -417,7 +456,13 @@ class Studio:
         details = request.get("details") or request.get("full")
         if details or action == "view":
             base["url"] = self.url(view)
-        if action in ("versions", "review"):
+        if action == "review":
+            from .cut_brief import review_page
+            return review_page(self.call("review", project=s["projectId"]), request)
+        if action == "facts":
+            from .cut_memory import fact_page
+            return fact_page(self, request)
+        if action == "versions":
             return self.call(action, project=s["projectId"])
         if action == "compareVersion":
             offset, limit = page_bounds(request)
@@ -750,6 +795,12 @@ class Studio:
                 from .state import apply_patch
                 if apply_patch(doc, ops) != updated:
                     raise ValueError("试算与提交内容不一致")
+                if batch is not None:
+                    from .cut_batch import route
+                    draft = route(batch, base, updated, edits, changed, deleted)
+                    if draft is not None:
+                        return draft
+                    payload.update(guardScope=["@begin"], guardDigest=batch["stamp"])
             if context:
                 result = self.call("agent/patch", {"context": context, "patch": {**payload, "operations": ops}},
                                    project=s["projectId"])
@@ -777,7 +828,7 @@ class Studio:
             if action in ("apply", "edit") and not context:
                 operation = list(dict.fromkeys(e["op"] for e in edits))[:12]
             receipt = record_change(self.path, doc, result["spec"], operation)
-            if details or action == "apply" or context or "cacheWarning" in receipt:
+            if details or action == "apply" or request.get("verify") or context or "cacheWarning" in receipt:
                 base.update(receipt)
         return {**base, **{k: result[k] for k in ("revision", "fingerprint", "canUndo", "canRedo")}}
 
@@ -834,7 +885,7 @@ def extend_once(project, port, request):
 
 def _intent(key, request):
     from .review import fingerprint
-    return fingerprint([key, {k:v for k,v in request.items() if k not in ("details", "full")}])
+    return fingerprint([key, {k:v for k,v in request.items() if k not in ("details", "full", "verify", "check")}])
 
 
 def _local(project, action, request):
@@ -846,6 +897,64 @@ def _local(project, action, request):
     path, key, tasks = resolve_studio_target(project)
     if key == "." or key in Library(tasks, task_projects(tasks)).trashed:
         raise ValueError("请指定已登记、未删除的工程版本")
+    if action == "riskFrames":
+        from .event_review import report
+        return report(path,key,request)
+    if action == "cutPlan":
+        from .cut_plan import report
+        return report(path,key,request)
+    if action == "cameraMotion":
+        from motionforge.io import read_spec
+        from .camera_analysis import report
+        from .review import fingerprint
+        options = request.get("options", {})
+        if not isinstance(options, dict):
+            raise ValueError("cameraMotion options 需要对象")
+        doc = read_spec(path)
+        stamp = fingerprint(doc)
+        if request.get("fingerprint", stamp) != stamp:
+            raise ValueError("请按最新版本复核运镜")
+        result = report(path, doc, options, tasks=tasks)
+        if fingerprint(read_spec(path)) != stamp:
+            raise ValueError("运镜分析期间工程已更新，请按最新版本复核")
+        return {**result, "projectId": key, "fingerprint": stamp}
+    if action == "mixTrial":
+        from motionforge.io import read_spec
+        from motionforge.export.audio_trial import report
+        from .review import fingerprint
+        options=request.get("options",{})
+        if not isinstance(options,dict):
+            raise ValueError("mixTrial options 需要对象")
+        doc=read_spec(path)
+        stamp=fingerprint(doc)
+        if request.get("fingerprint",stamp)!=stamp:
+            raise ValueError("请按最新版本复核混音")
+        result=report(path,Project.model_validate(doc),options,tasks=tasks)
+        if fingerprint(read_spec(path))!=stamp:
+            raise ValueError("混音期间工程已更新，请按最新版本复核")
+        return {**result,"projectId":key,"fingerprint":stamp}
+    if action in ("referenceMotion","cues"):
+        from motionforge.io import read_spec
+        if action == "referenceMotion":
+            from .reference_motion import report
+        else:
+            from .source_cues import report
+        if not isinstance(request.get("options",{}),dict):
+            raise ValueError(f"{action} options 需要对象")
+        opts = {**request.get("options",{}), **{k:request[k] for k in ("limit","offset") if k in request}}
+        return report(path,read_spec(path),opts,tasks=tasks)
+    if action == "preflight":
+        from .delivery_plan import report
+        return report(path,key,request)
+    if action in ("impact","reuse"):
+        if action == "impact":
+            from .story_impact import report
+        else:
+            from .reuse import report
+        if not isinstance(request.get("options",{}),dict):
+            raise ValueError(f"{action} options 需要对象")
+        opts = {**request.get("options",{}), **{k:request[k] for k in ("limit","offset","full","since") if k in request}}
+        return report(path, key, opts, tasks=tasks)
     if action == "finishing":
         from .finishing import request as finish
         return finish(path, request.get("options", {}), project_id=key)
@@ -856,7 +965,19 @@ def _local(project, action, request):
         return native_log.result(path, request.get("requestId"), recover=action=="recover")
     receipt = native_log.lookup(path, request["requestId"], _intent(key, request))
     if receipt and receipt["state"] != "notApplied":
-        return dict(projectId=key, replayed=True, receipt=native_log.summary(receipt))
+        result = dict(projectId=key, replayed=True, receipt=native_log.summary(receipt))
+        if request.get("verify"):
+            from .cut_brief import readback
+            return readback(path, result, request)
+        return result
+
+
+def _waiting(action, result):
+    if action == "exportStatus":
+        return result.get("status") in {"queued", "rendering", "publishing", "cancelling"}
+    return (result.get("handledByStudio") and not result.get("closed") and
+            not result.get("interrupted") and not result.get("blocked") and
+            (result.get("running") or result.get("waiting")))
 
 
 def execute(project, request=None, port=8765):
@@ -870,7 +991,21 @@ def execute(project, request=None, port=8765):
         raise ValueError("未知操作或字段，请调用 describe 查看命令")
     if "dryRun" in request and type(request["dryRun"]) is not bool:
         raise ValueError("dryRun 需要布尔值")
-    if (action in ("remember", "receipt", "recover", "finishing") or
+    if "verify" in request and type(request["verify"]) is not bool:
+        raise ValueError("verify 需要布尔值")
+    if "check" in request and type(request["check"]) is not bool:
+        raise ValueError("check 需要布尔值")
+    if request.get("check") and action != "revise" and not request.get("verify"):
+        raise ValueError("合并校验需要 verify:true 确认落盘")
+    if request.get("verify") and (request.get("dryRun") or not request.get("requestId") or not request.get("fingerprint")):
+        raise ValueError("verify 仅用于提交，需要 requestId 和 fingerprint")
+    wait = request.get("waitSeconds", 0)
+    if type(wait) is not int or not 0 <= wait <= 30:
+        raise ValueError("waitSeconds 需要 0–30 的整数")
+    if "waitSeconds" in request and action == "storyDraw" and request.get("mode") != "status":
+        raise ValueError("仅 storyDraw mode=status 支持等待")
+    if (action in ("remember", "receipt", "recover", "finishing", "impact","riskFrames","preflight","reuse",
+                   "cutPlan","referenceMotion","cameraMotion","cues","mixTrial") or
             (action in ("edit", "apply", "undo", "redo", "restoreEdit", "extend", "extendSelected")
              and "requestId" in request
              and not request.get("dryRun", action == "restoreEdit"))):
@@ -898,6 +1033,12 @@ def execute(project, request=None, port=8765):
     if action == "describe":
         return describe() if request.get("details") else help_for(request.get("topic"))
     try:
+        if action == "begin":
+            from .cut_brief import begin
+            return begin(project, request, port)
+        if action == "revise":
+            from .cut_batch import revise
+            return revise(project, request, port)
         if action in ("sessions", "state", "control"):
             client = Studio(project, port, page=True)
             params = {k: v for k, v in request.items() if k not in ("action", "details")}
@@ -916,11 +1057,26 @@ def execute(project, request=None, port=8765):
         scope = None if action == "document" else "timeline"
         if action in HEADER_ACTIONS and not request.get("details"):
             scope = "header"
-        result = Studio(project, port, known=request.get("ifFingerprint"), scope=scope).run(request)
+        client = Studio(project, port, known=request.get("ifFingerprint"), scope=scope, autostart=not wait)
+        deadline = time.monotonic() + wait
+        result = client.run(request)
+        while wait and _waiting(action, result):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(2, remaining))
+            if action == "storyDraw":
+                # Returned cards update the timeline. Never relaunch a disconnected
+                # Studio or run a manifest, generation or export action in the loop.
+                client = Studio(project, port, scope=scope, autostart=False)
+            result = client.run(request)
+        if request.get("verify"):
+            from .cut_brief import readback
+            return readback(client.path, result, request)
         if action == "evidence":
             paged(result["evidence"], request)
             return result
-        return paged(result, request) if action in LIST_ACTIONS else result
+        return paged(result, request) if action in LIST_ACTIONS and action != "review" else result
     except (KeyError, TypeError, AttributeError, IndexError) as err:
         raise ValueError(f"请检查 {action} 请求参数 {err}") from err
 

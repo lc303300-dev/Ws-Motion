@@ -176,8 +176,8 @@ def batches(doc, root, sheet, project, request):
     opened = not context["closed"]
     progress = sheet.get("imageProgress", {}).get(key)
     mode = request.get("mode", "queue")
-    if mode not in {"queue", "manifest"}:
-        raise ValueError("请选择 queue 或 manifest")
+    if mode not in {"queue", "manifest", "status"}:
+        raise ValueError("请选择 queue、manifest 或 status")
     first, count = request.get("offset", 0), request.get("limit", 10)
     if type(first) != int or type(count) != int or first < 0 or not 1 <= count <= 128:
         raise ValueError("请核对任务范围")
@@ -209,7 +209,7 @@ def batches(doc, root, sheet, project, request):
             try:
                 materials.check_task(doc, ep["name"], card, task, root)
                 row["state"] = "pending"
-                if mode == "manifest" or first <= pos < first + count:
+                if mode == "manifest" or mode == "queue" and first <= pos < first + count:
                     refs = workshop.resolve_inputs(doc, root, task.get("inputs", []))
                     row.update(inputs=refs, prompt=prompt(card, refs, row["ratio"], policy.get("note", "")))
             except (ValueError, OSError) as error:
@@ -223,7 +223,12 @@ def batches(doc, root, sheet, project, request):
                       running=sum(r["state"] == "running" for r in rows),
                       waiting=sum(r["state"] == "waiting" for r in rows),
                       interrupted=sum(r["state"] == "interrupted" for r in rows))
-    if mode == "manifest":
+    if mode == "status":
+        result["closed"] = not opened
+        errors = [r for r in rows if r["state"] in ("blocked", "interrupted")]
+        if errors:
+            result["issues"] = [{k: r[k] for k in ("taskId", "state", "message")} for r in errors[:3]]
+    elif mode == "manifest":
         result.update(_manifest(context, root, key, rows, request.get("quotedCredits")))
     else:
         result.update(jobs=rows[first:first+count], nextOffset=first+count if first+count < len(rows) else None)

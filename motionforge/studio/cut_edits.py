@@ -6,11 +6,14 @@ from motionforge.schema import Project
 from motionforge.schema.project import GRADE_TYPES
 from .cut_retime import crop_speed, mean, number, read_speed, snap, speed, timed
 from .state import apply_patch
-from . import motion_edits, story
+from . import audio_edits, motion_edits, source_cues, story, visual_edits
 
 COMMANDS = {
     **story.COMMANDS,
     **motion_edits.COMMANDS,
+    **visual_edits.COMMANDS,
+    **audio_edits.COMMANDS,
+    **source_cues.COMMANDS,
     "set": "target values", "copyGrade": "target from", "split": "target at id", "left": "target at", "right": "target at",
     "delete": "target", "trim": "target start end", "move": "target start", "shift": "target delta",
     "roll": "target at", "reorder": "target to", "pack": "",
@@ -167,19 +170,19 @@ def shift_keys(value, delta):
                 shift_keys(v, delta)
 
 
-def bounds(row, a, b, move=False):
+def bounds(row, a, b, move=False, *, doc=None):
     item, origin = row["item"], row["start"]
     if a < 0 or b <= a:
         raise ValueError("片段区间无效")
+    if doc is not None and audio_edits.linked_trim(doc, row, a, b):
+        return
     if row["key"].startswith("fx:"):
         item.update(start=a, end=b)
     elif row["key"].startswith("audio:"):
-        length = round(b-a, 9)
-        item.update(start=a, dur=length)
-        if not move:
-            item.update(mediaStart=round(item.get("mediaStart", 0)+a-origin, 9),
-                        fadeIn=min(item.get("fadeIn", 0), length) if a == origin else 0,
-                        fadeOut=min(item.get("fadeOut", 0), length) if b == row["end"] else 0)
+        if move:
+            item.update(start=a, dur=round(b-a, 9))
+        else:
+            audio_edits.trim_track(item, a, b, a-origin)
     else:
         if move:
             shift_keys(item, a-origin)
@@ -333,15 +336,20 @@ def change(doc, e):
             if "at" not in e:
                 raise ValueError("请提供剪点 at")
             if not a < at < b:
+                if x.get("syncLayerId") and ((op == "left" and at == a) or (op == "right" and at == b)):
+                    changed = True  # A previous picture trim already moved this bound edge.
                 continue
             if op == "split":
+                if x.get("syncLayerId") or (row["track"] == "video" and any(
+                        t.get("syncLayerId") == x["id"] for t in doc.get("audio", {}).get("tracks", []))):
+                    raise ValueError("分割前请用 syncAudio 解除绑定，再分别绑定分割后的同期声")
                 part = {**row, "item": deepcopy(x)}
                 part["item"]["id"] = e.get("id", ("caption-" if row["track"] == "caption" else "")+uuid4().hex)
                 bounds(part, at, b)
                 items.insert(i+1, part["item"])
-            bounds(row, at if op == "left" else a, b if op == "left" else at)
+            bounds(row, at if op == "left" else a, b if op == "left" else at, doc=doc)
         elif op == "trim":
-            bounds(row, snap(e.get("start", a), fps), snap(e.get("end", b), fps))
+            bounds(row, snap(e.get("start", a), fps), snap(e.get("end", b), fps), doc=doc)
         elif op == "move":
             start = snap(e["start"], fps)
             bounds(row, start, round(start+b-a, 9), move=True)
@@ -380,10 +388,11 @@ def change(doc, e):
             other = next((v for v in video_rows(doc) if v["start"] == b), None)
             if not other or "at" not in e:
                 raise ValueError("请指定前镜头和相邻剪点的新位置 at")
-            bounds(row, a, at)
-            bounds(other, at, other["end"])
+            bounds(row, a, at, doc=doc)
+            bounds(other, at, other["end"], doc=doc)
         elif op == "speed":
             speed(x, e, fps, duration)
+            audio_edits.follow_speed(doc, x)
         elif op == "replace":
             x["assetId"] = asset_for(doc, e["asset"])
             if not e.get("inherit", True):
@@ -409,6 +418,15 @@ def compile_edits(original, edits, *, bin_assets=None, root=None):
             if edit.get("op") in story.COMMANDS:
                 story.apply(doc, edit)
                 continue
+            if edit.get("op") in visual_edits.COMMANDS:
+                visual_edits.change(doc, edit, root=root)
+                continue
+            if edit.get("op") in audio_edits.COMMANDS:
+                audio_edits.apply(doc, edit, root=root)
+                continue
+            if edit.get("op") in source_cues.COMMANDS:
+                source_cues.apply(doc,edit,root=root)
+                continue
             if edit.get("op") in motion_edits.COMMANDS:
                 if edit.keys()-{"op", *COMMANDS[edit["op"]].split()} or not edit.get("target"):
                     raise ValueError(f"需要明确目标，允许字段 {COMMANDS[edit['op']]}")
@@ -432,7 +450,9 @@ def compile_edits(original, edits, *, bin_assets=None, root=None):
             doc = change(doc, edit)
         except (ValueError, TypeError, KeyError, IndexError, AttributeError, ArithmeticError) as err:
             raise ValueError(f"第 {n+1} 项剪辑失败 {err}") from err
-    Project.model_validate(doc)
+    source_cues.refresh(doc,original)
+    validated = Project.model_validate(doc)
+    visual_edits.validate_sources(validated, root)
     before = {r["key"]: r for r in rows(original)}
     after = {r["key"]: r for r in rows(doc)}
     if len(after) != len(list(rows(doc))):

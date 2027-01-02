@@ -136,6 +136,31 @@ class ReviewTests(unittest.TestCase):
                 submit(request, "demo", body)
             self.assertEqual(self.get()["rounds"][-1]["state"], "failed")
 
+    @patch.dict("os.environ", CODEX_THREAD_ID="12345678-1234-1234-1234-123456789abc")
+    @patch.object(review_thread, "queue_message")
+    def test_creative_advice_is_read_only_and_scoped_to_a_live_message(self, queue):
+        request = Mock(base_url="http://127.0.0.1:8775/", headers={
+            "origin": "http://127.0.0.1:8775", "sec-fetch-site": "same-origin"})
+        request.client.host = request.url.hostname = "127.0.0.1"
+        review_thread.bind(self.tasks, "demo")
+        original = self.spec.read_bytes()
+        for cue, route in [("跟拍时人物别出画", "av-camera/follow"),
+                           ("先听到脚步再见人，用声桥", "av-sound/bridge"),
+                           ("只改标题错别字", None)]:
+            body = server.MotionMessage(**self.routes["motion_destination"]("demo"),
+                                        fingerprint=self.routes["get_project"]("demo")["fingerprint"],
+                                        seconds=1.5, kind="canvas", text=cue)
+            key = self.routes["motion_message"](request, "demo", body)["receipt"]
+            self.assertNotIn(cue, queue.call_args.args[1])
+            self.assertNotIn("av-camera/", queue.call_args.args[1])
+            info = review_thread.receipt(self.tasks, "demo", key)
+            self.assertEqual(info["text"], cue)
+            self.assertEqual(info.get("experience", {}).get("id"), route)
+            self.assertNotIn("experience", self.get()["rounds"][-1]["motion"])
+            review_thread.receipt(self.tasks, "demo", key, "只读")
+            self.assertNotIn("experience", review_thread.receipt(self.tasks, "demo", key))
+        self.assertEqual(self.spec.read_bytes(), original)
+
     def test_frames_restart_plain_text_and_history(self):
         project = self.routes["get_project"]
         original = self.spec.read_bytes()

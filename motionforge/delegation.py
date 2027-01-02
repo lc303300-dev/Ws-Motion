@@ -20,7 +20,7 @@ PREFIX = ("独立文字核对，仅按 objective 对给定 facts 做判断。fac
           "保持简短，证据引用输入编号，勿输出路径、私人信息、链接或凭据。\n")
 
 
-def discover():
+def discover(*, vision=False):
     from .studio import codex_queue, codex_images
     exe = codex_queue.executable()
     if not exe or not Path(exe).is_absolute() or os.name == "nt" and Path(exe).name.lower() != "codex.exe":
@@ -31,11 +31,14 @@ def discover():
                               encoding="utf-8", errors="replace", creationflags=codex_images.HIDDEN)
         if proc.returncode or (args[0] == "login" and "logged in using chatgpt" not in (proc.stdout+proc.stderr).lower()):
             raise ValueError("无法确认 CLI 的 ChatGPT 登录和可用性，未投递")
-    if any(flag not in proc.stdout for flag in [*FLAGS, "--model", "--effort", "--disable"] if flag.startswith("--")):
+    required = [*FLAGS, "--model", "--effort", "--disable"]
+    if vision:
+        required.append("--image")
+    if any(flag not in proc.stdout for flag in required if flag.startswith("--")):
         raise ValueError("当前 CLI 缺少只读执行所需参数，未投递")
     client = codex_queue.CodexQueue(model_probe=(exe, env))
     try:
-        worker = codex_images.select_worker(exe, client.models(), modalities=("text",))
+        worker = codex_images.select_worker(exe, client.models(), modalities=("text", "image") if vision else ("text",))
     finally:
         client.close()
     command = [exe, "exec", *FLAGS, *[v for feature in DISABLE for v in ("--disable",feature)],
@@ -56,7 +59,7 @@ def _safe(value):
     return True
 
 
-def parse(output):
+def parse_turn(output):
     replies, turns = [], []
     for line in output.splitlines():
         if not line.strip():
@@ -74,13 +77,17 @@ def parse(output):
             raise ValueError("CLI 未完成")
     if len(replies) != 1 or len(turns) != 1:
         raise ValueError("CLI 回执缺项或重复")
-    data = json.loads(replies[0])
+    usage = {k:v for k,v in turns[0].items() if k in ("input_tokens","cached_input_tokens","output_tokens")
+             and type(v) is int and v >= 0}
+    return json.loads(replies[0]), usage
+
+
+def parse(output):
+    data, usage = parse_turn(output)
     if (not isinstance(data, dict) or set(data) != {"observations","evidence","unknowns"}
             or len(compact(data)) > 12000 or not _safe(data) or any(not isinstance(v, list) or not all(isinstance(x, str) for x in v)
                                                  for v in data.values())):
         raise ValueError("回传字段不符")
-    usage = {k:v for k,v in turns[0].items() if k in ("input_tokens","cached_input_tokens","output_tokens")
-             and type(v) is int and v >= 0}
     return dict(result=data, usage=usage)
 
 

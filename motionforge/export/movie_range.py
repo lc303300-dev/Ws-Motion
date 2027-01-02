@@ -2,7 +2,7 @@
 
 from motionforge.core.timebase import frame_count
 
-MOVIE_OPTIONS = ("firstFrame", "lastFrame", "mute", "hideText", "hiddenLayers", "bgmVariants")
+MOVIE_OPTIONS = ("firstFrame", "lastFrame", "mute", "hideText", "hiddenLayers", "bgmVariants", "resumeMiB")
 
 
 def export_canvas(project, resolution, fps=None):
@@ -12,6 +12,9 @@ def export_canvas(project, resolution, fps=None):
         if not 1 <= fps <= 240:
             raise ValueError("输出帧率需在 1 到 240 之间。")
         changes["fps"] = {23.976: 24000/1001, 29.97: 30000/1001, 59.94: 60000/1001}.get(fps, fps)
+        if abs(changes["fps"]-project.meta.fps) > 1e-7 and any(
+                layer.transitionOut for layer in project.compositions["main"].layers):
+            raise ValueError("定帧转场需要保持工程帧率，请先重新试算转场")
     if resolution != "native":
         from motionforge.schema.project import Canvas
         base = project.meta.designCanvas
@@ -62,7 +65,10 @@ def hide_layers(project, hidden=None, *, text=False):
             changes[cid] = comp.model_copy(update={"layers": layers})
     if not changes:
         return project
-    return project.model_copy(update={"compositions": {**project.compositions, **changes}})
+    snapshot = project.model_copy(update={"compositions": {**project.compositions, **changes}})
+    from motionforge.schema.temporal import transition_windows
+    transition_windows(snapshot)
+    return snapshot
 
 
 def window_ranges(windows, fps, total, frame_range=None):

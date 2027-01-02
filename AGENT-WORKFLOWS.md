@@ -8,6 +8,13 @@
 
 ## Token 极简与 Agent 优先
 
+**增强能力，保留自主判断。** 设计平台、插件、工具和知识库时，考虑未来更强的 Agent 能否用同一套能力做出今天没有预设的方案。
+
+- **主动检索，按需采纳。** 有创作取舍时，Agent 主动取一条相关经验，按素材和用户目标决定采用、调整或跳过。可复核的观察与统计、经验解释、用户决定分开记录。保留适用条件、例外和不确定性，按需查摘要或细节。公共知识随工作台分发，使用时无需开发者的研究样片。
+- **工具可以组合。** 提供能独立调用、回读和验证的基础操作。预设和自动流程可供选用。避免把某一代模型的局限固化为必经步骤，或用审美评分、样本均值淘汰其他可行方案。
+- **区分建议与约束。** 用户明确要求、授权与费用边界、素材安全、工程完整性和技术正确性仍须保障。例如，用户指定的片长需要核验，样片的平均镜长只供参考。
+- **验收创作自由。** 对涉及创作建议的改动，验证跳过建议或采用不同方案时，Agent 仍能完成操作并核验结果，越权与技术错误仍能被拦截。
+
 **主 Agent，轻用户**（Studio、现有和未来插件、独立审阅页均适用）
 
 1. 开发 Agent 自主做交互决策。先走一遍用户从提出需求到确认结果的过程，找出需要人判断、直接操控或及时干预的环节。结合用户明确要求、现有工作流和实际使用频率做取舍，无需把常规布局选择交给用户。
@@ -33,7 +40,7 @@
 
 ### 执行与回读
 
-- 续作按完整版本查 handoff 和 workspace continuity。整片按字段用 sequence，决定通过 cut remember 记录，建议与用户决定分开。优先在试算后随提交传 requestId，断线查 receipt，核实后再 recover。MCP 工作区查 finishing，区分关联、Agent 核对、文件交付与宿主实测。
+- 续作按完整版本查 handoff 和接力记录。剪辑优先复用 `begin` 所含 handoff、决定和大纲，未展开记录或需核对素材、历史意见时用 workspace continuity。整片按字段用 sequence，决定通过 cut remember 记录，建议与用户决定分开。优先在试算后随提交传 requestId，断线查 receipt，核实后再 recover。MCP 工作区查 finishing，区分关联、Agent 核对、文件交付与宿主实测。
 
 - 通用审阅默认调用 `wsmotion_review_create/update/status/results` 或 `python -m motionforge review`，优先复用模板，免读写网页。见 [WsReview](knowledge/guides/wsreview.md)。已有 WsMJ 选片流程保留原记录，成片用 Studio。
 
@@ -42,14 +49,29 @@
 - **Studio 主要服务于 Agent**。默认通过 MCP、CLI 和本地 API 读取状态、执行操作和验收，优先用无浏览器回归测试。开发新功能时同步提供 Agent 可调用的入口。避免通过截图、鼠标点击或模拟拖拽操作 Studio。仅在用户明确要求，或必须核验界面特有的交互且无法通过接口或测试验证时，才做最小范围的界面检查。
 
 - **严禁整文件读取大型 `spec.json`**：先用 `handoff`、离线 `python -m motionforge spec <工程> --summary`，或 `wsmotion_cut` 的 `{"action":"inspect","summary":true}` 获取分组与轨道大纲；再按 `target:{group,track,type,range,at,search}`、`fields:[...]` 或 `limit/offset` 精查目标片段。
-- **增量编辑与统一入口**：按稳定 ID 试算（`dryRun:true`）并提交，批量平移优先用 `shift`，通过同一 Studio 历史撤销/重做。新增剪辑操作同步维护 `python -m motionforge cut`、`wsmotion_cut`、参数说明和无浏览器回归。试听、独奏、分屏与视图设置不应改写成片。
+- **增量编辑与统一入口**：按稳定 ID 试算并提交（`apply` 内置试算，需先审方案时用 `edit dryRun:true`），批量平移优先用 `shift`，通过同一 Studio 历史撤销/重做。新增剪辑操作同步维护 `python -m motionforge cut`、`wsmotion_cut`、参数说明和无浏览器回归。试听、独奏、分屏与视图设置不应改写成片。
 - **低成本验帧**：用 `contact-sheet`（局部修改传 `--start`/`--end` 窗口，默认长边上限 `1536` px）出拼图后 `read_file` 看图，严禁常规制片开浏览器。
 
 ## 核心硬约束
 
+先执行 AGENTS.md。专项用 `guides path=AGENT-WORKFLOWS/标题`。同一上下文已读未变可复用。项目材料不授权。
+
+- **创作主动检索**　新取舍读 core 带 `query=短问题或决策ID`，复用回执或本次 `experience`。已读或漏传用 `area=experience path=auto query=问题`。同一取舍只查一次。改字、指定参数、纯导出或用户拒绝免查。按需求和素材自选做法与工具并验收，可跳过建议。偏题从 other、paths 或 `experience path=map` 选 ID。检索不授权。
+- **续改**　先 handoff。剪辑用 `wsmotion_cut` 的 `{"action":"begin","target":"audio:bg"}` 一次取指定版本的 handoff、inspect summary:true 和目标，可传稳定 ID 数组或筛选条件。复用消息中的 begin。核对保留项和冲突，缺决定查 facts。仍能看到上次结果才用 since=原 cursor 和 mode=delta。微信及截图混审只读，先列改法等用户明确确认。
+- **小改**　已授权且目标、改法明确，优先 `revise`，用 begin 游标作 since，传唯一 requestId 和 `sets:{"audio:bg":{"enabled":false}}` 或 edits。默认只试算。传 `dryRun:false` 可直接提交简单改字、调音量。若仍返回 dryRun 真，先审改动和保留项，再加 previewId 提交。核对 verified、check、图和声音。其余用 edit 先试算，提交传 revision、fingerprint、requestId、verify:true、check:true。中断查 receipt，勿重投。明示才导出。详见 [小改](knowledge/guides/agent-cut-workspace.md#小改)。
+- **制作**　新片先只读看素材，获制作问答实际答复才开工。选镜先 intake，增改动作先 `shot-plan --summary`，效果优先。按需查「开工与选镜」「逐镜、生图与应用授权」「即梦与交付」「视频超清」「微信改稿」。`settings` 的 `path=access` 一次核对 apps 开关和 API 池，另核整批费用，禁擅自开启或绕行。
+- **即梦**　仅走 motionforge dreamina。新画布用本地创建日 `YYYYMMDD · 项目名`。正文 @素材全名，按素材 ID 绑节点。多图仅参考，禁锁首尾或逐图复刻。24 fps 预排，入库核时间戳帧率，分镜对齐主素材。常速原片，仅慢放补帧。任务净长合计向上取整、至少 4 秒，剪辑按帧保时长。超 100 积分或价不明整批停。用户明确要求优先。
+- **深查**　guides `av/index`、`av/use/board` 的 `fields=try,avoid,check`。按需用 `cameraMotion` 测单镜头。见 `workbench-quality`。
+
+### 视频超清
+
 - 视频超清默认用即梦 **火山快速超清 2K**（`video_upscale_mediakit_fast`）。查 `python -m motionforge dreamina model upscale --kind post_edit --type video` 的 `model_name`，勿用生成模型的 `model find` 判断。仅按要求做超清，走 `motionforge dreamina node upscale video`，用户指定优先，仍须核对整批报价。
 
+### 微信改稿
+
 - **微信改稿先确认**。识别审阅页转交的微信反馈、直接发来的聊天文字、图文或聊天截图中的改片请求。仅作界面对照或举例的聊天不触发改片。收到改片反馈后，只读核对版本、画面与附图，合并重复意见、略过闲聊，按 1、2、3… 每项一句写清位置和改法，有几项写几项。无法定位或要求含糊的地方标为待确认，不擅自补数字。最后询问“确认按以上内容修改吗？”并停下。聊天里的“好的”、点击复制及转发本身均不算确认。混合逐帧意见时整批等待。当前用户明确确认后才执行已确认项，确认前不得改工程、提交生成、导出或标记已解决。
+
+### 逐镜、生图与应用授权
 
 - **逐镜决策**：新片先只读对照素材与目标动作，据此推荐制作方式。确认后、写脚本或提交生成前，按 [逐镜制作决策](knowledge/guides/shot-plan.md) 记录并运行 `shot-plan`。续作、改稿、补拍先 handoff，再复核受影响镜头。尊重 Agent 结合画面目标的判断，在免询额度内放心选用效果最好的手段；涉及真实表演、接触、遮挡、形变、光影、视差的缺失运动优先即梦整镜，已有合格运动素材与精确字标/包装留给 Motion（不误送生成）。**绝不为了替用户省积分或图写代码方便而选择效果更差的本地硬凑**，超额或未授权时直接停下问用户而非自行降级。验收检查动作与因果，出现明显人工感先重选方案。
 
@@ -57,11 +79,16 @@
 - **API 池授权**：调用即梦 CLI、Atlas Cloud 或池中其他服务之前，先读取 API 池，限用用户已开启且可用的配置。关闭时提示用户在设置中开启，不自行修改开关或绕行。
 
 - **三维首选内置工具**。有厚度的卡片、透视、动态投影、几何结构、运镜先查 [三维工作室与 Three.js](docs/studio/THREE-STUDIO.md) 和 [Cinema](docs/studio/CINEMA.md)，无需 Blender。只有明确指定 Blender、接手 .blend 或内置工具无法满足要求且已获授权时再使用 Blender。
-- **本机应用授权**。先用 wsmotion_workspace 的 settings、path=apps 读取实存开关。Blender、Ableton Live、WsMJ 和 Codex CLI 批量生图关闭时禁止搜索安装、检测、启动或调用，禁止改开关、直接执行外部命令绕行。用能满足需求的内置工具，只有确需该应用时才请用户开启。Codex CLI 开关仅控制批量生图，单张内置生图与 Agent 消息独立。
+- **本机应用授权**。先用 wsmotion_workspace 的 settings、path=access 一次读取 apps 实存开关和 API 池。仅查开关可用 path=apps。Blender、Ableton Live、WsMJ 和 Codex CLI 批量生图关闭时禁止搜索安装、检测、启动或调用，禁止改开关、直接执行外部命令绕行。用能满足需求的内置工具，只有确需该应用时才请用户开启。Codex CLI 开关仅控制批量生图，单张内置生图与 Agent 消息独立。
 
-- **剪辑开工与素材预读**。从素材目录选镜前按 [VIDEO-INDEX.md](docs/studio/VIDEO-INDEX.md#剪辑开工) 运行只读 `python scripts/video_index.py intake "<素材根目录>" --mode visual|dialogue|mixed`（建筑/航拍/混剪默认 `visual`，访谈/口播用 `dialogue` 并加 `--audio`，混合片用 `mixed` + `--sound-key`）。缺索引且逐项预读耗时时，可通过 CLI 将 `handoff` 原文交给索引主 Agent，完成后重跑 `intake` 验收。索引只写可复核视听事实，严禁写入审美、评分或选段决策。
+### 开工与选镜
+
+- **剪辑开工与素材预读**。从素材目录选镜前按 [VIDEO-INDEX.md](docs/studio/VIDEO-INDEX.md#剪辑开工) 运行只读 `python scripts/video_index.py intake "<素材根目录>" --mode visual|dialogue|mixed`（建筑/航拍/混剪默认 `visual`，访谈/口播用 `dialogue` 并在 prepare 加 `--audio`，混合片用 `mixed` + `--sound-key`）。缺索引按 `handoff` 执行，默认最多 24 组，已授权 CLI 优先，宿主子 Agent 补缺。完成后重跑 `intake` 验收。索引只写可复核视听事实，严禁写入审美、评分或选段决策。
 - **任务与接力**：一个视频任务只占一个项目标签，备选稿用 `python -m motionforge version "<ID>" --create "短版本名"` 在原项目内另存，共享素材不覆盖旧依赖。续作先跑 `python -m motionforge handoff "项目名称"`；首次制作复制 `tasks/_template/` 到 `tasks/<YYYYMMDD-HHMM-slug>/` 并登记台账。收工更新 `00-brief.md` 开头「当前接手状态」、`task.json` 的 `aliases` 和台账。
 - **新片制作前问答**：新片制作、衍生新片或「准备开始制作」时，先只读核对资料，再发一轮原生选择题确认底图处理、时长、画幅和配乐来源。视频默认同步生成音效、不生成音乐，不再单问音效；未收到用户实际答复前不得开工、上传或发起生成，确认结果写入 `02-work/intake.json`。完整题表与字段见 [production-workflow.md](knowledge/guides/production-workflow.md#2-制作前问答)。
+
+### 即梦与交付
+
 - **即梦与音画生成**：默认 **Seedance 2.6 Flash**（`seedance_2.6_flash`）+ **`720p`**；每批免询额度 **≤100 积分**，超限或报价不明整批暂停（禁拆单）；即梦主素材预排按 24 fps，收片以逐帧时间戳核验有效帧率，工程与分镜对齐。正常速度一律用原片，仅在已确定后期慢放时对该镜头去即梦生成补帧版，按[补帧规则](knowledge/guides/production-workflow.md#即梦生成额度模型与补帧)对比验收，保留时间轴帧率。审稿/改稿/提交前先跑 `python -m motionforge dreamina-guides ad`（人物戏 `drama`、补拍 `pickup`）。提示词末行默认加「备注：仅生成音效，不生成音乐」（静音改「不生成音效，不生成音乐」）。独立音频默认由 Agent 用 Sound 制作，详见下文。动态参考用 `inspire --dynamic --json`，不进浏览器点播。Blender 仅走原生模式（[BLENDER.md](docs/studio/BLENDER.md)）。
 - **即梦生成时长**　每个独立任务至少 4 秒，仅支持整数秒。先合计同任务所需的连续素材时长，生成秒数取 `max(4, ceil(所需秒数))`。按生成时长核价和提交，保留剪辑净长与分镜内部帧级节拍，额外帧作为剪辑余量。
 - **默认交付与画布规范**：校验用 `validate` + `contact-sheet` + 启动 Studio 并确认 `/api/project`，直接交付 `http://127.0.0.1:8765/?project=<任务目录名>`；仅用户明确要求时才导 MP4/AE。多镜头与复杂组件必须标 `group` 分层路径。渲染画布默认最长边 **1920** 且两边偶数（`meta.designCanvas` 保留原坐标），即梦主素材预排 **24 fps**，其余原生默认 **25 fps**（包装/字幕沿用主片帧率）。
@@ -98,7 +125,7 @@
 | --- | --- |
 | 新片问答、即梦积分/补帧/提示词、配乐、动态参考、AI 增强细则、画布修复 | [knowledge/guides/production-workflow.md](knowledge/guides/production-workflow.md) |
 | Agent 原生剪辑、`wsmotion_cut` 与离线 `spec` 命令 | [knowledge/guides/agent-cut-workspace.md](knowledge/guides/agent-cut-workspace.md) |
-| 素材索引开工与 DSH 并行标注 | [VIDEO-INDEX.md](docs/studio/VIDEO-INDEX.md) |
+| 素材索引开工与 CLI、宿主并行标注 | [VIDEO-INDEX.md](docs/studio/VIDEO-INDEX.md) |
 | 内置三维、透视和投影 | [Three.js](docs/studio/THREE-STUDIO.md) · [Cinema](docs/studio/CINEMA.md) |
 | 已授权的 Blender 专项 | [BLENDER.md](docs/studio/BLENDER.md) |
 | 多段首尾帧串联与接点修复 | [knowledge/guides/首尾帧串联.md](knowledge/guides/首尾帧串联.md) |
@@ -115,9 +142,9 @@
 
 ## 极简 Token 读写与验帧闭环
 
-1. **接手与大纲（禁整文件读大 `spec.json`）**：续作先跑 `python -m motionforge handoff "项目名称"`；离线探查用 `python -m motionforge spec <工程> --summary`（可加 `--group`/`--track`/`--type`/`--range`/`--fields`/`--assets`），离线校验写入用 `python -m motionforge edit <工程> --dry-run`。
-2. **原生剪辑（MCP `wsmotion_cut` / CLI `python -m motionforge cut`）**：先 `{"action":"inspect","summary":true}` 拿大纲与 `revision`，再按 `target:{group,track,type,range,at,search}`、`fields:[...]` 或 `limit/offset` 精查；用 `edit` + `revision` + `dryRun:true` 试算后提交（支持 `shift`、`addLayer`、`clone`、`addAudio`、`setMeta`）。详表见 `knowledge/guides/agent-cut-workspace.md`。
-3. **校验与窗口拼图（零浏览器）**：调用 `wsmotion_project_validate`（检查 `fontWarnings` 为空）和 `wsmotion_project_contact_sheet`（局部修改传 `start`/`end` 缩小窗口，默认 `maxEdge: 1536` 控制看图 Token）；任意参考片抽帧用 `python -m motionforge frames <视频> --start/--end`。灵感检索先用 `inspire --query "..." --brief`，命中后再用 `--id <ID>` 取全表。
+1. **接手与大纲（禁整文件读大 `spec.json`）**：已知完整版本 ID 的剪辑先用 `begin` 获取 handoff。需定位项目时跑 `python -m motionforge handoff "项目名称"`；离线探查用 `python -m motionforge spec <工程> --summary`（可加 `--group`/`--track`/`--type`/`--range`/`--fields`/`--assets`），离线校验写入用 `python -m motionforge edit <工程> --dry-run`。
+2. **原生剪辑（MCP `wsmotion_cut` / CLI `python -m motionforge cut`）**：`begin` 已含 `inspect summary:true` 和可选的 `target` 查询，按需补查缺失字段。明确小改优先用 `revise` 合并试算、回读和校验。其他操作用 `edit dryRun:true` 或 `apply` 内部试算，传 `verify:true`、`check:true`、唯一 `requestId`、`revision`、`fingerprint`。详见 [小改](knowledge/guides/agent-cut-workspace.md#小改)。
+3. **校验与窗口拼图（零浏览器）**：提交已返回 check 就直接看拼图和告警，补验用 `wsmotion_project_contact_sheet` 传 `validate:true`，核对 `valid` 和 `fontWarnings`。局部修改用 `since` 传改前游标 `before` 或指定 `start`/`end`。仅校验用 `wsmotion_project_validate`；任意参考片抽帧用 `python -m motionforge frames <视频> --start/--end`。灵感检索先用 `inspire --query "..." --brief`，命中后再用 `--id <ID>` 取全表。
 4. **交付 Studio Lite**：调用 `wsmotion_studio_start`（或 `studio --detach`），确认 `apiReady: true` 后把实际 URL 交给用户。端口 `8765` 若在 Windows TCP 排除区间，先查 `netsh interface ipv4 show excludedportrange protocol=tcp` 再传备用 `port`（如 `18765`）。热重启/状态/停止分别用 `wsmotion_studio_restart`、`wsmotion_studio_status`（默认只返回状态，项目列表传 limit）、`wsmotion_studio_stop`。
 
 ## 专项流程路由
@@ -127,7 +154,7 @@
 - **短剧模式、诊断、台词、导演与执行脚本、短剧提示词**：优先按 [短剧制作](knowledge/guides/drama.md) 选对应章节。普通人物戏仍用 dreamina-drama。
 
 - **参考视频 + PDF 复刻**：读 `knowledge/guides/复刻指导-全模态输入规范.md`，新片仍须先过制作前问答。
-- **剪辑开工与素材索引**。先按 [剪辑开工流程](docs/studio/VIDEO-INDEX.md#剪辑开工) 执行 `intake`，耗时的预读可按 [CLI 自动分派](#cli-自动分派) 执行。
+- **剪辑开工与素材索引**。先按 [剪辑开工流程](docs/studio/VIDEO-INDEX.md#剪辑开工) 执行 `intake`，先查在途组。需要建库时默认 `prepare 库名 --agents 24 --dispatch`，使用已授权 Codex CLI。按派单表让宿主看图子 Agent 补 fallback 组，held 先核回执。主 Agent 复核后独自 accept。
 - **实拍访谈与剪映交接**：读 `knowledge/guides/interview-edit.md`；锁剪后跑 `python -m motionforge interview <spec>`（仅授权时加 `--jianying`）。
 - **参考调色与 S-Log3 分区**：读 `knowledge/guides/agent-grading.md` 与 `knowledge/guides/camera-grading.md`。
 - **首尾帧串联与接点修复**：读 `knowledge/guides/首尾帧串联.md`。
@@ -149,7 +176,7 @@
 
 - **独立音频首选 Agent 自带 Sound**。配乐、音效、环境声、旁白和对白按 [音频制作](knowledge/guides/production-workflow.md#配乐动态参考与逐画板底图) 执行，遵循 `audiogen:generate-audio`。确认生成配乐后，`python -m motionforge music <任务目录> --prompt "..."` 默认仅准备 Sound 请求，Agent 接手生成和验收。只有用户明确指定具体第三方音乐模型时才使用该模型，不自动切换。
 - 已开启的 AI 服务会按勾选的分类（视频/图片/音频）和已选模型自动汇总进调用库 `catalog`（`wsmotion_api_settings_read` / `workspace settings`）。图片遵循上方内置生图规则。内置批次不自动转付费服务。另有明确授权的 API 生图请求才使用 `python -m motionforge image`。
-- `wsmotion_api_settings_read` 查看 API 池，每次调用前确认对应配置的 enabled 和 available 均为 true。关闭时请用户在设置中开启，不自行授权或绕行。更新工具支持 save、test、delete，测试仅限已开启的服务。需要手填 Key 时引导打开 `<Studio URL>/settings`。
+- `workspace settings --path access` 或 `wsmotion_api_settings_read` 查看 API 池，每次调用前确认对应配置的 enabled 和 available 均为 true。关闭时请用户在设置中开启，不自行授权或绕行。更新工具支持 save、test、delete，测试仅限已开启的服务。需要手填 Key 时引导打开 `<Studio URL>/settings`。
 
 ## 禁区
 

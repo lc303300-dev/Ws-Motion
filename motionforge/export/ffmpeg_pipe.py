@@ -8,7 +8,7 @@ import tempfile
 import time
 import uuid
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, wait
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from fractions import Fraction
 from functools import lru_cache
 from multiprocessing.shared_memory import SharedMemory
@@ -86,23 +86,24 @@ def _stream_local(project, root, pipe, stop, count, stride, alpha, check_cancel,
 
 
 def _stream_frames(project, root, pipe, count, workers, alpha, check_cancel, progress, enhanced=None,
-                   first_frame=0, startup_frames=STARTUP_FRAMES):
+                   first_frame=0, startup_frames=STARTUP_FRAMES, pool_budget=None, observed=None):
     size = project.meta.renderCanvas
     stride = size.width * size.height * 4
     # Leave one block for the writer while all workers are busy. Bound live
     # pixel storage independently of duration and the process queue length.
-    budget = FRAME_POOL_BYTES
-    if os.name == "posix" and os.path.isdir("/dev/shm"):
-        stat = os.statvfs("/dev/shm")
-        budget = min(budget, stat.f_bavail * stat.f_frsize // 2)
-    workers = min(workers, budget // stride - 1)
+    if pool_budget is None:
+        from .resources import constrain, available_bytes
+        workers, pool_budget = constrain(size.width,size.height,workers,FRAME_POOL_BYTES,
+                                         available_bytes() if workers>1 else None)
+    budget = pool_budget
     shared = None
     if workers > 1:
         slots = workers + 1
         block = min(16, budget // (slots * stride), math.ceil(count / slots))
         # A large initializer argument fills the Windows spawn pipe while the
         # child imports Python, serializing process startup. Send only offsets.
-        snapshot = project.model_dump_json(by_alias=True).encode("utf-8")
+        from motionforge.schema.cue_links import playback_snapshot
+        snapshot = playback_snapshot(project).model_dump_json(by_alias=True).encode("utf-8")
         plates = json.dumps(enhanced, default=str, ensure_ascii=False).encode("utf-8") if enhanced else b""
         pixel_end = slots * block * stride
         snapshot_end = pixel_end + len(snapshot)
@@ -111,6 +112,11 @@ def _stream_frames(project, root, pipe, count, workers, alpha, check_cancel, pro
             shared = SharedMemory(create=True, size=end + 1)
         except OSError:
             pass  # Low memory or unavailable shared storage: stream one frame at a time.
+    if observed is not None:
+        observed["peakWorkersUsed"]=max(observed.get("peakWorkersUsed",0),workers if shared is not None else 1)
+        observed["peakSharedBytes"]=max(observed.get("peakSharedBytes",0),shared.size if shared is not None else 0)
+        if shared is None and workers>1:
+            observed["allocationFallback"]=True
     if shared is None:
         _stream_local(project, root, pipe, count, count, stride, alpha, check_cancel, progress, enhanced, first_frame)
         return
@@ -264,19 +270,86 @@ def _hardware_failure(message):
                                               "libcuda.so", "no nvenc capable devices"))
 
 
+def resource_plan(project, count, alpha=False, worker_limit=None):
+    """Use the same planner for diagnostics and actual renders, without starting an encoder."""
+    from .resources import available_bytes, constrain, cpu_limit
+    from motionforge.schema.temporal import has_temporal
+    canvas = project.meta.renderCanvas
+    filtered = per_frame_filters(project)
+    frames_per_worker = 32 if filtered else 128
+    workers = min(MAX_RENDER_PROCESSES, max(1, cpu_limit(os.cpu_count() or 4)//3), max(1,count//frames_per_worker))
+    if worker_limit is not None:
+        workers = min(workers,max(1,worker_limit))
+    startup = STARTUP_FRAMES
+    if continuous_plate(project):
+        workers = min(workers,2 if count >= 480 else 1)
+    elif (os.name == "nt" and not alpha and not filtered and 1_000_000 <= canvas.width*canvas.height <= 2_300_000
+          and video_cuts(project) and count>=480):
+        workers = min(workers,4)
+        startup = 72
+    preferred = workers
+    free = available_bytes() if workers>1 else None
+    temporal = workers>1 and has_temporal(project)
+    workers, pool = constrain(canvas.width, canvas.height, workers, FRAME_POOL_BYTES, free,temporal=temporal)
+    # Measure only real work, and only where decoder and effect buffers are uncertain.
+    measure=3 if workers>1 and count>=480 and (filtered or temporal) else 0
+    return dict(workers=workers, sharedPoolLimit=pool, startupFrames=startup, reduced=workers<preferred,
+                memoryMeasured=free is not None, measureFrames=measure)
+
+
+def _produce_frames(project, root, pipe, start, count, resources, alpha, cancel, notify, plates):
+    """The measured prefix goes straight to the encoder, never rendered a second time."""
+    workers,pool=resources["workers"],resources["sharedPoolLimit"]
+    prefix=resources.get("measureFrames",0)
+    completed=0
+    if prefix and count>=480 and "measuredFrames" not in resources:
+        from .resources import available_bytes, resident_bytes, constrain
+        from motionforge.schema.temporal import has_temporal
+        canvas=project.meta.renderCanvas
+        before=resident_bytes()
+        peak=before or 0
+        def observe(n,total):
+            nonlocal peak
+            peak=max(peak,resident_bytes() or 0)
+            if notify:
+                notify(n,total)
+        then=time.perf_counter()
+        _stream_local(project,root,pipe,prefix,count,canvas.width*canvas.height*4,alpha,cancel,observe,plates,start)
+        completed=prefix
+        growth=peak-before if before is not None else 0
+        resources.update(measuredFrames=prefix,prefixSeconds=round(time.perf_counter()-then,5))
+        if before is not None:
+            resources["sampleRssGrowthBytes"]=growth
+        workers,pool=constrain(canvas.width,canvas.height,workers,pool,available_bytes(),
+                               temporal=has_temporal(project),observed_growth=growth)
+        if workers<resources["workers"]:
+            resources["reduced"]=True
+        resources.update(workers=workers,sharedPoolLimit=pool)
+    def after(n,total):
+        notify(completed+n,count)
+    # Small gaps in a resumed job cannot amortize a fresh worker pool.
+    if count<min(32,workers*8):
+        workers=1
+    _stream_frames(project,root,pipe,count-completed,workers,alpha,cancel,after if notify else None,
+                   plates,start+completed,max(0,resources["startupFrames"]-completed),pool,resources)
+
+
 def render_project(project: Project, root: Path, output: Path, *, bitrate_mbps=25.0, progress=None, threads=None,
                    check_cancel=None, use_nvenc=None, frame_range: tuple[int, int] | None = None,
-                   worker_limit=None):
+                   worker_limit=None, resume_mib=0):
     """Render the timeline or a half-open range on its original absolute frame clock."""
     ext = output.suffix.lower()
     if ext not in FORMATS.values():
         raise ValueError(f"expected an output ending in {', '.join(FORMATS.values())}")
     if not math.isfinite(bitrate_mbps) or bitrate_mbps <= 0:
         raise ValueError("bitrate must be finite and greater than 0")
+    if type(resume_mib) is not int or not 0 <= resume_mib <= 65536:
+        raise ValueError("resumeMiB 需要 0–65536 的整数")
     alpha = ext != ".mp4"
     if alpha:
         project = alpha_snapshot(project)
-    cpu = os.cpu_count() or 4
+    from .resources import cpu_limit
+    cpu = cpu_limit(os.cpu_count() or 4)
     threads = threads or (min(12, max(6, cpu)) if alpha else min(12, cpu))
     width, height = project.meta.renderCanvas.width, project.meta.renderCanvas.height
     if ext != ".mov" and (width % 2 or height % 2):
@@ -305,24 +378,7 @@ def render_project(project: Project, root: Path, output: Path, *, bitrate_mbps=2
                 f"{width}x{height}", "-framerate", str(rate), "-i", "pipe:0"]
     output_args = ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", str(partial)]
     started = time.perf_counter()
-    # Windows spawn/import costs dominate short clips. Keep a sequential
-    # decoder for those and amortise worker startup over longer timelines.
-    filtered = per_frame_filters(project)
-    frames_per_worker = 32 if filtered else 128
-    render_workers = min(MAX_RENDER_PROCESSES, max(1, cpu // 3), max(1, count // frames_per_worker))
-    if worker_limit is not None:
-        render_workers = min(render_workers, max(1, worker_limit))
-    startup_frames = STARTUP_FRAMES
-    if continuous_plate(project):
-        # Keep long-GOP decoding sequential on short clips. Two workers suffice
-        # to feed the encoder on long plates without decoding each GOP four times.
-        render_workers = min(render_workers, 2 if count >= 480 else 1)
-    elif (os.name == "nt" and not alpha and not filtered and 1_000_000 <= width * height <= 2_300_000
-          and video_cuts(project) and count >= 480):
-        # Another concurrent H.264 decoder costs more than it saves on HD
-        # cuts. Keep the encoder fed during Windows worker startup instead.
-        render_workers = min(render_workers, 4)
-        startup_frames = 72
+    resources = resource_plan(project, count, alpha, worker_limit)
     from motionforge.export.cut_fx import prepared
     split = count // 2 if any(x.enabled and x.kind == "neural" for x in project.adjustments) else 0
     before = (lambda i, n: progress(int(split * i / max(1, n)), count)) if progress else None
@@ -336,16 +392,35 @@ def render_project(project: Project, root: Path, output: Path, *, bitrate_mbps=2
             reported = completed
             progress(completed, count)
 
+    resume = nullcontext((None, {}))
+    if resume_mib:
+        from .checkpoints import session
+        resume = session(project, root, bitrate_mbps, (first_frame, first_frame + count),
+                         (ext, tuple(encoding)), resume_mib, check_cancel)
+
+    def produce(pipe, start, total, notify):
+        _produce_frames(project,root,pipe,start,total,resources,alpha,check_cancel,notify,plates)
+
+    stream_seconds=0.
     def stream(pipe):
-        _stream_frames(project, root, pipe, count, render_workers, alpha, check_cancel,
-                       after if progress else None, plates, first_frame, startup_frames)
+        nonlocal stream_seconds
+        then=time.perf_counter()
+        notify = after if progress else None
+        try:
+            if runs is not None:
+                runs.run(pipe, produce, notify)
+            else:
+                produce(pipe, first_frame, count, notify)
+        finally:
+            stream_seconds+=time.perf_counter()-then
 
     try:
         audio = prepared_audio(project.audio, project.assets, root, (first_frame + count) / fps, ext,
-                               output.parent, cancel=check_cancel, start=first_frame / fps)
+                               output.parent, cancel=check_cancel, start=first_frame / fps, project=project)
         with audio as (more_inputs, mix), prepared(project, root, cancel=check_cancel, progress=before,
-                                                    frame_range=frame_range) as plates:
+                                                    frame_range=frame_range) as plates, resume as (runs, resume_report):
             inputs = [*video_in, *more_inputs, "-map", "0:v:0", *mix]
+            prepared_at=time.perf_counter()
             error = _encode(inputs + encoding + output_args, partial, stream, check_cancel)
             if error and use_nvenc is None and "h264_nvenc" in encoding and _hardware_failure(error):
                 # A successful probe cannot reserve a hardware session. Keep prepared
@@ -356,12 +431,18 @@ def render_project(project: Project, root: Path, output: Path, *, bitrate_mbps=2
                 error = _encode(inputs + encoding + output_args, partial, stream, check_cancel)
             if error:
                 raise RuntimeError(error)
+            if check_cancel:
+                check_cancel()
         if check_cancel:
             check_cancel()
         replace_file(partial, output)
     finally:
         partial.unlink(missing_ok=True)
+    done=time.perf_counter()
     return {"output": str(output), "width": width, "height": height, "fps": fps, "frames": count,
             "alpha": alpha, "audio": bool(more_inputs), "encoder": encoding[encoding.index("-c:v") + 1],
-            "encoderFallback": fallback,
-            "seconds": round(time.perf_counter() - started, 3)}
+            "encoderFallback": fallback, "resources": resources,
+            **({"resume": resume_report} if resume_mib else {}),
+            "phaseSeconds":{"prepare":round(prepared_at-started,4),"stream":round(stream_seconds,4),
+                            "finish":round(max(0,done-prepared_at-stream_seconds),4)},
+            "seconds": round(done - started, 3)}

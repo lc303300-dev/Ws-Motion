@@ -6,6 +6,26 @@ const MAX_CONCURRENT_REQUESTS = 2;
 const MAX_BUFFER_FRAMES = 128;
 const MAX_BUFFER_BYTES = 128 * 1024 ** 2;
 const MAX_BLOB_CACHE_BYTES = 96 * 1024 ** 2;
+
+// In Motion, finish a short composition while idle. Keep the short runway
+// for long projects and the cut desk. Never chase evicted frames backwards.
+export function warmRange(ranges, from, total, fps, quality, cutting, cursor = from) {
+  const short = !cutting && total <= Math.min(600, fps * 20);
+  const end = short ? total : Math.min(total, from + Math.min(128, Math.ceil(fps * 4)));
+  const chunk = quality === "sharp" ? 8 : Math.min(32, Math.max(16, Math.round(fps / 2)));
+  const gap = (start, stop) => {
+    for (const [a, b] of ranges) {
+      if (b <= start) continue;
+      if (a > start) { stop = Math.min(stop, a); break; }
+      start = b;
+    }
+    return start < stop ? [start, Math.min(stop, start + chunk)] : null;
+  };
+  // The cursor counts past total during the single pass before the playhead.
+  const forward = gap(cursor, end);
+  return forward || (short && from > 0 ? gap(Math.max(0, cursor - total), from) : null);
+}
+
 export class RAMPlayer {
   constructor(paint, status, end) {
     this.paint = paint;
@@ -24,6 +44,10 @@ export class RAMPlayer {
     this.blobCache.clear();
     this.blobBytes = 0;
     return true;
+  }
+
+  cachedFrame(revision, quality, index) {
+    return this.blobCache.get(`${revision}:${quality}:${index}`);
   }
 
   _cacheBlob(revision, quality, index, meta, blob) {

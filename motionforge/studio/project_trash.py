@@ -113,8 +113,11 @@ class ProjectTrash:
         self.root = self.tasks / "_trash" / "projects"
 
     def put(self, title, keys):
+        return self._stage(self.tasks, title, keys, time.time())
+
+    def _stage(self, source, title, keys, deleted_at):
         token = uuid4().hex
-        receipt = dict(token=token, title=title, taskIds=keys, deletedAt=time.time())
+        receipt = dict(token=token, title=title, taskIds=keys, deletedAt=deleted_at)
         try:
             folder = _exact(self.tasks, self.root / token)
             data = folder / "items"
@@ -122,7 +125,7 @@ class ProjectTrash:
             try:
                 data.mkdir()
                 atomic_json(folder / "receipt.json", receipt)
-                _move_group(self.tasks, data, keys)
+                _move_group(source, data, keys)
             except Exception:
                 _cleanup(folder, keys)
                 raise
@@ -168,7 +171,7 @@ class ProjectTrash:
             else:
                 count += 1 + sum(1 for f in spec.parent.glob("spec.v-*.json") if f.is_file())
         row = dict(token=token, taskIds=keys, deletedAt=float(when), title=title or keys[0],
-                   versions=count, interrupted=legacy, blocked=blocked)
+                   versions=count, interrupted=legacy, blocked=blocked, canPurge=True)
         return folder, data, row
 
     def entries(self):
@@ -200,7 +203,11 @@ class ProjectTrash:
     def purge(self, selection):
         folder, data, row = self._selected(selection)
         if row["interrupted"]:
-            raise HTTPException(409, "旧版中断目录只支持恢复")
+            # Legacy discovery depends on spec.json. Give the confirmed folders
+            # a receipt first so a failure after deleting the spec is retryable.
+            staged = self._stage(data, row["title"], row["taskIds"], row["deletedAt"])
+            _cleanup(folder, row["taskIds"], legacy=True)
+            folder, data, row = self._selected(staged)
         # Permanently delete only the explicitly confirmed task folders. No
         # recursive deletion of the receipt folder or unrelated additions.
         for key in row["taskIds"]:

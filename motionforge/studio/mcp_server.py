@@ -28,11 +28,16 @@ def _server_version() -> str:
 
 SERVER_VERSION = _server_version()
 
+# Also visible to clients that discover tools without a repository skill.
+CREATIVE_START = ("For creative work call wsmotion_workspace area=guides path=core with query=one decision "
+                  "(CN/EN or ID). Reuse returned experience. If core is known, area=experience path=auto "
+                  "with query. Skip routine edits. Advice and tools are optional, never permission.")
+
 
 TOOLS = [
     {
         "name": "wsmotion_cut",
-        "description": "Explicit version. inspect summary:true then target/fields. edit dryRun before commit. describe topic for help. Export only on request.",
+        "description": "Exact version. begin combines handoff, inspect summary:true and target/fields. revise uses since=begin cursor and requestId. Trial by default. Optional cameraMotion reads a shot and compares screen paths. describe topic for details. Export only on request.",
         "inputSchema": {
             "type": "object", "required": ["project"], "additionalProperties": False,
             "properties": {
@@ -49,6 +54,8 @@ TOOLS = [
                     "limit": {"type": "integer"},
                     "offset": {"type": "integer"},
                     "revision": {"type": "integer"}, "dryRun": {"type": "boolean"},
+                    "verify": {"type": "boolean", "description": "Compact disk readback after edit/apply with requestId"},
+                    "check": {"type": "boolean", "description": "Validate and sample after verified write. Default true for revise."},
                     "edits": {"type": "array", "items": {"type": "object"}}
                 }}
             }
@@ -93,7 +100,7 @@ TOOLS = [
     },
     {
         "name": "wsmotion_project_contact_sheet",
-        "description": "Render preview sheet. Use start/end in seconds to limit range.",
+        "description": "Preview. validate:true combines validation. since=edit before, fingerprint and coverage.nextOffset for changed frames, or start/end seconds.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -102,7 +109,10 @@ TOOLS = [
                     "description": "ID or path, default latest",
                 },
                 "autoCrop": {"type": "boolean", "description": "Compare previous sampled pixels"},
+                "validate": {"type": "boolean", "description": "Check project first. Skip rendering if invalid."},
                 "since": {"type": "string", "description": "context cursor for changed frames"},
+                "fingerprint": {"type": "string", "description": "Require this saved document"},
+                "offset": {"type": "integer", "minimum": 0, "description": "coverage.nextOffset with since"},
                 "region": {"type": "array", "items": {"type": "number"}, "minItems":4, "maxItems":4,
                            "description": "Normalized left, top, right, bottom"},
                 "times": {
@@ -171,7 +181,7 @@ TOOLS = [
 
 TOOLS.append({
     "name": "wsmotion_workspace",
-    "description": "Start with areas for app permissions. Never probe disabled apps. 3D: built-in Three.js render-3d or Cinema first. continuity query=focus or sequence fields for entire timeline.",
+    "description": "Creative tasks: guides path=core query=one decision (CN/EN) includes optional advice + tools. If core is known: experience path=auto query=decision or path=map. Routine: omit query. settings path=access for apps and API pool. Never probe disabled apps. 3D: Three.js or Cinema first. continuity query=focus, sequence fields for entire timeline.",
     "inputSchema": {"type": "object", "additionalProperties": False, "properties": {
         **{k:{"type":"string"} for k in ("area","project","path","since","query","resultId")},
         **{k:{"type":"integer"} for k in ("offset","limit","port")},
@@ -188,7 +198,7 @@ def _cut_schema():
         "string": "since ifFingerprint source file folder name key fingerprint quality mode layer job sessionId "
                   "commandId previewId audio episode stage requestId note versionId referenceFingerprint guard",
         "integer": "seq frames count", "number": "at seconds start end quotedCredits",
-        "object": "options view change",
+        "object": "options view change sets",
     }.items():
         for name in names.split():
             props[name] = {"type": kind}
@@ -201,6 +211,8 @@ def _cut_schema():
     props["files"] = {"type":"array","items":{"type":"object","required":["taskId","file"],
                       "properties":{"taskId":{"type":"string"},"file":{"type":"string"}}}}
     props["details"] = {"type": "boolean", "description": "Expanded output"}
+    props["waitSeconds"] = {"type": "integer", "minimum": 0, "maximum": 30,
+                            "description": "Only exportStatus and storyDraw mode=status"}
     props["solo"] = {}
     props["value"] = {"description": "Frame number, selection keys, zoom factor or panel name"}
     props["op"] = {"type": "string", "description": "Bin operation or seek/select/panel/zoom/play/pause/refresh"}
@@ -238,8 +250,8 @@ def advertised_tools():
     schema = tool["inputSchema"]
     props = dict(schema["properties"], request={"type": "object", "additionalProperties": True})
     cut = dict(tool, inputSchema=dict(schema, properties=props),
-               description="Versioned JSON request. inspect summary:true, context since, extend frames, edit dryRun. "
-                           "motion curves, motionCheck, rhythm. remember, receipt, recover, restoreEdit, finishing. describe topic: action or op. Export only on request.")
+               description="Exact version. begin = handoff + inspect summary:true + target/fields. revise with since=begin cursor, sets or edits, requestId. Trial by default. "
+                           "edit dryRun, apply, facts, context, receipt, recover, describe topic. Export only on request.")
     return [cut, *TOOLS[1:]]
 
 
@@ -276,8 +288,9 @@ def _call_tool(name: str, args: dict):
         return {"projectId": project_id, **(validation if args.get("details") else _validation(validation))}
     if name == "wsmotion_project_contact_sheet":
         target, project_id, _ = mf_main.resolve_studio_target(args.get("project"), for_test=True)
-        result = mf_main.render_contact_sheet(
-            target,
+        result = mf_main.review_sheet(
+            target, validate=args.get("validate", False),
+            expected=args.get("fingerprint"), offset=args.get("offset", 0),
             times=args.get("times"), region=args.get("region"), since=args.get("since"),
             auto_crop=args.get("autoCrop", False),
             count=int(args.get("count") or 8),
@@ -289,7 +302,9 @@ def _call_tool(name: str, args: dict):
         )
         if not args.get("details"):
             return {"projectId": project_id, "output": result["output"], "times": result["times"],
-                    **({"scope": result["scope"]} if args.get("since") or args.get("autoCrop") else {})}
+                    **({"coverage": result["coverage"]} if "coverage" in result else {}),
+                    **({"validation": _validation(result["validation"])} if "validation" in result else {}),
+                    **({"scope": result["scope"]} if args.get("since") or args.get("autoCrop") or args.get("validate") else {})}
         return {"projectId": project_id, **result}
     if name in {"wsmotion_studio_start", "wsmotion_studio_restart"}:
         studio = mf_main.ensure_studio(
@@ -436,6 +451,7 @@ def serve(lines):
                         "protocolVersion": version,
                         "capabilities": {"tools": {}},
                         "serverInfo": {"name": "wsmotion", "version": SERVER_VERSION},
+                        "instructions": CREATIVE_START,
                     },
                 })
             elif method == "ping":

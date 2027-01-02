@@ -22,6 +22,8 @@ MotionForge 在 Windows 上用 `spec.json` 驱动 Skia 渲染、Studio Lite 和�
 
 ## Agent 按需查询
 
+创作时直接说明素材和目标即可。Agent 会在读取开工规则时[检索一条相关经验](knowledge/guides/workspace-agent.md#创作经验)。从 Studio 发出的创作消息也会在读取回执时本地匹配。建议和检查工具由 Agent 按素材取舍，无需原始研究视频。纯改字、指定参数和单纯导出跳过检索。
+
 用 `python -m motionforge workspace areas` 或 `wsmotion_workspace` 查询项目库、动效、三维、调色、音频、素材、审核和导出等模块。大报告默认显示摘要，按 `resultId` 补读。依赖完整输出的脚本用 `python -m motionforge --raw <命令>`。详见[全工作区指南](knowledge/guides/workspace-agent.md)。
 
 ## 制作任务与版本管理
@@ -34,7 +36,7 @@ MotionForge 在 Windows 上用 `spec.json` 驱动 Skia 渲染、Studio Lite 和�
 
 同一条片子的试剪或调色稿都放在同一个项目下。只换配乐出多份 MP4 时，直接让 Agent 在当前版本批量导出。左侧「版本」点选切换，顶部版本名可展开或收起列表。点「另存为新版本」可从当前稿继续试做。点击版本行右侧的垃圾桶并确认后，可从列表底部「已删除」恢复。主版本保留。删除版本只记录状态，保留源文件、素材和导出。各版本独立保存时间轴、导出记录和编辑历史，重启 Studio 后撤销历史清空。版本共用素材，替换时请用新文件名。
 
-项目库里的垃圾桶会将整组任务移到 `tasks/_trash/projects/`。在「回收站」可以跨重启恢复，原位置已有同名目录时会停止。只有在回收站点「永久删除」并再次确认才会真正清理。旧版删除中断的项目会标注「文件可能不全」，只能恢复现有文件。旧接口 `POST /api/projects/delete` 仍执行永久删除，项目库使用 `POST /api/projects/trash`。
+项目库里的垃圾桶会将整组任务移到 `tasks/_trash/projects/`。在「回收站」可以跨重启恢复，原位置已有同名目录时会停止。要释放磁盘空间，在回收站选择「永久删除」并确认。所列任务目录中的所有版本、素材和交付文件都会被清除，无法撤销。旧版删除中断的项目会标注「文件可能不全」，可恢复现存文件，也可确认永久删除。项目库使用 `POST /api/projects/trash`，回收站使用 `POST /api/projects/purge`。
 
 Agent 可用 `python -m motionforge version "<任务或版本 ID>"` 列出已有版本，加 `--create "木吉他版"` 从指定版本另存。主版保留 `project/spec.json`。新版本用同目录的 `spec.v-木吉他版.json`，默认输出到 `04-deliver/versions/v-木吉他版/`。后续用命令返回的 `path` 校验，用 `projectId` 接手或打开 Studio。
 

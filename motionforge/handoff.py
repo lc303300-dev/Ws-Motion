@@ -130,21 +130,47 @@ def _timeline(spec):
     }
 
 
-def quick_handoff(query, *, brief_limit=None, tasks=TASKS):
+def quick_handoff(query, *, brief_limit=None, tasks=TASKS, include_fingerprint=False, bounded=True):
     """Current task and actionable constraints only. Full records stay available via handoff."""
-    data = handoff(query, tasks, compact=True, brief_limit=320 if brief_limit is None else brief_limit)
+    data = handoff(query, tasks, compact=True, brief_limit=320 if brief_limit is None else brief_limit,
+                   include_fingerprint=include_fingerprint)
     if data["result"] != "found":
         return data
     result = {k: data[k] for k in ("result", "projectId", "currentVersion", "confirmedIntake",
                                     "brief", "briefTruncated", "issues", "lastEdit", "shotPlan", "continuity",
-                                    "versionFocus") if data.get(k)}
+                                    "versionFocus", "fingerprint") if data.get(k)}
     project = data.get("project") or {}
     result["project"] = {k: project[k] for k in ("title", "duration", "fps", "renderCanvas", "tracks") if k in project}
     result["versionCount"] = len(data["versions"])
+    if bounded:
+        # begin needs the complete decision set for its cursor and projects the
+        # response itself. The normal CLI and checkpoints share this budget.
+        _bound_history(result)
     return result
 
 
-def handoff(query: str, tasks: Path = TASKS, *, brief_limit: int | None = None, compact: bool = False):
+def _bound_history(result):
+    """Bound growing journals only. Preserve current brief, issues and approval state."""
+    from motionforge.agent_output import compact
+    remaining = 1400
+    state = result.get("continuity", {})
+    for name in ("pending", "focus", "versionFocus", "facts", "links", "lastEdit", "origin"):
+        source = result if name == "versionFocus" else state
+        if name not in source:
+            continue
+        value = source[name]
+        size = len(compact(value))
+        if size <= remaining:
+            remaining -= size
+        else:
+            result.setdefault("needsReview", {})[name] = len(value) if isinstance(value, list) else True
+            del source[name]
+    if "needsReview" in result:
+        result["warning"] = "接力记录未全展开，写入前用 handoff --compact 或 workspace continuity 核对"
+
+
+def handoff(query: str, tasks: Path = TASKS, *, brief_limit: int | None = None, compact: bool = False,
+            include_fingerprint: bool = False):
     """Return either one task's context or a list of matches requiring disambiguation."""
     if brief_limit is not None and (type(brief_limit) is not int or brief_limit <= 0):
         raise ValueError("brief_limit must be a positive integer")
@@ -276,6 +302,9 @@ def handoff(query: str, tasks: Path = TASKS, *, brief_limit: int | None = None, 
         "briefTruncated": brief_truncated,
         "issues": issues,
     }
+    if spec and include_fingerprint:
+        from .studio.review import fingerprint
+        result["fingerprint"] = fingerprint(spec)
     if spec and (root / "02-work/workbench").is_dir():
         from .studio.continuity import handoff_state
         from .studio.finishing import links_for

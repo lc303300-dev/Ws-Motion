@@ -120,7 +120,7 @@ def _motion(item, clip, poses, clock, source_in):
 
 
 def _levels(tr, length, fps, source_in):
-    if not tr.fadeIn and not tr.fadeOut:
+    if not (tr.fadeIn or tr.fadeOut or tr.gainEnvelope or tr.duckEnvelope):
         return 10**(tr.gainDb/20)
     return list({source_in + round(t*fps): value for t, value in gain_envelope(tr, length, fps)}.items())
 

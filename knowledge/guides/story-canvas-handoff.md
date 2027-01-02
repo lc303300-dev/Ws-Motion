@@ -14,7 +14,7 @@
 
 ## 2. 设计起点
 
-优先打开本机的 [第三版堆叠画布](../../tasks/_cache/canvas-concept/ws-stack.html)。早期探索还有 [第一版审阅布局](../../tasks/_cache/canvas-concept/story-canvas.html) 和 [第二版自由画布](../../tasks/_cache/canvas-concept/ws-canvas.html)。
+换机后直接参考[剧情画布指南](story-canvas.md)和下节交互说明。保留原型的开发机可在本地目录中查看第三版堆叠画布 `ws-stack.html`，早期探索还有第一版审阅布局 `story-canvas.html` 和第二版自由画布 `ws-canvas.html`。
 
 这些 HTML 在本机仓库的 `tasks/_cache/canvas-concept/`，未随 Git 推送。第三版用模拟项目演示参考图、候选、选用、提示词和评论。**点击标题聚焦并直接输入修改意见**是原型之后提出的要求，优先于原型中点击标题查看提示词的行为。
 

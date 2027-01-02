@@ -90,6 +90,28 @@ def describe(root, src, token):
     return None
 
 
+def synchronized(project, root, track_id, token, block):
+    """Evaluate a retimed track on the same sample clock as delivery, including its envelopes."""
+    from motionforge.export.audio_mix import decode_window
+    track = next((t for t in project.audio.tracks if t.id == track_id), None)
+    if not (track and track.enabled and (track.syncLayerId or track.bandDuck) and type(block) is int
+            and 0 <= block < min(track.dur,project.meta.duration-track.start)/_SECONDS):
+        raise ValueError("Invalid audio window")
+    src = project.assets[track.assetId].src
+    source = resolve_asset(root,src)
+    stamp = file_stamp(source)
+    if token != media_token(src,stamp):
+        raise ValueError("Audio changed")
+    start = track.start + max(0., block*_SECONDS-.02)
+    end = min(track.start+track.dur,project.meta.duration,track.start+(block+1)*_SECONDS+.02)
+    rate = 48000
+    data = decode_window(project,track,root,start,end,rate=rate).astype("<f4",copy=False).tobytes()
+    if file_stamp(source) != stamp:
+        raise ValueError("Audio changed")
+    return struct.pack("<4sI8sIHHIIHH4sI", b"RIFF",len(data)+36,b"WAVEfmt ",16,3,
+                       2,rate,rate*8,8,32,b"data",len(data)) + data
+
+
 def read(root, src, token, number):
     layout = _layout(root, src, token)
     if not layout:
