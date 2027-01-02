@@ -1,7 +1,7 @@
 import {action as styleAction} from "./actions.js";
 import {dreaminaDialog} from "./settings-dreamina.js";
 const $ = (id) => document.getElementById(id);
-const categories = { video: "视频", image: "图片", audio: "音频" };
+const categories = { text: "文本", video: "视频", image: "图片", audio: "音频" };
 const modelCategoryOrder = ["video", "image", "audio", "text", "other"];
 const modelCategoryLabels = { video: "视频", image: "图片", audio: "音频", text: "文本", other: "其他" };
 const controls = $("settings-controls");
@@ -75,14 +75,19 @@ function buildProviderRow(row) {
   const meta = document.createElement("span");
   meta.className = "minor";
   const kind = row.kind === "atlas" ? "Atlas Cloud" : "自定义 HTTPS";
-  const source = row.managed ? (row.installed ? "本机自动检测" : "未检测到 CLI") : kind;
+  const source = row.localApp ? (row.kind === "codex" ? "ChatGPT" : "Gemini")
+    : row.managed ? (row.installed ? "本机自动检测" : "未检测到 CLI") : kind;
   const key = row.hasStoredKey ? "Key 已保存" : row.hasKey ? "使用环境变量中的 Key" : "未填写 Key";
   meta.textContent = [source, row.categories.map((category) => categories[category]).join("、"),
     row.managed ? "" : key].filter(Boolean).join(" · ");
   info.append(titleLine, meta);
   const actions = document.createElement("div");
   actions.className = "settings-actions";
-  const probe = button("测试连接", () => test(row));
+  const probe = button("测试连接", () => row.localApp ? checkLocalProvider(row) : test(row));
+  if (row.localApp) {
+    entry.id = row.localApp;
+    probe.disabled = !row.enabled;
+  }
   if (row.kind === "dreamina") {
     const account = document.createElement("span");
     const browser = row.browser === "chrome" ? "Google Chrome" : "系统默认浏览器";
@@ -98,7 +103,7 @@ function buildProviderRow(row) {
   if (!row.managed) {
     actions.append(button("编辑", () => openEditor(row)), button("删除", () => confirmRemoval(row)));
   }
-  const toggle = button("", () => withControls("正在保存开关…", async () => {
+  const toggle = button("", () => row.localApp ? checkLocalProvider(row, row.enabled ? "disable" : "enable") : withControls("正在保存开关…", async () => {
     state = await request({action: "toggle", id: row.id, enabled: !row.enabled});
     results.delete(row.id);
     return row.name + (row.enabled ? " 已关闭。" : " 已开启。");
@@ -107,7 +112,7 @@ function buildProviderRow(row) {
   toggle.setAttribute("role", "switch");
   toggle.setAttribute("aria-label", "允许 Agent 调用 " + row.name);
   toggle.setAttribute("aria-checked", String(row.enabled));
-  toggle.disabled = !(row.installed ?? row.available) && !row.enabled;
+  toggle.disabled = !row.localApp && !(row.installed ?? row.available) && !row.enabled;
   entry.append(info, actions, toggle);
   if (results.has(row.id)) {
     const result = results.get(row.id);
@@ -143,6 +148,7 @@ function render() {
     header.className = "pool-group-header";
     const heading = document.createElement("h3");
     heading.textContent = group.title;
+    if (group.key === "cli") heading.id = "cli-heading";
     const badge = document.createElement("span");
     badge.className = "pool-group-count";
     badge.textContent = String(group.rows.length);
@@ -336,6 +342,29 @@ function load() {
   });
 }
 
+function checkLocalProvider(row, action = "") {
+  return withControls(action ? "正在保存开关…" : "正在测试连接…", async () => {
+    const name = row.localApp;
+    const response = await fetch(`/api/settings/apps/${name}${action ? "/" + action : ""}`, {
+      method: "POST", headers: action ? {"X-Studio-Action": action + "-" + name} : {},
+    });
+    if (!response.ok) throw new Error("无法读取 CLI 状态，请刷新重试。");
+    const result = await response.json();
+    if (typeof result.enabled === "boolean") row.enabled = result.enabled;
+    if (action) {
+      try {
+        localStorage.setItem("motion.app-switch", String(Date.now()));
+        if (name === "codex") localStorage.setItem("motion.codex.images", String(Date.now()));
+      } catch {}
+    }
+    if (row.enabled) results.set(row.id, {
+      ok: result.status === "已就绪", message: result.status + " · " + result.detail,
+    });
+    else results.delete(row.id);
+    return row.name + " · " + result.status;
+  });
+}
+
 function test(row) {
   return withControls(`正在测试 ${row.name}…`, async () => {
     const result = await request({ action: "test", id: row.id });
@@ -496,9 +525,6 @@ async function checkApp(name, action = "") {
     if (typeof result.enabled === "boolean") {
       toggle.setAttribute("aria-checked", String(result.enabled));
       toggle.disabled = false;
-      if (name === "codex" && action) {
-        try { localStorage.setItem("motion.codex.images", String(Date.now())); } catch {}
-      }
     }
     if (name === "wsmj" && typeof result.enabled === "boolean") {
       $("enable-wsmj").hidden = !result.enabled || !result.update;
@@ -518,21 +544,18 @@ async function checkApp(name, action = "") {
 }
 
 const appPanel = $("apps-heading").closest("section");
-const nativeRows = [...appPanel.querySelectorAll(".provider-row")];
-const cliRows = [...$("cli-list").querySelectorAll(".provider-row")];
-const appRows = [...nativeRows, ...cliRows];
-async function checkApps(button, rows) {
-  button.disabled = true;
+const appRows = [...appPanel.querySelectorAll(".provider-row")];
+async function checkApps() {
+  $("check-apps").disabled = true;
   try {
-    await Promise.all(rows.map(row => checkApp(row.id)));
+    await Promise.all(appRows.map(row => checkApp(row.id)));
     await refreshSwitches();
   } finally {
-    button.disabled = false;
+    $("check-apps").disabled = false;
   }
 }
 
-$("check-apps").addEventListener("click", () => checkApps($("check-apps"), nativeRows));
-$("check-cli").addEventListener("click", () => checkApps($("check-cli"), cliRows));
+$("check-apps").addEventListener("click", () => checkApps());
 for (const row of appRows) {
   const toggle = row.querySelector(".app-switch");
   toggle.addEventListener("click", () => checkApp(row.id, toggle.getAttribute("aria-checked") === "true" ? "disable" : "enable"));
@@ -584,6 +607,14 @@ async function refreshSwitches() {
     const flags = await response.json();
     if (ticket !== switchRead) return;
     showSpeed(flags["wsmj-fast"]);
+    let changed = false;
+    for (const row of state.pool) {
+      if (!row.localApp || typeof flags[row.localApp] !== "boolean" || row.enabled === flags[row.localApp]) continue;
+      row.enabled = flags[row.localApp];
+      results.delete(row.id);
+      changed = true;
+    }
+    if (changed) render();
     for (const row of appRows) {
       if (row.ariaBusy === "true" || typeof flags[row.id] !== "boolean") continue;
       const toggle = row.querySelector(".app-switch");
@@ -619,5 +650,8 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) void
 void refreshSwitches();
 load().then(() => {
   const row = state.pool.find(item => item.kind === "dreamina");
+  if (["#codex", "#antigravity", "#cli-heading"].includes(location.hash)) {
+    $(location.hash.slice(1))?.scrollIntoView({block: "center"});
+  }
   if (location.hash === "#dreamina" && row?.installed && row.enabled) openAccounts(row);
 });

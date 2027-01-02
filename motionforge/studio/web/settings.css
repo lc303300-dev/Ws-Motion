@@ -9,10 +9,6 @@
 .app-download:hover, .app-download:focus-visible { border-color: var(--accent); }
 .settings-controls { display: grid; gap: 14px; border: 0; padding: 0; margin: 20px 0 0; min-inline-size: 0; }
 .settings-panel { border: 1px solid var(--border); border-radius: 8px; background: var(--panel); padding: 16px; }
-.settings-panel + .settings-panel { margin-top: 20px; }
-.settings-heading h3 { margin: 0; font-size: 15px; }
-#pool-heading { margin-bottom: 14px; }
-.settings-controls > p { margin: 0; }
 .settings-panel > p { margin: 6px 0 14px; }
 .settings-heading, .settings-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .settings-heading { justify-content: space-between; }

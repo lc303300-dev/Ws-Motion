@@ -331,6 +331,14 @@ def _public(doc, cli, *, studio=False):
         pool.insert(0, _dreamina_provider(doc, cli, studio))
     for row in pool:
         row["enabled"] = row["id"] in doc["enabled"]
+    if studio:
+        # Keep the existing permission markers authoritative. Listing providers
+        # must never discover a disabled executable or start a model probe.
+        from .local_apps import NATIVE, permission
+        for app, categories in (("codex", ["text", "image"]), ("antigravity", ["text"])):
+            pool.append({"id": app + "-cli", "name": NATIVE[app], "group": "cli",
+                         "kind": app, "localApp": app, "managed": True,
+                         "categories": categories, "enabled": bool(permission(app))})
     return {"pool": pool}
 
 

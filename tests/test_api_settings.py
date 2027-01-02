@@ -17,6 +17,18 @@ class APISettingsTests(unittest.TestCase):
         self.path = Path(directory.name) / "settings.sqlite3"
         self.settings = APISettings(self.path)
 
+    @patch("motionforge.studio.api_settings.dreamina_executable", return_value="dreamina-canvas")
+    def test_studio_cli_group_uses_existing_permissions(self, _cli):
+        with patch("motionforge.studio.local_apps.APP_DIR", self.path.parent), \
+                patch("motionforge.studio.local_apps.check_app") as probe:
+            (self.path.parent / "codex").touch()
+            rows = self.settings.read(studio=True)["pool"]
+            self.assertEqual([r["id"] for r in rows if r["group"] == "cli"],
+                             [DREAMINA_ID, "codex-cli", "antigravity-cli"])
+            self.assertTrue(all(r["managed"] for r in rows))
+            self.assertEqual([r["enabled"] for r in rows[1:]], [True, False])
+            probe.assert_not_called()
+
     def enable(self, key, enabled=True):
         return self.settings.execute({"action": "toggle", "id": key, "enabled": enabled}, studio=True)
 

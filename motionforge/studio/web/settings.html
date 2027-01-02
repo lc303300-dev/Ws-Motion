@@ -71,29 +71,10 @@
           <b aria-live="polite">等待授权状态</b>
         </div>
     </section>
-    <section class="settings-panel" aria-labelledby="pool-heading">
-      <h2 id="pool-heading">AI 服务</h2>
-      <div class="settings-heading">
-        <h3 id="cli-heading">CLI</h3>
-        <button id="check-cli" type="button" data-icon="sync">检测 CLI</button>
-      </div>
-      <div id="cli-list" role="group" aria-labelledby="cli-heading">
-        <div class="provider-row" id="codex" role="group" aria-labelledby="codex-label">
-          <div><strong id="codex-label">Codex CLI</strong><span id="codex-detail" class="minor"></span></div>
-          <button class="app-switch" type="button" role="switch" aria-label="允许 Agent 调用 Codex CLI"
-                  aria-describedby="codex-detail" aria-checked="false" disabled></button>
-          <b aria-live="polite">等待检测</b>
-        </div>
-        <div class="provider-row" id="antigravity" role="group" aria-labelledby="antigravity-label">
-          <div><strong id="antigravity-label">Antigravity CLI</strong><span id="antigravity-detail" class="minor">通过 Google 账号调用 Gemini。</span></div>
-          <button class="app-switch" type="button" role="switch" aria-label="允许 Agent 通过 Antigravity CLI 调用 Gemini"
-                  aria-describedby="antigravity-detail" aria-checked="false" disabled></button>
-          <b aria-live="polite">等待检测</b>
-        </div>
-      </div>
-      <fieldset id="settings-controls" class="settings-controls" disabled>
+    <fieldset id="settings-controls" class="settings-controls" disabled>
+      <section class="settings-panel" aria-labelledby="pool-heading">
         <div class="settings-heading">
-          <h3>API</h3>
+          <h2 id="pool-heading">AI 服务</h2>
           <div class="settings-actions">
             <button id="refresh" type="button" data-icon="sync">刷新检测</button>
             <button id="add" class="primary" type="button" data-icon="plus">添加 API</button>
@@ -101,8 +82,8 @@
         </div>
         <p class="minor">开启后允许 Agent 调用。新配置默认关闭，可先测试连接。多个 Atlas 音频配置同时开启时优先使用最近开启的一项。</p>
         <div id="pool-list"></div>
-      </fieldset>
-    </section>
+      </section>
+    </fieldset>
     <p id="settings-status" class="settings-status" role="status" aria-live="polite">正在读取 AI 服务…</p>
   </main>
 
