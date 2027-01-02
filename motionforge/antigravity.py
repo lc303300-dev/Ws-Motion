@@ -9,6 +9,32 @@ from tempfile import TemporaryDirectory
 from .studio import local_apps
 
 
+class LoginRequired(ValueError):
+    pass
+
+
+_login_process = None
+
+
+def open_login():
+    """Called under the app switch lock after an explicit sign-in challenge."""
+    global _login_process
+    if os.name != "nt":
+        return "未登录", "请在终端运行 agy 登录，然后测试连接。"
+    if _login_process is None or _login_process.poll() is not None:
+        local_apps.require_enabled("antigravity")
+        exe = shutil.which("agy.exe")
+        if not exe:
+            return "未安装", "请安装 Antigravity CLI 并将 agy 加入 PATH。"
+        try:
+            _login_process = subprocess.Popen(
+                [os.path.abspath(exe)], cwd=local_apps.APP_DIR,
+                creationflags=subprocess.CREATE_NEW_CONSOLE)
+        except OSError:
+            return "未登录", "无法打开登录窗口，请在终端运行 agy 登录后测试连接。"
+    return "等待登录", "请在 Antigravity 终端完成 Google 登录，返回设置页后将自动检测。"
+
+
 def invoke(model=None, prompt=None):
     local_apps.require_enabled("antigravity")
     exe = shutil.which("agy.exe" if os.name == "nt" else "agy")
@@ -25,14 +51,21 @@ def invoke(model=None, prompt=None):
             [os.path.abspath(exe), *args], cwd=folder, stdin=subprocess.DEVNULL,
             capture_output=True, encoding="utf-8", errors="replace",
             timeout=180 if model else 15, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if model is None:
+        message = (result.stdout + " " + (result.stderr or "")).lower()
+        if any(token in message for token in ("please sign in", "not signed in", "not logged in",
+                                               "launch the cli without arguments to sign in")):
+            raise LoginRequired("请在设置中重新开启 Antigravity CLI 或运行 agy 登录。")
     if result.returncode or not result.stdout.strip():
-        raise ValueError("请在终端运行 agy 完成登录，并用 agy models 核对模型及账号权限。")
+        raise ValueError("请求失败，请检查网络和账号权限，运行 agy models 核对模型。")
     return result.stdout.strip()
 
 
 def status():
     try:
         models = invoke()
+    except LoginRequired as exc:
+        return "未登录", str(exc)
     except FileNotFoundError as exc:
         return "未安装", str(exc)
     except subprocess.TimeoutExpired:

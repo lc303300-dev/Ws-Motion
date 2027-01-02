@@ -342,9 +342,37 @@ function load() {
   });
 }
 
+let loginWatch = 0;
+async function watchLogin(id, ticket) {
+  for (let attempt = 0; attempt < 60; attempt++) {
+    await new Promise(resolve => setTimeout(resolve, 5000));
+    if (ticket !== loginWatch) return;
+    if (document.hidden) continue;
+    const row = state.pool.find(item => item.id === id);
+    if (!row?.enabled) return;
+    try {
+      const response = await fetch("/api/settings/apps/antigravity", {method: "POST"});
+      if (!response.ok) continue;
+      const result = await response.json();
+      if (ticket !== loginWatch || !state.pool.includes(row) || !row.enabled) return;
+      if (result.status === "未登录") continue;
+      row.enabled = result.enabled ?? row.enabled;
+      results.set(id, {ok: result.status === "已就绪", message: result.status + " · " + result.detail});
+      render();
+      status(row.name + " · " + result.status);
+      return;
+    } catch { /* Retry transient failures without opening another terminal. */ }
+  }
+  if (ticket === loginWatch && state.pool.some(row => row.id === id && row.enabled)) {
+    results.set(id, {ok: false, message: "自动检测已结束，登录后请点击「测试连接」。"});
+    render();
+  }
+}
+
 function checkLocalProvider(row, action = "") {
   return withControls(action ? "正在保存开关…" : "正在测试连接…", async () => {
     const name = row.localApp;
+    if (name === "antigravity") loginWatch++;
     const response = await fetch(`/api/settings/apps/${name}${action ? "/" + action : ""}`, {
       method: "POST", headers: action ? {"X-Studio-Action": action + "-" + name} : {},
     });
@@ -357,6 +385,7 @@ function checkLocalProvider(row, action = "") {
         if (name === "codex") localStorage.setItem("motion.codex.images", String(Date.now()));
       } catch {}
     }
+    if (result.status === "等待登录") void watchLogin(row.id, loginWatch);
     if (row.enabled) results.set(row.id, {
       ok: result.status === "已就绪", message: result.status + " · " + result.detail,
     });
@@ -611,6 +640,7 @@ async function refreshSwitches() {
     for (const row of state.pool) {
       if (!row.localApp || typeof flags[row.localApp] !== "boolean" || row.enabled === flags[row.localApp]) continue;
       row.enabled = flags[row.localApp];
+      if (row.localApp === "antigravity") loginWatch++;
       results.delete(row.id);
       changed = true;
     }

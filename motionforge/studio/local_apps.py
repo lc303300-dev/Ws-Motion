@@ -220,7 +220,8 @@ def _native(name, action, start):
             # authorize a host plug-in, or grant export and edit permissions.
             return dict(enabled=True, status="未直连",
                         detail="可由 Agent 通过已授权插件回传核对结果。修改与交付须另有明确指令。")
-        key = (name, token, start)
+        login_on_enable = name == "antigravity" and action == "enable"
+        key = (name, token, start, login_on_enable)
         pending = _probes.get(key)
         if pending is None:
             _probes[key] = future = Future()
@@ -240,6 +241,9 @@ def _native(name, action, start):
             current = permission(name)
             if current != token:
                 status, detail = "授权已变化", "请重新检测当前状态。"
+            elif login_on_enable and status == "未登录":
+                from motionforge.antigravity import open_login
+                status, detail = open_login()
             result = dict(enabled=True, status=status, detail=detail) if current else _off(name)
             future.set_result(result)
             return result

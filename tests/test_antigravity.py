@@ -8,6 +8,26 @@ from motionforge import antigravity as cli
 
 
 class GeminiTests(unittest.TestCase):
+    @unittest.skipUnless(cli.os.name == "nt", "Windows login console")
+    def test_login_only_on_explicit_enable_and_once(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(cli.local_apps, "APP_DIR", Path(folder)), \
+                patch.object(cli, "_login_process", None), patch.object(cli.shutil, "which", return_value="agy.exe"), \
+                patch.object(subprocess, "run") as run, patch.object(subprocess, "Popen") as launch:
+            check = cli.local_apps.check_app
+            run.return_value = subprocess.CompletedProcess([], 1, "", "Network failure")
+            self.assertEqual(check("antigravity", action="enable")["status"], "未就绪")
+            run.return_value.stderr = "Error: Please sign in to view available models."
+            self.assertEqual(check("antigravity")["status"], "未登录")
+            launch.assert_not_called()
+            launch.return_value.poll.return_value = None
+            for _ in range(2):
+                self.assertEqual(check("antigravity", action="enable")["status"], "等待登录")
+            launch.assert_called_once()
+            self.assertEqual(launch.call_args.kwargs["creationflags"], subprocess.CREATE_NEW_CONSOLE)
+            run.return_value = subprocess.CompletedProcess([], 0, "gemini-test")
+            self.assertEqual(check("antigravity", action="enable")["status"], "已就绪")
+            launch.assert_called_once()
+
     def test_switch_and_requests(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(cli.local_apps, "APP_DIR", Path(folder)), \
                 patch.object(cli.shutil, "which") as find, patch.object(cli.subprocess, "run") as run:
