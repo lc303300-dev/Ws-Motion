@@ -62,7 +62,7 @@ function cliPicker(row) {
   const select = document.createElement("select");
   select.className = "cli-model";
   select.setAttribute("aria-label", row.name + " 模型");
-  const automatic = name === "codex" ? "自动" : "由 Agent 指定";
+  const automatic = "自动";
   select.add(new Option(row.model || automatic, row.model));
   select.disabled = true;
   if (!row.enabled) return select;
